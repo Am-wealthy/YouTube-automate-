@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import random
 import re
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import edge_tts
 import requests
@@ -23,22 +25,26 @@ from google.genai import errors, types
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 MODEL_NAME = "gemini-3.5-flash-lite"
 FALLBACK_MODEL_NAME = "gemini-2.5-flash"
 GEMINI_MAX_RETRIES = 5
 GEMINI_MIN_WAIT_SEC = 15
 GEMINI_MAX_WAIT_SEC = 60
-DEFAULT_TTS_VOICE = "en-US-ChristopherNeural"
+DEFAULT_TTS_VOICE = "en-US-AndrewMultilingualNeural"
+TTS_RATE = "-7%"
+TTS_PITCH = "-3Hz"
 YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 ALLOWED_PRIVACY = {"private", "unlisted", "public"}
 
 ROOT_DIR = Path.cwd().resolve()
-HISTORY_FILE = ROOT_DIR / "history.txt"
+HISTORY_FILE = ROOT_DIR / "history.json"
 STATE_FILE = ROOT_DIR / "dashboard_state.json"
 TOKEN_FILE = ROOT_DIR / "token.json"
 ASSETS_DIR = ROOT_DIR / "assets"
+MUSIC_DIR = ROOT_DIR / "music"
+SFX_DIR = ROOT_DIR / "sfx"
 BGM_FILE = ASSETS_DIR / "bg_music.mp3"
 WORK_DIR = ROOT_DIR / "work"
 CAPTIONS_FILE = ROOT_DIR / "captions.srt"
@@ -48,84 +54,113 @@ FINAL_VIDEO = ROOT_DIR / "final_video.mp4"
 VIDEO_WIDTH = 1280
 VIDEO_HEIGHT = 720
 VIDEO_FPS = 30
+XFADE_DURATION = 0.5
+XFADE_BATCH_SIZE = 8
 EXPECTED_CHAPTERS = 5
-SCENES_PER_CHAPTER = 4
-EXPECTED_TOTAL_SCENES = EXPECTED_CHAPTERS * SCENES_PER_CHAPTER
-BGM_VOLUME = 0.08
+MIN_TOTAL_SCENES = 35
+MAX_TOTAL_SCENES = 40
+BGM_VOLUME = 0.15
+SFX_VOLUME = 0.12
+AUDIO_FADE_OUT_SEC = 3.0
+STILL_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
+
+DIVINE_REVERB_FILTER = "aecho=0.8:0.88:60:0.4"
+FILM_LOOK_FILTER = "eq=contrast=1.08:saturation=1.12,vignette=PI/4"
+ALLOWED_SPEAKERS = {"narrator", "god", "character"}
+ALLOWED_SFX = {"thunder", "water", "battle", "none"}
+SPEAKER_PROFILES: dict[str, dict[str, Any]] = {
+    "narrator": {
+        "voice": "en-US-AndrewMultilingualNeural",
+        "rate": "-7%",
+        "pitch": "-3Hz",
+        "reverb": False,
+    },
+    "god": {
+        "voice": "en-GB-RyanNeural",
+        "rate": "-10%",
+        "pitch": "-8Hz",
+        "reverb": True,
+    },
+    "character": {
+        "voice": "en-US-BrianNeural",
+        "rate": "+0%",
+        "pitch": "+0Hz",
+        "reverb": False,
+    },
+}
+
+BASE_IMAGE_SEED = 42
+POLLINATIONS_IMAGE_BASE = "https://image.pollinations.ai/prompt/"
+POLLINATIONS_MAX_RETRIES = 3
+POLLINATIONS_MAX_PROMPT_CHARS = 1800
+DEFAULT_STYLE_SUFFIX = (
+    ", hyper-realistic cinematic frame, dramatic volumetric lighting, 16:9 film still, no text"
+)
+CAMERA_MOTION_CYCLE = ("zoom_in", "zoom_out", "pan_left", "pan_right")
 
 DEFAULT_DASHBOARD_STATE: dict[str, Any] = {
-    "videos_per_day": 1,
+    "videos_per_day": 5,
+    "niche": "Documentaries",
     "voice": DEFAULT_TTS_VOICE,
     "privacy_status": "private",
     "topic_queue": [],
 }
 
-# Active cron slots per videos_per_day setting
-ACTIVE_CRON_SLOTS: dict[int, set[str]] = {
-    1: {"0 13 * * *"},
-    2: {"0 7 * * *", "0 19 * * *"},
-    3: {"0 7 * * *", "0 13 * * *", "0 19 * * *"},
+# 5 daily cron slots (UTC) mapped to slot numbers 1..5
+SCHEDULE_CRON_TO_SLOT: dict[str, int] = {
+    "0 6 * * *": 1,
+    "0 10 * * *": 2,
+    "0 14 * * *": 3,
+    "0 18 * * *": 4,
+    "0 21 * * *": 5,
 }
 
-ACTIVE_UTC_HOURS: dict[int, set[int]] = {
-    1: {13},
-    2: {7, 19},
-    3: {7, 13, 19},
-}
+def build_master_prompt(
+    niche: str,
+    topic: str,
+    visual_style: str,
+    past_titles: list[str],
+) -> str:
+    past_titles_block = (
+        "\n".join(f"- {title}" for title in past_titles) if past_titles else "None yet."
+    )
+    return f"""You are an award-winning documentary director, cinematographer, and sound designer.
+Create a complete, high-retention 8-to-10 minute YouTube video production blueprint on:
+- NICHE: {niche}
+- TOPIC: {topic}
+- LOCKED VISUAL STYLE: {visual_style}
 
-SYSTEM_INSTRUCTION = """You are an elite YouTube documentary director specializing in engaging business and technology documentaries.
-Create a compelling, deeply human, factually grounded 5-chapter documentary script with EXACTLY 20 scenes total (4 scenes per chapter).
+STRICT STORYTELLING & PACING RULES:
+1. COLD OPEN HOOK (Scenes 1-3): Start immediately inside a dramatic moment, mystery, or bold statement. NEVER say "Welcome back" or "In this video today."
+2. HUMAN PACING: Write in short, vivid, conversational sentences. Use "..." for 1-second dramatic pauses and "—" for emotional shifts so the voiceover breathes naturally.
+3. CHARACTER & SUBJECT CONSISTENCY: Define every recurring person, historical figure, or key object in `character_bible` with exact, unchanging physical traits (age, face, hair/beard, exact clothing colors/materials). Every time that character appears in a scene, paste their EXACT full physical description into `image_prompt`.
+4. 40 MICRO-SCENES: Break the story into 40 short scenes (10-14 seconds of narration each). Alternate camera angles (extreme wide shot, close-up portrait, over-the-shoulder, dramatic low angle).
+5. MULTI-VOICE & SFX: Tag each scene's `speaker` as "narrator", "god", or "character", and optionally tag `sfx` as "thunder", "water", "battle", or "none".
+6. ZERO TEXT IN IMAGES: Never ask for words, letters, signs, or captions inside `image_prompt`.
+7. NO DUPLICATES: Do NOT repeat or overlap with any of these previously published video titles:
+{past_titles_block}
 
-Rules:
-1. Open immediately with a high-stakes turning point, paradox, or mystery (never "Hello guys" or "Welcome back").
-2. Use natural, conversational investigative narration — exactly 25 to 35 words per scene.
-3. For every scene, provide a concrete 2-word horizontal landscape stock video search term in `visual_keyword` (for example: "server room", "stock market", "cargo ship", "city skyline"). Avoid abstract words.
-4. Alternate `camera_motion` strictly between "zoom_in" and "zoom_out" across consecutive scenes.
-5. Keep `video_title` compelling, high-curiosity, and under 65 characters.
-6. Write a concise 2-sentence `youtube_description` with relevant business and technology keywords.
-7. Output ONLY valid JSON matching the schema."""
-
-SCRIPT_SCHEMA: dict[str, Any] = {
-    "type": "OBJECT",
-    "required": ["video_title", "youtube_description", "tags", "chapters"],
-    "properties": {
-        "video_title": {"type": "STRING"},
-        "youtube_description": {"type": "STRING"},
-        "tags": {"type": "ARRAY", "items": {"type": "STRING"}},
-        "chapters": {
-            "type": "ARRAY",
-            "items": {
-                "type": "OBJECT",
-                "required": ["chapter_number", "chapter_title", "scenes"],
-                "properties": {
-                    "chapter_number": {"type": "INTEGER"},
-                    "chapter_title": {"type": "STRING"},
-                    "scenes": {
-                        "type": "ARRAY",
-                        "items": {
-                            "type": "OBJECT",
-                            "required": [
-                                "scene_number",
-                                "narration",
-                                "visual_keyword",
-                                "camera_motion",
-                            ],
-                            "properties": {
-                                "scene_number": {"type": "INTEGER"},
-                                "narration": {"type": "STRING"},
-                                "visual_keyword": {"type": "STRING"},
-                                "camera_motion": {
-                                    "type": "STRING",
-                                    "enum": ["zoom_in", "zoom_out"],
-                                },
-                            },
-                        },
-                    },
-                },
-            },
-        },
-    },
-}
+Return ONLY valid JSON matching this exact structure:
+{{
+  "title": "Curiosity-driven YouTube title under 60 characters",
+  "thumbnail_hook": "3 BOLD UPPERCASE WORDS",
+  "thumbnail_prompt": "Ultra-dramatic 16:9 close-up visual for the thumbnail, {visual_style}, high contrast, no text",
+  "description": "SEO-optimized 2-paragraph YouTube description with relevant hashtags",
+  "tags": ["tag1", "tag2", "tag3", "tag4", "tag5"],
+  "character_bible": {{
+    "Character Name": "Exact fixed physical appearance, age, facial features, clothing colors, and props"
+  }},
+  "scenes": [
+    {{
+      "scene_number": 1,
+      "speaker": "narrator",
+      "narration": "Vivid spoken lines with natural pauses... and strong pacing.",
+      "camera_motion": "zoom_in",
+      "sfx": "none",
+      "image_prompt": "Full fixed character description (if present) + exact physical action + detailed environment + dramatic lighting + camera angle + {visual_style}, 8k film still, no text"
+    }}
+  ]
+}}"""
 
 
 def ensure_confined(target: Path, base: Path) -> Path:
@@ -137,8 +172,9 @@ def ensure_confined(target: Path, base: Path) -> Path:
 
 
 def load_dashboard_state(state_path: Path) -> dict[str, Any]:
-    state = {
+    state: dict[str, Any] = {
         "videos_per_day": DEFAULT_DASHBOARD_STATE["videos_per_day"],
+        "niche": DEFAULT_DASHBOARD_STATE["niche"],
         "voice": DEFAULT_DASHBOARD_STATE["voice"],
         "privacy_status": DEFAULT_DASHBOARD_STATE["privacy_status"],
         "topic_queue": [],
@@ -155,10 +191,18 @@ def load_dashboard_state(state_path: Path) -> dict[str, Any]:
         return state
 
     try:
-        vpd = int(raw.get("videos_per_day", 1))
-        state["videos_per_day"] = max(1, min(3, vpd))
+        vpd = int(raw.get("videos_per_day", DEFAULT_DASHBOARD_STATE["videos_per_day"]))
+        state["videos_per_day"] = max(1, min(5, vpd))
     except (TypeError, ValueError):
-        state["videos_per_day"] = 1
+        state["videos_per_day"] = DEFAULT_DASHBOARD_STATE["videos_per_day"]
+
+    niche = str(raw.get("niche") or "").strip()
+    if niche:
+        state["niche"] = niche
+
+    visual_style = str(raw.get("visual_style") or "").strip()
+    if visual_style:
+        state["visual_style"] = visual_style
 
     voice = str(raw.get("voice") or "").strip()
     if voice:
@@ -176,35 +220,74 @@ def load_dashboard_state(state_path: Path) -> dict[str, Any]:
 
 
 def save_dashboard_state(state_path: Path, state: dict[str, Any]) -> None:
-    state_path.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    payload: dict[str, Any] = {}
+    if state_path.exists():
+        try:
+            existing = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
+                payload.update(existing)
+        except (OSError, json.JSONDecodeError):
+            pass
+    payload.update(state)
+    state_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
-def is_slot_active_for_schedule(videos_per_day: int) -> bool:
-    event_name = os.getenv("GITHUB_EVENT_NAME", "").strip().lower()
-    if event_name != "schedule":
-        return True
+def resolve_current_slot(schedule_cron: str = "", utc_hour: int | None = None) -> int:
+    """Resolve daily UTC schedule slot (1 to 5) from cron expression or UTC hour."""
+    clean_cron = schedule_cron.strip()
+    if clean_cron in SCHEDULE_CRON_TO_SLOT:
+        return SCHEDULE_CRON_TO_SLOT[clean_cron]
 
-    schedule_cron = os.getenv("GITHUB_SCHEDULE_CRON", "").strip()
-    if schedule_cron:
-        return schedule_cron in ACTIVE_CRON_SLOTS.get(videos_per_day, {"0 13 * * *"})
+    hour = datetime.now(timezone.utc).hour if utc_hour is None else utc_hour
+    if hour < 8:
+        return 1
+    if hour < 12:
+        return 2
+    if hour < 16:
+        return 3
+    if hour < 20:
+        return 4
+    return 5
 
-    utc_hour = datetime.now(timezone.utc).hour
-    return utc_hour in ACTIVE_UTC_HOURS.get(videos_per_day, {13})
+
+def is_slot_active_for_schedule(
+    videos_per_day: int,
+    event_name: str | None = None,
+    schedule_cron: str | None = None,
+    utc_hour: int | None = None,
+) -> tuple[bool, int]:
+    """Return (should_run, current_slot). Always runs on manual workflow_dispatch."""
+    evt = (os.getenv("GITHUB_EVENT_NAME", "") if event_name is None else event_name).strip().lower()
+    cron = (os.getenv("GITHUB_SCHEDULE_CRON", "") if schedule_cron is None else schedule_cron).strip()
+    current_slot = resolve_current_slot(schedule_cron=cron, utc_hour=utc_hour)
+
+    if evt == "schedule":
+        return current_slot <= videos_per_day, current_slot
+    return True, current_slot
 
 
 def read_history(history_path: Path) -> list[str]:
     if not history_path.exists():
         return []
-    lines = history_path.read_text(encoding="utf-8").splitlines()
-    return [line.strip() for line in lines if line.strip()]
+    try:
+        raw = json.loads(history_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        print(f"Warning: could not parse {history_path.name} ({exc}); starting with empty list.")
+        return []
+
+    items = raw if isinstance(raw, list) else (raw.get("titles") if isinstance(raw, dict) else [])
+    if not isinstance(items, list):
+        return []
+    return [" ".join(str(item).split()) for item in items if str(item).strip()]
 
 
 def append_history(history_path: Path, title: str) -> None:
     existing = read_history(history_path)
     clean_title = " ".join(title.split())
-    if clean_title and clean_title not in existing:
+    existing_lower = {t.lower() for t in existing}
+    if clean_title and clean_title.lower() not in existing_lower:
         existing.append(clean_title)
-        history_path.write_text("\n".join(existing) + "\n", encoding="utf-8")
+        history_path.write_text(json.dumps(existing, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
 def normalize_keyword(raw: str) -> str:
@@ -272,55 +355,255 @@ def write_srt_file(cues: list[tuple[float, float, str]], out_path: Path) -> None
     out_path.write_text("\n\n".join(blocks) + ("\n" if blocks else ""), encoding="utf-8")
 
 
-def normalize_script(raw: dict[str, Any]) -> dict[str, Any]:
-    title = str(raw.get("video_title") or "").strip()
+def extract_character_bible(raw_characters: Any) -> dict[str, str]:
+    """Normalize Gemini's character bible into a name -> fixed physical description dictionary."""
+    bible: dict[str, str] = {}
+    if isinstance(raw_characters, dict):
+        for name, desc in raw_characters.items():
+            clean_name = str(name or "").strip()
+            clean_desc = " ".join(str(desc or "").split())
+            if clean_name and clean_desc:
+                bible[clean_name] = clean_desc
+    elif isinstance(raw_characters, list):
+        for entry in raw_characters:
+            if not isinstance(entry, dict):
+                continue
+            clean_name = str(entry.get("name") or "").strip()
+            clean_desc = " ".join(str(entry.get("description") or "").split())
+            if clean_name and clean_desc:
+                bible[clean_name] = clean_desc
+    return bible
+
+
+def resolve_style_suffix(niche: str = "", visual_style: str = "") -> str:
+    """Build a consistent image style suffix adapted to any niche or explicit visual_style."""
+    custom = " ".join((visual_style or "").split()).strip(" ,;")
+    if custom:
+        return f", {custom}"
+    clean_niche = " ".join((niche or "").split()).strip()
+    if clean_niche:
+        return (
+            f", hyper-realistic cinematic {clean_niche} illustration, "
+            "dramatic volumetric lighting, 16:9 film still, no text"
+        )
+    return DEFAULT_STYLE_SUFFIX
+
+
+def enforce_character_lock(
+    image_prompt: str,
+    characters: dict[str, str],
+    characters_in_scene: list[str],
+    narration: str = "",
+    style_suffix: str = DEFAULT_STYLE_SUFFIX,
+) -> str:
+    """Guarantee every present character's full fixed description and exact visual style suffix are verbatim."""
+    prompt = " ".join((image_prompt or "").split())
+    suffix_stripped = style_suffix.lstrip(", ").strip()
+
+    # Remove trailing duplicate style phrases so we append the canonical suffix cleanly once
+    lower_prompt = prompt.lower()
+    idx = lower_prompt.rfind(suffix_stripped.lower())
+    if idx != -1:
+        prompt = prompt[:idx].rstrip(" ,;.")
+
+    # Identify all characters present via explicit list OR name mention in prompt/narration
+    bible_lookup = {name.lower(): name for name in characters}
+    present_names: list[str] = []
+    for raw_name in characters_in_scene:
+        key = str(raw_name or "").strip().lower()
+        if key in bible_lookup and bible_lookup[key] not in present_names:
+            present_names.append(bible_lookup[key])
+
+    search_text = f"{prompt} {narration}"
+    for name in characters:
+        if name in present_names:
+            continue
+        if re.search(rf"\b{re.escape(name)}\b", search_text, flags=re.IGNORECASE):
+            present_names.append(name)
+
+    missing_descriptions: list[str] = []
+    for name in present_names:
+        fixed_desc = characters[name]
+        if fixed_desc.lower() not in prompt.lower():
+            missing_descriptions.append(f"{name}: {fixed_desc}")
+
+    if missing_descriptions:
+        prefix = "; ".join(missing_descriptions)
+        prompt = f"{prefix}; {prompt}" if prompt else prefix
+
+    prompt = prompt.rstrip(" ,;.")
+    if not prompt:
+        prompt = "dramatic wide cinematic establishing shot matching the story atmosphere"
+    return f"{prompt}{style_suffix}"
+
+
+def strip_json_fences(raw_text: str) -> str:
+    text = raw_text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*```$", "", text)
+    return text.strip()
+
+
+def normalize_speaker(raw_speaker: Any) -> str:
+    speaker = str(raw_speaker or "narrator").strip().lower()
+    return speaker if speaker in ALLOWED_SPEAKERS else "narrator"
+
+
+def normalize_sfx(raw_sfx: Any) -> str:
+    sfx = str(raw_sfx or "none").strip().lower()
+    return sfx if sfx in ALLOWED_SFX else "none"
+
+
+def resolve_speaker_profile(speaker: str, narrator_voice_override: str = "") -> dict[str, Any]:
+    norm = normalize_speaker(speaker)
+    profile = dict(SPEAKER_PROFILES[norm])
+    if norm == "narrator" and narrator_voice_override.strip():
+        profile["voice"] = narrator_voice_override.strip()
+    return profile
+
+
+def format_thumbnail_hook(raw_hook: Any, title: str) -> str:
+    tokens = re.findall(r"[A-Za-z0-9$%'-]+", str(raw_hook or ""))
+    if len(tokens) >= 3:
+        return " ".join(tokens[:3]).upper()
+    if tokens:
+        return " ".join(tokens).upper()
+    fallback_tokens = pick_thumbnail_words(title).split()
+    return " ".join(fallback_tokens[:3]).upper() or "UNTOLD STORY"
+
+
+def normalize_script(
+    raw: dict[str, Any],
+    style_suffix: str = DEFAULT_STYLE_SUFFIX,
+) -> dict[str, Any]:
+    title = str(raw.get("title") or raw.get("video_title") or "").strip()
     if not title:
-        raise ValueError("Generated script is missing video_title.")
+        raise ValueError("Generated script is missing title.")
     title = title[:65].strip()
 
-    chapters_raw = raw.get("chapters") or []
-    if len(chapters_raw) != EXPECTED_CHAPTERS:
-        raise ValueError(f"Expected {EXPECTED_CHAPTERS} chapters, got {len(chapters_raw)}.")
+    characters = extract_character_bible(raw.get("character_bible") or raw.get("characters"))
 
-    global_idx = 0
+    # Accept MASTER_PROMPT flat `scenes` list OR legacy `chapters` structure
     chapters: list[dict[str, Any]] = []
-    for c_idx, ch in enumerate(chapters_raw, start=1):
-        scenes_raw = ch.get("scenes") or []
-        if len(scenes_raw) != SCENES_PER_CHAPTER:
-            raise ValueError(
-                f"Chapter {c_idx} must have exactly {SCENES_PER_CHAPTER} scenes, got {len(scenes_raw)}."
-            )
-        scenes: list[dict[str, Any]] = []
-        for s_idx, sc in enumerate(scenes_raw, start=1):
+    global_idx = 0
+    raw_scenes_flat = raw.get("scenes")
+    if isinstance(raw_scenes_flat, list) and raw_scenes_flat:
+        normalized_scenes: list[dict[str, Any]] = []
+        for s_idx, sc in enumerate(raw_scenes_flat, start=1):
+            if not isinstance(sc, dict):
+                continue
             narration = str(sc.get("narration") or "").strip()
             if not narration:
-                raise ValueError(f"Chapter {c_idx} scene {s_idx} has empty narration.")
-            motion = "zoom_in" if global_idx % 2 == 0 else "zoom_out"
+                continue
+            motion = CAMERA_MOTION_CYCLE[global_idx % len(CAMERA_MOTION_CYCLE)]
             global_idx += 1
-            scenes.append(
+            chars_raw = sc.get("characters_in_scene") or []
+            chars_in_scene = (
+                [str(c).strip() for c in chars_raw if str(c).strip()]
+                if isinstance(chars_raw, list)
+                else []
+            )
+            locked_prompt = enforce_character_lock(
+                image_prompt=str(sc.get("image_prompt") or ""),
+                characters=characters,
+                characters_in_scene=chars_in_scene,
+                narration=narration,
+                style_suffix=style_suffix,
+            )
+            normalized_scenes.append(
                 {
                     "scene_number": s_idx,
+                    "speaker": normalize_speaker(sc.get("speaker")),
+                    "sfx": normalize_sfx(sc.get("sfx")),
                     "narration": narration,
-                    "visual_keyword": normalize_keyword(str(sc.get("visual_keyword") or "")),
+                    "characters_in_scene": chars_in_scene,
+                    "image_prompt": locked_prompt,
+                    "visual_keyword": normalize_keyword(
+                        str(sc.get("visual_keyword") or sc.get("image_prompt") or "")
+                    ),
                     "camera_motion": motion,
                 }
             )
-        chapters.append(
-            {
-                "chapter_number": c_idx,
-                "chapter_title": str(ch.get("chapter_title") or f"Chapter {c_idx}").strip(),
-                "scenes": scenes,
-            }
+        if not normalized_scenes:
+            raise ValueError("Generated script contained no valid scenes.")
+        # Partition flat scenes into up to 5 YouTube chapters
+        group_size = max(1, (len(normalized_scenes) + EXPECTED_CHAPTERS - 1) // EXPECTED_CHAPTERS)
+        for ch_idx, start in enumerate(range(0, len(normalized_scenes), group_size), start=1):
+            chapters.append(
+                {
+                    "chapter_number": ch_idx,
+                    "chapter_title": f"Part {ch_idx}",
+                    "scenes": normalized_scenes[start : start + group_size],
+                }
+            )
+    else:
+        chapters_raw = raw.get("chapters") or []
+        if not chapters_raw:
+            raise ValueError("Generated script is missing scenes/chapters.")
+        for c_idx, ch in enumerate(chapters_raw, start=1):
+            scenes_raw = ch.get("scenes") or []
+            if not scenes_raw:
+                continue
+            scenes: list[dict[str, Any]] = []
+            for s_idx, sc in enumerate(scenes_raw, start=1):
+                narration = str(sc.get("narration") or "").strip()
+                if not narration:
+                    raise ValueError(f"Chapter {c_idx} scene {s_idx} has empty narration.")
+                motion = CAMERA_MOTION_CYCLE[global_idx % len(CAMERA_MOTION_CYCLE)]
+                global_idx += 1
+                chars_raw = sc.get("characters_in_scene") or []
+                chars_in_scene = (
+                    [str(c).strip() for c in chars_raw if str(c).strip()]
+                    if isinstance(chars_raw, list)
+                    else []
+                )
+                locked_prompt = enforce_character_lock(
+                    image_prompt=str(sc.get("image_prompt") or ""),
+                    characters=characters,
+                    characters_in_scene=chars_in_scene,
+                    narration=narration,
+                    style_suffix=style_suffix,
+                )
+                scenes.append(
+                    {
+                        "scene_number": s_idx,
+                        "speaker": normalize_speaker(sc.get("speaker")),
+                        "sfx": normalize_sfx(sc.get("sfx")),
+                        "narration": narration,
+                        "characters_in_scene": chars_in_scene,
+                        "image_prompt": locked_prompt,
+                        "visual_keyword": normalize_keyword(
+                            str(sc.get("visual_keyword") or sc.get("image_prompt") or "")
+                        ),
+                        "camera_motion": motion,
+                    }
+                )
+            chapters.append(
+                {
+                    "chapter_number": c_idx,
+                    "chapter_title": str(ch.get("chapter_title") or f"Part {c_idx}").strip(),
+                    "scenes": scenes,
+                }
+            )
+
+    if global_idx < MIN_TOTAL_SCENES or global_idx > MAX_TOTAL_SCENES:
+        print(
+            f"Warning: generated {global_idx} scenes (target range {MIN_TOTAL_SCENES}-{MAX_TOTAL_SCENES}); "
+            "continuing with generated scene count."
         )
 
-    if global_idx != EXPECTED_TOTAL_SCENES:
-        raise ValueError(f"Expected {EXPECTED_TOTAL_SCENES} scenes total, got {global_idx}.")
-
     tags = [str(t).strip() for t in (raw.get("tags") or []) if str(t).strip()][:15]
+    thumb_hook = format_thumbnail_hook(raw.get("thumbnail_hook"), title)
     return {
         "video_title": title,
-        "youtube_description": str(raw.get("youtube_description") or "").strip(),
+        "thumbnail_hook": thumb_hook,
+        "thumbnail_prompt": str(raw.get("thumbnail_prompt") or "").strip(),
+        "youtube_description": str(
+            raw.get("description") or raw.get("youtube_description") or ""
+        ).strip(),
         "tags": tags,
+        "characters": characters,
         "chapters": chapters,
     }
 
@@ -378,43 +661,47 @@ def generate_documentary_script(
     api_key: str,
     past_titles: list[str],
     queued_topic: str | None = None,
+    niche: str = "Documentaries",
+    visual_style: str = "",
 ) -> dict[str, Any]:
     client = genai.Client(api_key=api_key)
-    past_titles_block = (
-        "\n".join(f"- {title}" for title in past_titles) if past_titles else "None yet."
-    )
-    topic_instruction = (
-        f"Build today's documentary around this queued topic: '{queued_topic}'."
+    style_suffix = resolve_style_suffix(niche=niche, visual_style=visual_style)
+    style_label = style_suffix.lstrip(", ").strip()
+    topic = (
+        queued_topic
         if queued_topic
-        else "Invent a fresh, high-curiosity business and technology documentary topic."
+        else f"Invent a fresh, high-curiosity '{niche}' story with high stakes and turning points"
     )
-    prompt = (
-        f"{topic_instruction} Generate the complete 5-chapter JSON script with EXACTLY 20 scenes "
-        "(4 scenes per chapter, 25-35 words per scene narration, concrete 2-word visual_keyword, "
-        "alternating zoom_in/zoom_out camera_motion).\n\n"
-        "IMPORTANT: Do NOT repeat or overlap with any of these previously published video titles:\n"
-        f"{past_titles_block}"
+    prompt = build_master_prompt(
+        niche=niche,
+        topic=topic,
+        visual_style=style_label,
+        past_titles=past_titles,
     )
 
     response = generate_content_with_retry(
         client=client,
         contents=prompt,
         config=types.GenerateContentConfig(
-            system_instruction=SYSTEM_INSTRUCTION,
             response_mime_type="application/json",
-            response_schema=SCRIPT_SCHEMA,
         ),
     )
 
-    raw_text = (response.text or "").strip()
+    raw_text = strip_json_fences(response.text or "")
     if not raw_text:
         raise RuntimeError("Gemini returned an empty response.")
-    return normalize_script(json.loads(raw_text))
+    return normalize_script(json.loads(raw_text), style_suffix=style_suffix)
 
 
-async def synthesize_audio_with_subtitles(text: str, voice: str, out_mp3: Path) -> str:
+async def synthesize_audio_with_subtitles(
+    text: str,
+    voice: str,
+    out_mp3: Path,
+    rate: str = TTS_RATE,
+    pitch: str = TTS_PITCH,
+) -> str:
     """Generate Edge-TTS MP3 audio and capture SRT cues via edge_tts.SubMaker()."""
-    communicator = edge_tts.Communicate(text=text, voice=voice)
+    communicator = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
     submaker = edge_tts.SubMaker()
 
     with out_mp3.open("wb") as audio_fh:
@@ -433,6 +720,39 @@ async def synthesize_audio_with_subtitles(text: str, voice: str, out_mp3: Path) 
     if hasattr(submaker, "generate_subs"):
         return str(submaker.generate_subs())
     return ""
+
+
+def apply_divine_reverb(raw_mp3: Path, out_mp3: Path) -> Path:
+    """Apply subtle divine reverb (aecho=0.8:0.88:60:0.4) to 'god' dialogue audio."""
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(raw_mp3),
+        "-af",
+        DIVINE_REVERB_FILTER,
+        "-c:a",
+        "libmp3lame",
+        "-q:a",
+        "2",
+        str(out_mp3),
+    ]
+    subprocess.run(cmd, check=True)
+    return out_mp3
+
+
+def resolve_sfx_path(sfx_tag: str, sfx_dir: Path) -> Path | None:
+    """Locate a matching .mp3 sound effect in sfx/ for 'thunder', 'water', or 'battle'."""
+    tag = normalize_sfx(sfx_tag)
+    if tag == "none" or not sfx_dir.exists() or not sfx_dir.is_dir():
+        return None
+    direct = sfx_dir / f"{tag}.mp3"
+    if direct.is_file() and direct.stat().st_size > 1024:
+        return direct
+    for candidate in sfx_dir.glob("*.mp3"):
+        if candidate.stem.lower() == tag and candidate.is_file() and candidate.stat().st_size > 1024:
+            return candidate
+    return None
 
 
 def probe_duration(media_path: Path) -> float:
@@ -470,52 +790,176 @@ def select_horizontal_pixabay_url(hits: list[dict[str, Any]], used_ids: set[int]
     return None
 
 
-def download_pixabay_clip(keyword: str, api_key: str, out_mp4: Path, used_ids: set[int]) -> None:
+def is_valid_image_bytes(data: bytes) -> bool:
+    if len(data) < 4096:
+        return False
+    if data[:3] == b"\xff\xd8\xff":
+        return True
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return True
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return True
+    return False
+
+
+def trim_prompt_preserving_suffix(
+    prompt: str,
+    max_chars: int = POLLINATIONS_MAX_PROMPT_CHARS,
+    style_suffix: str = DEFAULT_STYLE_SUFFIX,
+) -> str:
+    if len(prompt) <= max_chars:
+        return prompt
+    if style_suffix and prompt.endswith(style_suffix):
+        keep = max_chars - len(style_suffix)
+        head = prompt[:keep].rsplit(" ", 1)[0].rstrip(" ,;.")
+        return f"{head}{style_suffix}"
+    return prompt[:max_chars].rsplit(" ", 1)[0].rstrip(" ,;.")
+
+
+def save_normalized_scene_image(raw_bytes: bytes, out_jpg: Path) -> Path:
+    """Decode generated/fallback image bytes and save a clean 1280x720 RGB JPEG."""
+    from io import BytesIO
+
+    from PIL import ImageOps
+
+    img = Image.open(BytesIO(raw_bytes)).convert("RGB")
+    fitted = ImageOps.fit(img, (VIDEO_WIDTH, VIDEO_HEIGHT), method=Image.Resampling.LANCZOS)
+    fitted.save(out_jpg, format="JPEG", quality=93)
+    return out_jpg
+
+
+def build_pollinations_url(
+    prompt: str,
+    seed: int = BASE_IMAGE_SEED,
+    style_suffix: str = DEFAULT_STYLE_SUFFIX,
+) -> str:
+    trimmed = trim_prompt_preserving_suffix(prompt, style_suffix=style_suffix)
+    encoded = quote(trimmed, safe="")
+    return (
+        f"{POLLINATIONS_IMAGE_BASE}{encoded}"
+        f"?width={VIDEO_WIDTH}&height={VIDEO_HEIGHT}&nologo=true&seed={seed}"
+    )
+
+
+def download_pixabay_image_fallback(
+    keyword: str,
+    api_key: str,
+    out_jpg: Path,
+    used_ids: set[int],
+) -> bool:
+    """Fallback to Pixabay horizontal photo search if Pollinations.ai fails."""
+    if not api_key:
+        return False
     clean = normalize_keyword(keyword)
     queries = [clean]
     first_word = clean.split()[0]
     if first_word not in queries:
         queries.append(first_word)
-    for fallback in ("city skyline", "technology"):
+    for fallback in ("dramatic landscape", "cinematic sky", "vintage architecture"):
         if fallback not in queries:
             queries.append(fallback)
 
-    chosen: tuple[int, str] | None = None
     for query in queries:
-        params = {
-            "key": api_key,
-            "q": query,
-            "video_type": "film",
-            "per_page": 15,
-            "safesearch": "true",
-        }
-        resp = requests.get("https://pixabay.com/api/videos/", params=params, timeout=30)
-        resp.raise_for_status()
-        hits = resp.json().get("hits") or []
-        chosen = select_horizontal_pixabay_url(hits, used_ids)
-        if chosen is not None:
-            break
+        try:
+            resp = requests.get(
+                "https://pixabay.com/api/",
+                params={
+                    "key": api_key,
+                    "q": query,
+                    "image_type": "photo",
+                    "orientation": "horizontal",
+                    "min_width": VIDEO_WIDTH,
+                    "per_page": 15,
+                    "safesearch": "true",
+                },
+                timeout=25,
+            )
+            if resp.status_code != 200:
+                continue
+            hits = resp.json().get("hits") or []
+            for hit in hits:
+                img_id = int(hit.get("id", -1))
+                if img_id in used_ids:
+                    continue
+                img_url = hit.get("largeImageURL") or hit.get("webformatURL")
+                if not isinstance(img_url, str) or not img_url.startswith(("http://", "https://")):
+                    continue
+                img_resp = requests.get(img_url, timeout=45)
+                if img_resp.status_code == 200 and is_valid_image_bytes(img_resp.content):
+                    used_ids.add(img_id)
+                    save_normalized_scene_image(img_resp.content, out_jpg)
+                    return True
+        except Exception as exc:
+            print(f"Pixabay image fallback error for '{query}': {exc}")
+    return False
 
-    if chosen is None:
-        raise RuntimeError(f"No horizontal Pixabay clip found for keyword '{keyword}'.")
 
-    vid_id, download_url = chosen
-    used_ids.add(vid_id)
-    with requests.get(download_url, stream=True, timeout=60) as dl:
-        dl.raise_for_status()
-        with out_mp4.open("wb") as fh:
-            for chunk in dl.iter_content(chunk_size=1024 * 256):
-                if chunk:
-                    fh.write(chunk)
+def generate_scene_image(
+    prompt: str,
+    fallback_keyword: str,
+    pixabay_key: str,
+    out_jpg: Path,
+    used_pixabay_ids: set[int],
+    seed: int = BASE_IMAGE_SEED,
+    style_suffix: str = DEFAULT_STYLE_SUFFIX,
+) -> str:
+    """Generate a 1280x720 scene image via Pollinations.ai (consistent seed) with Pixabay photo fallback."""
+    url = build_pollinations_url(prompt, seed=seed, style_suffix=style_suffix)
+    for attempt in range(1, POLLINATIONS_MAX_RETRIES + 1):
+        try:
+            resp = requests.get(url, timeout=90)
+            content_type = (resp.headers.get("Content-Type") or "").lower()
+            if (
+                resp.status_code == 200
+                and ("image/" in content_type or is_valid_image_bytes(resp.content))
+                and is_valid_image_bytes(resp.content)
+            ):
+                save_normalized_scene_image(resp.content, out_jpg)
+                return "pollinations"
+            print(
+                f"Pollinations attempt {attempt}/{POLLINATIONS_MAX_RETRIES} returned "
+                f"status={resp.status_code}, bytes={len(resp.content)}."
+            )
+        except Exception as exc:
+            print(f"Pollinations attempt {attempt}/{POLLINATIONS_MAX_RETRIES} failed: {exc}")
+        if attempt < POLLINATIONS_MAX_RETRIES:
+            time.sleep(5 * attempt)
+
+    print(f"Falling back to Pixabay image search for '{fallback_keyword}'...")
+    if download_pixabay_image_fallback(fallback_keyword, pixabay_key, out_jpg, used_pixabay_ids):
+        return "pixabay"
+
+    raise RuntimeError(
+        f"Failed to generate scene image via Pollinations.ai or Pixabay fallback ('{fallback_keyword}')."
+    )
 
 
-def ensure_bg_music(bgm_path: Path, pixabay_key: str) -> Path | None:
-    """Use assets/bg_music.mp3 if present; attempt a safe Pixabay fetch, or skip gracefully."""
-    if bgm_path.exists() and bgm_path.stat().st_size > 1024:
-        return bgm_path
+def pick_local_music_track(music_dir: Path) -> Path | None:
+    """Pick a valid MP3 track from the local music/ folder if available."""
+    if not music_dir.exists() or not music_dir.is_dir():
+        return None
+    candidates = [
+        p for p in music_dir.glob("*.mp3") if p.is_file() and p.stat().st_size > 1024
+    ]
+    if not candidates:
+        return None
+    return random.choice(candidates)
 
+
+def ensure_bg_music(
+    music_dir: Path,
+    fallback_bgm_path: Path,
+    pixabay_key: str,
+) -> Path | None:
+    """Pick an MP3 from music/, download an ambient Pixabay track if empty, or fall back gracefully."""
+    local_track = pick_local_music_track(music_dir)
+    if local_track is not None:
+        print(f"Selected background music track: {local_track}")
+        return local_track
+
+    downloaded_path = music_dir / "ambient_bg.mp3"
     try:
-        bgm_path.parent.mkdir(parents=True, exist_ok=True)
+        music_dir.mkdir(parents=True, exist_ok=True)
         resp = requests.get(
             "https://pixabay.com/api/audio/",
             params={"key": pixabay_key, "q": "ambient documentary", "per_page": 3},
@@ -525,41 +969,102 @@ def ensure_bg_music(bgm_path: Path, pixabay_key: str) -> Path | None:
             hits = resp.json().get("hits") or []
             for hit in hits:
                 audio_url = hit.get("audio") or hit.get("url")
-                if isinstance(audio_url, str) and audio_url.startswith(("http://", "https://")) and audio_url.lower().endswith(".mp3"):
+                if (
+                    isinstance(audio_url, str)
+                    and audio_url.startswith(("http://", "https://"))
+                    and audio_url.lower().endswith(".mp3")
+                ):
                     with requests.get(audio_url, stream=True, timeout=30) as dl:
                         if dl.status_code == 200:
-                            with bgm_path.open("wb") as fh:
+                            with downloaded_path.open("wb") as fh:
                                 for chunk in dl.iter_content(chunk_size=65536):
                                     if chunk:
                                         fh.write(chunk)
-                            if bgm_path.stat().st_size > 1024:
-                                print(f"Downloaded ambient background track to {bgm_path}")
-                                return bgm_path
+                            if downloaded_path.stat().st_size > 1024:
+                                print(f"Downloaded ambient background track to {downloaded_path}")
+                                return downloaded_path
     except Exception as exc:
-        print(f"Background music unavailable ({exc}); continuing with narration only.")
+        print(f"Background music download unavailable ({exc}); checking fallback.")
 
-    if bgm_path.exists() and bgm_path.stat().st_size <= 1024:
-        bgm_path.unlink(missing_ok=True)
-    print("No assets/bg_music.mp3 found — skipping background music mix gracefully.")
+    if downloaded_path.exists() and downloaded_path.stat().st_size <= 1024:
+        downloaded_path.unlink(missing_ok=True)
+
+    if fallback_bgm_path.exists() and fallback_bgm_path.stat().st_size > 1024:
+        print(f"Using fallback background music track: {fallback_bgm_path}")
+        return fallback_bgm_path
+
+    print("No MP3 found in music/ (or assets/bg_music.mp3) — skipping background music mix gracefully.")
     return None
 
 
-def build_zoompan_filter(camera_motion: str, duration_sec: float) -> str:
-    frames = max(VIDEO_FPS, int(round(duration_sec * VIDEO_FPS)))
+def is_still_image(media_path: Path) -> bool:
+    return media_path.suffix.lower() in STILL_IMAGE_EXTENSIONS
+
+
+def build_zoompan_filter(
+    camera_motion: str,
+    duration_sec: float,
+    is_image: bool = True,
+) -> str:
+    """Build a 30fps 1280x720 zoompan filter alternating zoom_in, zoom_out, pan_left, and pan_right."""
+    total_frames = max(VIDEO_FPS, int(round(duration_sec * VIDEO_FPS)))
+    d_val = total_frames if is_image else 1
+    denom = max(1, total_frames - 1)
+
     if camera_motion == "zoom_out":
-        return (
-            f"scale=2560:1440:force_original_aspect_ratio=increase,"
-            f"crop=2560:1440,"
-            f"zoompan=z='if(eq(on,1),1.16,max(1.0,zoom-0.0012))':"
-            f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-            f"d={frames}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={VIDEO_FPS}"
-        )
+        zoom_expr = "if(eq(on,1),1.18,max(1.0,zoom-0.0009))"
+        x_expr = "iw/2-(iw/zoom/2)"
+        y_expr = "ih/2-(ih/zoom/2)"
+    elif camera_motion == "pan_left":
+        zoom_expr = "1.12"
+        x_expr = f"(iw-iw/zoom)*(1-on/{denom})"
+        y_expr = "ih/2-(ih/zoom/2)"
+    elif camera_motion == "pan_right":
+        zoom_expr = "1.12"
+        x_expr = f"(iw-iw/zoom)*(on/{denom})"
+        y_expr = "ih/2-(ih/zoom/2)"
+    else:
+        zoom_expr = "min(zoom+0.0009,1.18)"
+        x_expr = "iw/2-(iw/zoom/2)"
+        y_expr = "ih/2-(ih/zoom/2)"
+
+    prefix = "" if is_image else f"fps={VIDEO_FPS},"
     return (
-        f"scale=2560:1440:force_original_aspect_ratio=increase,"
+        f"{prefix}scale=2560:1440:force_original_aspect_ratio=increase,"
         f"crop=2560:1440,"
-        f"zoompan=z='min(zoom+0.0012,1.16)':"
-        f"x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-        f"d={frames}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={VIDEO_FPS}"
+        f"zoompan=z='{zoom_expr}':"
+        f"x='{x_expr}':y='{y_expr}':"
+        f"d={d_val}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={VIDEO_FPS},"
+        f"settb=AVTB,format=yuv420p"
+    )
+
+
+def find_bold_font_path() -> str | None:
+    candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+    ]
+    for path in candidates:
+        if Path(path).exists():
+            return path
+    return None
+
+
+def build_intro_title_filter(title_file: Path | None) -> str:
+    """Build a clean 3-second fade-in/out drawtext filter for Scene 1's intro title card."""
+    if title_file is None or not title_file.exists():
+        return ""
+    font_path = find_bold_font_path()
+    if not font_path:
+        return ""
+    safe_font = font_path.replace("\\", "/").replace(":", "\\:")
+    safe_textfile = str(title_file.name).replace("\\", "/").replace(":", "\\:")
+    return (
+        f",drawtext=fontfile='{safe_font}':textfile='{safe_textfile}':expansion=none:"
+        "fontcolor=white:fontsize=54:shadowcolor=black@0.85:shadowx=3:shadowy=4:"
+        "x=(w-text_w)/2:y=(h-text_h)/2:"
+        "alpha='if(lt(t,0.6),t/0.6,if(lt(t,2.4),1,if(lt(t,3.0),(3.0-t)/0.6,0)))'"
     )
 
 
@@ -569,71 +1074,222 @@ def render_scene(
     out_mp4: Path,
     duration_sec: float,
     camera_motion: str,
+    tail_pad_sec: float = 0.0,
+    sfx_path: Path | None = None,
+    intro_title: str | None = None,
 ) -> None:
-    vf = build_zoompan_filter(camera_motion, duration_sec)
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-stream_loop",
-        "-1",
-        "-i",
-        str(raw_clip),
-        "-i",
-        str(audio_file),
-        "-t",
-        f"{duration_sec:.3f}",
-        "-vf",
-        vf,
-        "-map",
-        "0:v:0",
-        "-map",
-        "1:a:0",
-        "-c:v",
-        "libx264",
-        "-preset",
-        "medium",
-        "-crf",
-        "21",
-        "-pix_fmt",
-        "yuv420p",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "192k",
-        "-ar",
-        "48000",
-        "-ac",
-        "2",
-        "-shortest",
-        str(out_mp4),
-    ]
-    subprocess.run(cmd, check=True)
+    """Animate a scene at 1280x720 30fps with 35mm film look, optional Scene 1 title card, and optional SFX mix."""
+    total_sec = duration_sec + max(0.0, tail_pad_sec)
+    is_image = is_still_image(raw_clip)
+    vf = build_zoompan_filter(camera_motion, total_sec, is_image=is_image)
+    vf = f"{vf},{FILM_LOOK_FILTER}"
+
+    title_file: Path | None = None
+    cwd_arg: str | None = None
+    if intro_title and intro_title.strip():
+        title_file = out_mp4.parent / "intro_title.txt"
+        title_file.write_text(intro_title.strip()[:65], encoding="utf-8")
+        vf = f"{vf}{build_intro_title_filter(title_file)}"
+        cwd_arg = str(out_mp4.parent)
+
+    input_args = ["-i", str(raw_clip)] if is_image else ["-stream_loop", "-1", "-i", str(raw_clip)]
+    has_sfx = sfx_path is not None and sfx_path.exists()
+    apad_part = f",apad=pad_dur={tail_pad_sec:.3f}" if tail_pad_sec > 0.0 else ""
+
+    if has_sfx and sfx_path is not None:
+        filter_complex = (
+            f"[0:v]{vf}[vout];"
+            f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo{apad_part}[vo];"
+            f"[2:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={SFX_VOLUME:.2f}[sfx];"
+            "[vo][sfx]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+        )
+        cmd = [
+            "ffmpeg",
+            "-y",
+            *input_args,
+            "-i",
+            str(audio_file),
+            "-i",
+            str(sfx_path),
+            "-t",
+            f"{total_sec:.3f}",
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "21",
+            "-pix_fmt",
+            "yuv420p",
+            "-r",
+            str(VIDEO_FPS),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            str(out_mp4),
+        ]
+    else:
+        audio_args = (
+            ["-af", f"apad=pad_dur={tail_pad_sec:.3f}"] if tail_pad_sec > 0.0 else []
+        )
+        cmd = [
+            "ffmpeg",
+            "-y",
+            *input_args,
+            "-i",
+            str(audio_file),
+            "-t",
+            f"{total_sec:.3f}",
+            "-vf",
+            vf,
+            *audio_args,
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "21",
+            "-pix_fmt",
+            "yuv420p",
+            "-r",
+            str(VIDEO_FPS),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            str(out_mp4),
+        ]
+
+    subprocess.run(cmd, cwd=cwd_arg, check=True)
 
 
-def stitch_scenes(scene_files: list[Path], out_mp4: Path, work_dir: Path) -> None:
-    concat_file = ensure_confined(work_dir / "concat_list.txt", work_dir)
-    lines = []
+def _xfade_concat_group(
+    scene_files: list[Path],
+    out_mp4: Path,
+    fade_duration: float = XFADE_DURATION,
+) -> None:
+    if len(scene_files) == 1:
+        shutil.copyfile(scene_files[0], out_mp4)
+        return
+
+    durations = [probe_duration(path) for path in scene_files]
+    cmd: list[str] = ["ffmpeg", "-y"]
     for path in scene_files:
-        safe_path = str(path.resolve()).replace("'", "'\\''")
-        lines.append(f"file '{safe_path}'")
-    concat_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        cmd.extend(["-i", str(path)])
 
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-f",
-        "concat",
-        "-safe",
-        "0",
-        "-i",
-        str(concat_file),
-        "-c",
-        "copy",
-        "-movflags",
-        "+faststart",
-        str(out_mp4),
-    ]
+    filter_parts: list[str] = []
+    for idx in range(len(scene_files)):
+        filter_parts.append(
+            f"[{idx}:v]fps={VIDEO_FPS},settb=AVTB,format=yuv420p[v{idx}]"
+        )
+        filter_parts.append(
+            f"[{idx}:a]aformat=sample_rates=48000:channel_layouts=stereo[a{idx}]"
+        )
+
+    prev_v = "v0"
+    prev_a = "a0"
+    running_duration = durations[0]
+    for idx in range(1, len(scene_files)):
+        local_fade = min(fade_duration, running_duration * 0.4, durations[idx] * 0.4)
+        local_fade = max(0.05, local_fade)
+        offset = max(0.0, running_duration - local_fade)
+        next_v = f"xv{idx}"
+        next_a = f"xa{idx}"
+        filter_parts.append(
+            f"[{prev_v}][v{idx}]xfade=transition=fade:duration={local_fade:.3f}:offset={offset:.3f}[{next_v}]"
+        )
+        filter_parts.append(
+            f"[{prev_a}][a{idx}]acrossfade=d={local_fade:.3f}:c1=tri:c2=tri[{next_a}]"
+        )
+        running_duration = offset + durations[idx]
+        prev_v = next_v
+        prev_a = next_a
+
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            f"[{prev_v}]",
+            "-map",
+            f"[{prev_a}]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "21",
+            "-pix_fmt",
+            "yuv420p",
+            "-r",
+            str(VIDEO_FPS),
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "48000",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
+            str(out_mp4),
+        ]
+    )
     subprocess.run(cmd, check=True)
+
+
+def stitch_scenes_with_xfade(
+    scene_files: list[Path],
+    out_mp4: Path,
+    fade_duration: float = XFADE_DURATION,
+    batch_size: int = XFADE_BATCH_SIZE,
+) -> None:
+    """Stitch 35-40 rendered scenes in memory-safe batches with smooth 0.5s xfade crossfades."""
+    if not scene_files:
+        raise ValueError("No scene files to stitch.")
+    if len(scene_files) <= batch_size:
+        _xfade_concat_group(scene_files, out_mp4, fade_duration=fade_duration)
+        return
+
+    current = list(scene_files)
+    round_num = 0
+    while len(current) > batch_size:
+        round_num += 1
+        next_batch: list[Path] = []
+        for batch_idx, start in enumerate(range(0, len(current), batch_size), start=1):
+            group = current[start : start + batch_size]
+            if len(group) == 1:
+                next_batch.append(group[0])
+                continue
+            batch_out = ensure_confined(
+                out_mp4.parent / f"xfade_r{round_num}_b{batch_idx:02d}.mp4",
+                out_mp4.parent,
+            )
+            _xfade_concat_group(group, batch_out, fade_duration=fade_duration)
+            next_batch.append(batch_out)
+        current = next_batch
+
+    _xfade_concat_group(current, out_mp4, fade_duration=fade_duration)
 
 
 def finalize_video_with_captions_and_bgm(
@@ -641,8 +1297,14 @@ def finalize_video_with_captions_and_bgm(
     captions_srt: Path,
     bgm_path: Path | None,
     out_mp4: Path,
+    total_duration: float | None = None,
 ) -> None:
-    """Burn clean white/black-outline subtitles and optionally mix looping ambient BGM."""
+    """Burn clean white/black-outline subtitles, duck looping BGM via sidechaincompress, and add 3s fade-out."""
+    if total_duration is None:
+        total_duration = probe_duration(stitched_mp4)
+    fade_dur = min(AUDIO_FADE_OUT_SEC, max(0.5, total_duration))
+    fade_start = max(0.0, total_duration - fade_dur)
+
     sub_style = (
         "FontSize=18,Alignment=2,MarginV=35,"
         "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
@@ -663,8 +1325,11 @@ def finalize_video_with_captions_and_bgm(
             str(bgm_path),
             "-filter_complex",
             f"[0:v]{sub_filter}[vout];"
-            f"[1:a]volume={BGM_VOLUME:.2f}[bgm];"
-            f"[0:a][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]",
+            f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit=2[vo_main][vo_sc];"
+            f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={BGM_VOLUME:.2f}[bgm_raw];"
+            f"[bgm_raw][vo_sc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=350[bgm_ducked];"
+            f"[vo_main][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_mixed];"
+            f"[a_mixed]afade=t=out:st={fade_start:.3f}:d={fade_dur:.3f}[aout]",
             "-map",
             "[vout]",
             "-map",
@@ -693,6 +1358,8 @@ def finalize_video_with_captions_and_bgm(
             str(stitched_mp4),
             "-vf",
             sub_filter,
+            "-af",
+            f"afade=t=out:st={fade_start:.3f}:d={fade_dur:.3f}",
             "-c:v",
             "libx264",
             "-preset",
@@ -702,7 +1369,9 @@ def finalize_video_with_captions_and_bgm(
             "-pix_fmt",
             "yuv420p",
             "-c:a",
-            "copy",
+            "aac",
+            "-b:a",
+            "192k",
             "-movflags",
             "+faststart",
             str(out_mp4),
@@ -723,67 +1392,62 @@ def pick_thumbnail_words(title: str) -> str:
 
 
 def load_bold_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-    ]
-    for path in candidates:
-        if Path(path).exists():
-            return ImageFont.truetype(path, size=size)
+    font_path = find_bold_font_path()
+    if font_path:
+        return ImageFont.truetype(font_path, size=size)
     return ImageFont.load_default()
 
 
-def generate_thumbnail(scene1_mp4: Path, scene1_duration: float, title: str, out_jpg: Path) -> Path:
-    """Extract a clean 1280x720 frame from Scene 1, apply dark left gradient and bold title words."""
-    frame_path = ensure_confined(WORK_DIR / "thumb_frame.jpg", WORK_DIR)
-    seek_time = min(1.5, max(0.2, scene1_duration / 2.0))
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-ss",
-        f"{seek_time:.2f}",
-        "-i",
-        str(scene1_mp4),
-        "-frames:v",
-        "1",
-        "-vf",
-        f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
-        f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT}",
-        "-q:v",
-        "2",
-        str(frame_path),
-    ]
-    subprocess.run(cmd, check=True)
+def select_highest_drama_image(candidates: list[tuple[Path, str, str]]) -> Path:
+    """Pick the most dramatic 1280x720 scene image using contrast stddev + dialogue/SFX weight."""
+    best_path = candidates[0][0]
+    best_score = -1.0
+    for img_path, speaker, sfx_tag in candidates:
+        if not img_path.exists():
+            continue
+        try:
+            with Image.open(img_path) as im:
+                gray = im.convert("L")
+                stddev = float(ImageStat.Stat(gray).stddev[0])
+        except Exception:
+            stddev = 0.0
+        bonus = 0.0
+        if speaker == "god":
+            bonus += 12.0
+        if sfx_tag != "none":
+            bonus += 8.0
+        score = stddev + bonus
+        if score > best_score:
+            best_score = score
+            best_path = img_path
+    return best_path
 
-    base = Image.open(frame_path).convert("RGBA").resize((VIDEO_WIDTH, VIDEO_HEIGHT))
+
+def generate_thumbnail_from_image(source_image: Path, hook_text: str, out_jpg: Path) -> Path:
+    """Create a 1280x720 high-CTR thumbnail with dark left gradient and 3-word gold/white bold hook."""
+    base = Image.open(source_image).convert("RGBA").resize((VIDEO_WIDTH, VIDEO_HEIGHT))
     overlay = Image.new("RGBA", (VIDEO_WIDTH, VIDEO_HEIGHT), (0, 0, 0, 0))
     grad_draw = ImageDraw.Draw(overlay)
 
-    # Smooth dark left gradient covering ~72% width for crisp thumbnail legibility
-    gradient_end = int(VIDEO_WIDTH * 0.72)
+    # Smooth dark left gradient covering ~74% width for punchy gold/white text contrast
+    gradient_end = int(VIDEO_WIDTH * 0.74)
     for x in range(gradient_end):
         ratio = 1.0 - (x / gradient_end)
-        alpha = int(225 * (ratio ** 1.35))
-        grad_draw.line([(x, 0), (x, VIDEO_HEIGHT)], fill=(8, 12, 20, alpha))
+        alpha = int(235 * (ratio ** 1.3))
+        grad_draw.line([(x, 0), (x, VIDEO_HEIGHT)], fill=(8, 10, 16, alpha))
 
     composed = Image.alpha_composite(base, overlay)
     draw = ImageDraw.Draw(composed)
 
-    words = pick_thumbnail_words(title).split()
-    lines: list[str] = []
-    if len(words) <= 2:
-        lines = [" ".join(words)]
-    elif len(words) == 3:
-        lines = [" ".join(words[:2]), words[2]]
-    else:
-        lines = [" ".join(words[:2]), " ".join(words[2:4])]
+    words = format_thumbnail_hook(hook_text, hook_text).split()
+    lines = [" ".join(words[:2]), words[2]] if len(words) == 3 else [" ".join(words)]
+    line_colors = [(255, 215, 0, 255), (255, 255, 255, 255)]  # Gold then crisp white
 
     start_x = 68
     max_text_width = int(VIDEO_WIDTH * 0.68) - start_x
-    font_size = 104
+    font_size = 118
     font = load_bold_font(font_size)
-    while font_size > 48:
+    while font_size > 52:
         widest = max(draw.textbbox((0, 0), line, font=font)[2] for line in lines)
         if widest <= max_text_width:
             break
@@ -794,16 +1458,16 @@ def generate_thumbnail(scene1_mp4: Path, scene1_duration: float, title: str, out
     total_text_h = len(lines) * line_height
     start_y = (VIDEO_HEIGHT - total_text_h) // 2
 
-    # Subtle accent bar above headline
-    draw.rectangle([start_x, start_y - 34, start_x + 112, start_y - 22], fill=(220, 38, 38, 255))
+    # Subtle gold accent bar above hook
+    draw.rectangle([start_x, start_y - 34, start_x + 120, start_y - 22], fill=(255, 215, 0, 255))
 
     for i, line in enumerate(lines):
         y = start_y + i * line_height
-        # Drop shadow + crisp white bold headline
-        draw.text((start_x + 4, y + 5), line, font=font, fill=(0, 0, 0, 210))
-        draw.text((start_x, y), line, font=font, fill=(255, 255, 255, 255))
+        color = line_colors[i % len(line_colors)]
+        draw.text((start_x + 5, y + 6), line, font=font, fill=(0, 0, 0, 225))
+        draw.text((start_x, y), line, font=font, fill=color)
 
-    composed.convert("RGB").save(out_jpg, format="JPEG", quality=92)
+    composed.convert("RGB").save(out_jpg, format="JPEG", quality=93)
     return out_jpg
 
 
@@ -879,18 +1543,22 @@ def upload_to_youtube(
 def main() -> int:
     state = load_dashboard_state(STATE_FILE)
     videos_per_day = state["videos_per_day"]
+    niche = state["niche"]
+    visual_style = str(state.get("visual_style") or "")
+    style_suffix = resolve_style_suffix(niche=niche, visual_style=visual_style)
     voice = state["voice"]
     privacy_status = state["privacy_status"]
     topic_queue: list[str] = list(state["topic_queue"])
 
+    should_run, current_slot = is_slot_active_for_schedule(videos_per_day)
     print(
-        f"Dashboard state loaded: videos_per_day={videos_per_day}, voice={voice}, "
-        f"privacy_status={privacy_status}, queued_topics={len(topic_queue)}"
+        f"Dashboard state loaded: videos_per_day={videos_per_day}, current_slot={current_slot}, "
+        f"niche='{niche}', voice={voice}, privacy_status={privacy_status}, queued_topics={len(topic_queue)}"
     )
 
-    if not is_slot_active_for_schedule(videos_per_day):
+    if not should_run:
         print(
-            f"Skipping run: current scheduled slot is inactive for videos_per_day={videos_per_day}."
+            f"Skipping run cleanly: current_slot={current_slot} > videos_per_day={videos_per_day}."
         )
         return 0
 
@@ -899,32 +1567,38 @@ def main() -> int:
     if not gemini_key:
         raise RuntimeError("GEMINI_API_KEY environment variable is required.")
     if not pixabay_key:
-        raise RuntimeError("PIXABAY_API_KEY environment variable is required.")
+        print("Warning: PIXABAY_API_KEY not set — Pixabay image fallback disabled.")
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("ffmpeg and ffprobe must be installed and available on PATH.")
 
     past_titles = read_history(HISTORY_FILE)
     queued_topic = topic_queue[0] if topic_queue else None
-    print(f"Loaded {len(past_titles)} previous titles from history.txt")
+    print(f"Loaded {len(past_titles)} previous titles from {HISTORY_FILE.name}")
     if queued_topic:
         print(f"Using queued topic from dashboard_state.json: {queued_topic}")
 
-    print(f"Generating 5-chapter (20-scene) documentary script via {MODEL_NAME}...")
+    print(
+        f"Generating 5-chapter ({MIN_TOTAL_SCENES}-{MAX_TOTAL_SCENES}-scene) {niche} script "
+        f"with Character Bible Lock via {MODEL_NAME}..."
+    )
     script = generate_documentary_script(
         api_key=gemini_key,
         past_titles=past_titles,
         queued_topic=queued_topic,
+        niche=niche,
+        visual_style=visual_style,
     )
     title = script["video_title"]
-    print(f"Generated title: {title}")
+    total_scenes = sum(len(ch["scenes"]) for ch in script["chapters"])
+    print(f"Generated title: {title} ({total_scenes} scenes, {len(script['characters'])} locked characters)")
 
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     used_pixabay_ids: set[int] = set()
     scene_mp4_files: list[Path] = []
+    drama_candidates: list[tuple[Path, str, str]] = []
     chapter_timestamps: list[tuple[str, str]] = []
     all_cues: list[tuple[float, float, str]] = []
     elapsed_sec = 0.0
-    scene1_duration = 5.0
     scene_counter = 0
 
     try:
@@ -932,17 +1606,34 @@ def main() -> int:
             chapter_timestamps.append((format_timestamp(elapsed_sec), chapter["chapter_title"]))
             for scene in chapter["scenes"]:
                 scene_counter += 1
+                raw_audio_path = ensure_confined(WORK_DIR / f"raw_vo_{scene_counter:02d}.mp3", WORK_DIR)
                 audio_path = ensure_confined(WORK_DIR / f"scene_{scene_counter:02d}.mp3", WORK_DIR)
-                raw_clip_path = ensure_confined(WORK_DIR / f"raw_{scene_counter:02d}.mp4", WORK_DIR)
+                image_path = ensure_confined(WORK_DIR / f"scene_{scene_counter:02d}.jpg", WORK_DIR)
                 rendered_path = ensure_confined(WORK_DIR / f"norm_{scene_counter:02d}.mp4", WORK_DIR)
 
-                print(f"[{scene_counter}/{EXPECTED_TOTAL_SCENES}] Generating voiceover + cues ({voice})...")
-                scene_srt = asyncio.run(
-                    synthesize_audio_with_subtitles(scene["narration"], voice, audio_path)
+                speaker = scene.get("speaker", "narrator")
+                sfx_tag = scene.get("sfx", "none")
+                profile = resolve_speaker_profile(speaker, narrator_voice_override=voice)
+                print(
+                    f"[{scene_counter}/{total_scenes}] Voiceover speaker={speaker} "
+                    f"({profile['voice']}, rate={profile['rate']}, pitch={profile['pitch']}"
+                    f"{', reverb=on' if profile['reverb'] else ''})..."
                 )
+                scene_srt = asyncio.run(
+                    synthesize_audio_with_subtitles(
+                        scene["narration"],
+                        profile["voice"],
+                        raw_audio_path,
+                        rate=profile["rate"],
+                        pitch=profile["pitch"],
+                    )
+                )
+                if profile["reverb"]:
+                    apply_divine_reverb(raw_audio_path, audio_path)
+                else:
+                    shutil.copyfile(raw_audio_path, audio_path)
+
                 duration = probe_duration(audio_path)
-                if scene_counter == 1:
-                    scene1_duration = duration
 
                 shifted = shift_srt_cues(scene_srt, elapsed_sec)
                 if shifted:
@@ -950,17 +1641,42 @@ def main() -> int:
                 else:
                     all_cues.append((elapsed_sec, elapsed_sec + duration, scene["narration"]))
 
-                print(
-                    f"[{scene_counter}/{EXPECTED_TOTAL_SCENES}] Downloading Pixabay clip "
-                    f"for '{scene['visual_keyword']}'..."
+                print(f"[{scene_counter}/{total_scenes}] Generating AI scene image (seed={BASE_IMAGE_SEED})...")
+                source = generate_scene_image(
+                    prompt=scene["image_prompt"],
+                    fallback_keyword=scene["visual_keyword"],
+                    pixabay_key=pixabay_key,
+                    out_jpg=image_path,
+                    used_pixabay_ids=used_pixabay_ids,
+                    seed=BASE_IMAGE_SEED,
+                    style_suffix=style_suffix,
                 )
-                download_pixabay_clip(scene["visual_keyword"], pixabay_key, raw_clip_path, used_pixabay_ids)
+                print(f"[{scene_counter}/{total_scenes}] Image ready via {source}.")
+                drama_candidates.append((image_path, speaker, sfx_tag))
 
+                sfx_path = resolve_sfx_path(sfx_tag, SFX_DIR)
+                if sfx_tag != "none":
+                    print(
+                        f"[{scene_counter}/{total_scenes}] SFX '{sfx_tag}': "
+                        f"{'mixing ' + sfx_path.name if sfx_path else 'file missing in sfx/, skipping'}."
+                    )
+
+                tail_pad = XFADE_DURATION if scene_counter < total_scenes else 0.0
+                intro_title = title if scene_counter == 1 else None
                 print(
-                    f"[{scene_counter}/{EXPECTED_TOTAL_SCENES}] Rendering {VIDEO_WIDTH}x{VIDEO_HEIGHT} "
-                    f"{scene['camera_motion']} ({duration:.1f}s)..."
+                    f"[{scene_counter}/{total_scenes}] Animating {VIDEO_WIDTH}x{VIDEO_HEIGHT} "
+                    f"{VIDEO_FPS}fps {scene['camera_motion']} ({duration:.1f}s)..."
                 )
-                render_scene(raw_clip_path, audio_path, rendered_path, duration, scene["camera_motion"])
+                render_scene(
+                    image_path,
+                    audio_path,
+                    rendered_path,
+                    duration,
+                    scene["camera_motion"],
+                    tail_pad_sec=tail_pad,
+                    sfx_path=sfx_path,
+                    intro_title=intro_title,
+                )
 
                 scene_mp4_files.append(rendered_path)
                 elapsed_sec += duration
@@ -969,14 +1685,19 @@ def main() -> int:
         write_srt_file(all_cues, CAPTIONS_FILE)
 
         stitched_raw = ensure_confined(WORK_DIR / "stitched_raw.mp4", WORK_DIR)
-        print(f"Stitching {len(scene_mp4_files)} scenes...")
-        stitch_scenes(scene_mp4_files, stitched_raw, WORK_DIR)
+        print(f"Stitching {len(scene_mp4_files)} scenes with {XFADE_DURATION:.1f}s xfade dissolve...")
+        stitch_scenes_with_xfade(scene_mp4_files, stitched_raw, fade_duration=XFADE_DURATION)
 
-        print("Generating automated thumbnail.jpg from Scene 1...")
-        generate_thumbnail(scene_mp4_files[0], scene1_duration, title, THUMBNAIL_FILE)
+        thumb_source = select_highest_drama_image(drama_candidates)
+        thumb_hook = script.get("thumbnail_hook") or pick_thumbnail_words(title)
+        print(f"Generating high-CTR thumbnail.jpg from {thumb_source.name} with hook '{thumb_hook}'...")
+        generate_thumbnail_from_image(thumb_source, thumb_hook, THUMBNAIL_FILE)
 
-        bgm_path = ensure_bg_music(BGM_FILE, pixabay_key)
-        print(f"Burning subtitles & finalizing {FINAL_VIDEO.name} (bgm={'enabled' if bgm_path else 'skipped'})...")
+        bgm_path = ensure_bg_music(MUSIC_DIR, BGM_FILE, pixabay_key)
+        print(
+            f"Burning subtitles, applying ducking + {AUDIO_FADE_OUT_SEC:.0f}s fade-out, "
+            f"& finalizing {FINAL_VIDEO.name} (bgm={'enabled' if bgm_path else 'skipped'})..."
+        )
         finalize_video_with_captions_and_bgm(stitched_raw, CAPTIONS_FILE, bgm_path, FINAL_VIDEO)
 
         description = build_description_with_chapters(
@@ -996,7 +1717,7 @@ def main() -> int:
         print(f"Uploaded video ({privacy_status}): https://www.youtube.com/watch?v={video_id}")
 
         append_history(HISTORY_FILE, title)
-        print(f"Appended '{title}' to history.txt")
+        print(f"Appended '{title}' to {HISTORY_FILE.name}")
 
         if queued_topic and STATE_FILE.exists():
             state["topic_queue"] = topic_queue[1:]

@@ -2,9 +2,11 @@ name: Daily Automated Documentary Video
 
 on:
   schedule:
-    - cron: "0 7 * * *"
-    - cron: "0 13 * * *"
-    - cron: "0 19 * * *"
+    - cron: "0 6 * * *"
+    - cron: "0 10 * * *"
+    - cron: "0 14 * * *"
+    - cron: "0 18 * * *"
+    - cron: "0 21 * * *"
   workflow_dispatch:
 
 permissions:
@@ -64,13 +66,13 @@ jobs:
         if: always()
         run: rm -f token.json
 
-      - name: Commit and push updated history.txt and dashboard_state.json
+      - name: Commit and push updated history.json and dashboard_state.json
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           CHANGED=0
-          if [ -f history.txt ]; then
-            git add history.txt
+          if [ -f history.json ]; then
+            git add history.json
             CHANGED=1
           fi
           if [ -f dashboard_state.json ]; then
@@ -78,7 +80,7 @@ jobs:
             CHANGED=1
           fi
           if [ "$CHANGED" -eq 1 ] && ! git diff --cached --quiet; then
-            git commit -m "chore: update history.txt and dashboard_state.json"
+            git commit -m "chore: update history.json and dashboard_state.json"
             git push
           else
             echo "No state changes to commit."
