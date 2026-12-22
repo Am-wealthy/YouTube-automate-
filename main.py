@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import random
@@ -35,6 +36,17 @@ GEMINI_MAX_WAIT_SEC = 60
 DEFAULT_TTS_VOICE = "en-US-AndrewMultilingualNeural"
 TTS_RATE = "-7%"
 TTS_PITCH = "-3Hz"
+TTS_MAX_RETRIES = 4
+TTS_RETRY_DELAY = 2.0
+TTS_MIN_WAIT_SEC = 3.0
+TTS_MAX_WAIT_SEC = 9.0
+TTS_SCENE_DELAY_SEC = 1.5
+TTS_BACKUP_VOICES: tuple[str, ...] = (
+    "en-US-AndrewMultilingualNeural",
+    "en-GB-RyanNeural",
+    "en-US-ChristopherNeural",
+    "en-US-BrianNeural",
+)
 YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 ALLOWED_PRIVACY = {"private", "unlisted", "public"}
 
@@ -693,33 +705,121 @@ def generate_documentary_script(
     return normalize_script(json.loads(raw_text), style_suffix=style_suffix)
 
 
+def _get_tts_retryable_errors() -> tuple[type[BaseException], ...]:
+    exc_mod = getattr(edge_tts, "exceptions", None)
+    found: list[type[BaseException]] = []
+    if exc_mod is not None:
+        for name in ("ConnectionClosedBeforeAudio", "IncompleteAudio", "NoAudioReceived"):
+            cls = getattr(exc_mod, name, None)
+            if isinstance(cls, type) and issubclass(cls, BaseException):
+                found.append(cls)
+    return tuple(found) if found else (RuntimeError,)
+
+
+def _build_tts_communicate(
+    text: str,
+    voice: str,
+    rate: str,
+    pitch: str,
+    max_retries: int,
+    retry_delay: float,
+) -> Any:
+    kwargs: dict[str, Any] = {
+        "text": text,
+        "voice": voice,
+        "rate": rate,
+        "pitch": pitch,
+    }
+    try:
+        params = inspect.signature(edge_tts.Communicate.__init__).parameters
+        if "max_retries" in params:
+            kwargs["max_retries"] = max_retries
+        if "retry_delay" in params:
+            kwargs["retry_delay"] = retry_delay
+    except (TypeError, ValueError):
+        pass
+    return edge_tts.Communicate(**kwargs)
+
+
 async def synthesize_audio_with_subtitles(
     text: str,
     voice: str,
     out_mp3: Path,
     rate: str = TTS_RATE,
     pitch: str = TTS_PITCH,
+    max_retries: int = TTS_MAX_RETRIES,
+    retry_delay: float = TTS_RETRY_DELAY,
 ) -> str:
-    """Generate Edge-TTS MP3 audio and capture SRT cues via edge_tts.SubMaker()."""
-    communicator = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
-    submaker = edge_tts.SubMaker()
+    """Generate Edge-TTS MP3 + SRT cues with retries, backup voices, and 1.5s rate-limit delay."""
+    retryable_errors = _get_tts_retryable_errors()
+    voices_to_try: list[str] = [voice]
+    for backup in TTS_BACKUP_VOICES:
+        if backup not in voices_to_try:
+            voices_to_try.append(backup)
 
-    with out_mp3.open("wb") as audio_fh:
-        async for chunk in communicator.stream():
-            chunk_type = chunk.get("type")
-            if chunk_type == "audio":
-                audio_fh.write(chunk["data"])
-            elif chunk_type in ("WordBoundary", "SentenceBoundary"):
-                if hasattr(submaker, "feed"):
-                    submaker.feed(chunk)
-                elif hasattr(submaker, "create_sub"):
-                    submaker.create_sub((chunk["offset"], chunk["duration"]), chunk["text"])
+    last_error: BaseException | None = None
+    for voice_idx, candidate_voice in enumerate(voices_to_try):
+        for attempt in range(1, max_retries + 1):
+            try:
+                communicator = _build_tts_communicate(
+                    text=text,
+                    voice=candidate_voice,
+                    rate=rate,
+                    pitch=pitch,
+                    max_retries=max_retries,
+                    retry_delay=retry_delay,
+                )
+                submaker = edge_tts.SubMaker()
+                audio_bytes = 0
 
-    if hasattr(submaker, "get_srt"):
-        return str(submaker.get_srt())
-    if hasattr(submaker, "generate_subs"):
-        return str(submaker.generate_subs())
-    return ""
+                with out_mp3.open("wb") as audio_fh:
+                    async for chunk in communicator.stream():
+                        chunk_type = chunk.get("type")
+                        if chunk_type == "audio":
+                            data = chunk.get("data") or b""
+                            audio_fh.write(data)
+                            audio_bytes += len(data)
+                        elif chunk_type in ("WordBoundary", "SentenceBoundary"):
+                            if hasattr(submaker, "feed"):
+                                submaker.feed(chunk)
+                            elif hasattr(submaker, "create_sub"):
+                                submaker.create_sub(
+                                    (chunk["offset"], chunk["duration"]), chunk["text"]
+                                )
+
+                if audio_bytes == 0 or not out_mp3.exists() or out_mp3.stat().st_size == 0:
+                    raise retryable_errors[0](f"No audio bytes received for voice {candidate_voice}.")
+
+                srt_text = ""
+                if hasattr(submaker, "get_srt"):
+                    srt_text = str(submaker.get_srt())
+                elif hasattr(submaker, "generate_subs"):
+                    srt_text = str(submaker.generate_subs())
+
+                await asyncio.sleep(TTS_SCENE_DELAY_SEC)
+                return srt_text
+            except retryable_errors as exc:
+                last_error = exc
+                if out_mp3.exists():
+                    out_mp3.unlink(missing_ok=True)
+                if attempt < max_retries:
+                    wait_sec = min(TTS_MAX_WAIT_SEC, max(TTS_MIN_WAIT_SEC, 1.0 + 2.0 * attempt))
+                    print(
+                        f"Edge-TTS error on {candidate_voice} "
+                        f"(attempt {attempt}/{max_retries}): {exc}. Retrying in {wait_sec:.1f}s..."
+                    )
+                    await asyncio.sleep(wait_sec)
+                else:
+                    print(
+                        f"Edge-TTS voice {candidate_voice} exhausted {max_retries} attempts ({exc})."
+                    )
+
+        if voice_idx + 1 < len(voices_to_try):
+            print(f"Falling back to backup Edge-TTS voice: {voices_to_try[voice_idx + 1]}...")
+
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Edge-TTS failed to synthesize audio across all voices.")
 
 
 def apply_divine_reverb(raw_mp3: Path, out_mp3: Path) -> Path:
