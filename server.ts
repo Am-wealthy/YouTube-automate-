@@ -652,6 +652,11 @@ app.post('/api/pipeline/render', (req, res) => {
 app.get('/api/artifacts/:name', (req, res) => {
   const map: Record<string, { file: string; filename: string }> = {
     workflow: { file: WORKFLOW_FILE, filename: '.github/workflows/daily-youtube-automation.yml' },
+    daily_video: {
+      file: path.join(ROOT_DIR, '.github', 'workflows', 'daily_video.yml'),
+      filename: '.github/workflows/daily_video.yml',
+    },
+    main_py: { file: path.join(ROOT_DIR, 'main.py'), filename: 'main.py' },
     render: { file: PIPELINE_SCRIPT, filename: 'pipeline/render_video.py' },
     generator: { file: GENERATE_SCRIPT, filename: 'pipeline/generate_script.py' },
     requirements: { file: REQUIREMENTS_FILE, filename: 'pipeline/requirements.txt' },

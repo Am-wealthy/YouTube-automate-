@@ -10,7 +10,9 @@ interface PipelineCloudViewProps {
 }
 
 const ARTIFACT_TABS = [
-  { id: 'workflow', label: 'GitHub Actions Cron' },
+  { id: 'daily_video', label: 'daily_video.yml' },
+  { id: 'main_py', label: 'main.py' },
+  { id: 'workflow', label: 'daily-youtube-automation.yml' },
   { id: 'render', label: 'render_video.py' },
   { id: 'generator', label: 'generate_script.py' },
   { id: 'requirements', label: 'requirements.txt' },
