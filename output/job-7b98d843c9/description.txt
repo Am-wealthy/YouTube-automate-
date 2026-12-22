@@ -1,0 +1,8 @@
+At the opening bell of a routine August morning, a dormant piece of legacy code awakened inside Knight Capital Group and ignited one of the fastest financial disasters in Wall Street history. Explore how relentless speed, hidden technical debt, and wealth psychology turned a single skipped server into a $440 million collapse.
+
+Chapters:
+00:00 The Hook & The Turning Point
+00:55 The Illusion of Unstoppable Speed
+01:49 The Skipped Server & The Ghost Code
+02:44 Forty-Five Minutes of Chaos
+03:38 The Hidden Tax of Overconfidence

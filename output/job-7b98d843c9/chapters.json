@@ -1,0 +1,32 @@
+[
+  {
+    "chapter_number": 1,
+    "chapter_title": "The Hook & The Turning Point",
+    "startSeconds": 0.0,
+    "timestamp": "00:00"
+  },
+  {
+    "chapter_number": 2,
+    "chapter_title": "The Illusion of Unstoppable Speed",
+    "startSeconds": 55.25,
+    "timestamp": "00:55"
+  },
+  {
+    "chapter_number": 3,
+    "chapter_title": "The Skipped Server & The Ghost Code",
+    "startSeconds": 108.75,
+    "timestamp": "01:49"
+  },
+  {
+    "chapter_number": 4,
+    "chapter_title": "Forty-Five Minutes of Chaos",
+    "startSeconds": 164.25,
+    "timestamp": "02:44"
+  },
+  {
+    "chapter_number": 5,
+    "chapter_title": "The Hidden Tax of Overconfidence",
+    "startSeconds": 217.75,
+    "timestamp": "03:38"
+  }
+]

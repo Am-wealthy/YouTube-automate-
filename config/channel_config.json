@@ -1,0 +1,12 @@
+{
+  "niche": "Business, Technology & Wealth Psychology",
+  "videosPerDay": 1,
+  "autoScheduleEnabled": true,
+  "dailyRunUtcHour": 13,
+  "voice": "en-US-AndrewMultilingualNeural",
+  "bgmVolume": 0.08,
+  "xfadeDurationSec": 0.75,
+  "privacyStatus": "private",
+  "categoryId": "27",
+  "updatedAt": "2026-12-22T07:53:00.000Z"
+}

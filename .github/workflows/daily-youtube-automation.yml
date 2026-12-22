@@ -1,0 +1,131 @@
+name: Daily YouTube Documentary Automation
+
+on:
+  schedule:
+    # Runs daily at 13:00 UTC (adjust hour to match your channel audience)
+    - cron: "0 13 * * *"
+  workflow_dispatch:
+    inputs:
+      override_count:
+        description: "Override videos per day (1-3)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Run pipeline validation only without uploading"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: youtube-daily-automation
+  cancel-in-progress: false
+
+jobs:
+  generate-and-upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Load channel schedule configuration
+        id: config
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          from pathlib import Path
+
+          cfg = json.loads(Path("config/channel_config.json").read_text(encoding="utf-8"))
+          enabled = bool(cfg.get("autoScheduleEnabled", False))
+          count = max(1, min(3, int(cfg.get("videosPerDay", 1))))
+          override = "${{ github.event.inputs.override_count }}".strip()
+          if override in {"1", "2", "3"}:
+              count = int(override)
+          if "${{ github.event_name }}" == "workflow_dispatch":
+              enabled = True
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"enabled={'true' if enabled else 'false'}\n")
+              fh.write(f"count={count}\n")
+              fh.write(f"niche={cfg.get('niche', '')}\n")
+              fh.write(f"voice={cfg.get('voice', 'en-US-AndrewMultilingualNeural')}\n")
+              fh.write(f"bgm_volume={cfg.get('bgmVolume', 0.08)}\n")
+              fh.write(f"xfade={cfg.get('xfadeDurationSec', 0.75)}\n")
+              fh.write(f"category_id={cfg.get('categoryId', '27')}\n")
+          EOF
+
+      - name: Skip when automatic daily scheduling is disabled
+        if: steps.config.outputs.enabled != 'true'
+        run: echo "Automatic daily scheduling is disabled in config/channel_config.json. Exiting cleanly."
+
+      - name: Setup Python 3.11
+        if: steps.config.outputs.enabled == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install FFmpeg
+        if: steps.config.outputs.enabled == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install Python pipeline dependencies
+        if: steps.config.outputs.enabled == 'true'
+        run: pip install -r pipeline/requirements.txt
+
+      - name: Run daily documentary batch (1-3 videos, private YouTube upload)
+        if: steps.config.outputs.enabled == 'true'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_CATEGORY_ID: ${{ steps.config.outputs.category_id }}
+          EDGE_TTS_VOICE: ${{ steps.config.outputs.voice }}
+          BGM_VOLUME: ${{ steps.config.outputs.bgm_volume }}
+          XFADE_DURATION: ${{ steps.config.outputs.xfade }}
+        run: |
+          COUNT="${{ steps.config.outputs.count }}"
+          DRY_RUN="${{ github.event.inputs.dry_run }}"
+          for i in $(seq 1 "$COUNT"); do
+            RUN_DIR="output/video_${i}"
+            mkdir -p "$RUN_DIR"
+            echo "=== Generating documentary ${i} of ${COUNT} ==="
+            python3 pipeline/generate_script.py \
+              --config config/channel_config.json \
+              --past-titles-file data/published_titles.json \
+              --out "${RUN_DIR}/script.json" \
+              --model gemini-2.5-flash
+
+            if [ "$DRY_RUN" = "true" ]; then
+              python3 pipeline/render_video.py \
+                --script "${RUN_DIR}/script.json" \
+                --output-dir "$RUN_DIR" \
+                --dry-run
+            else
+              python3 pipeline/render_video.py \
+                --script "${RUN_DIR}/script.json" \
+                --output-dir "$RUN_DIR" \
+                --upload
+            fi
+          done
+
+      - name: Archive generated scripts, timestamps, and logs
+        if: steps.config.outputs.enabled == 'true' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-doc-batch-${{ github.run_id }}
+          path: |
+            output/**/script.json
+            output/**/chapters.json
+            output/**/description.txt
+            output/**/result.json
+          retention-days: 14

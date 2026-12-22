@@ -1,0 +1,6 @@
+{
+  "name": "DocuStream Studio",
+  "description": "Full-stack YouTube long-form documentary automation studio with Gemini 2.5 Flash scripting, Edge-TTS/Pexels/FFmpeg rendering pipeline, private YouTube uploads, and GitHub Actions daily scheduling.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
