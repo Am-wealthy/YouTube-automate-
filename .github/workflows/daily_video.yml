@@ -2,11 +2,7 @@ name: Daily Automated Documentary Video
 
 on:
   schedule:
-    - cron: "0 6 * * *"
-    - cron: "0 10 * * *"
-    - cron: "0 14 * * *"
-    - cron: "0 18 * * *"
-    - cron: "0 21 * * *"
+    - cron: "0 15 * * *"
   workflow_dispatch:
     inputs:
       topic_override:

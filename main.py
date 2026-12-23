@@ -165,6 +165,7 @@ HF_I2V_MOTION_PROMPTS: dict[str, str] = {
     "pan_right": "Slow stabilized pan right, warm firelight gently flickering, subtle breathing and natural atmospheric motion, 24fps",
 }
 _hf_token_cursor = 0
+_hf_circuit_open = False
 
 ROTATING_NARRATOR_VOICES: tuple[str, ...] = (
     "en-US-AndrewMultilingualNeural",
@@ -198,8 +199,9 @@ DEFAULT_DASHBOARD_STATE: dict[str, Any] = {
     "topic_queue": [],
 }
 
-# 5 daily cron slots (UTC) mapped to slot numbers 1..5
+# Daily cron slot(s) (UTC) mapped to slot numbers 1..5
 SCHEDULE_CRON_TO_SLOT: dict[str, int] = {
+    "0 15 * * *": 1,
     "0 6 * * *": 1,
     "0 10 * * *": 2,
     "0 14 * * *": 3,
@@ -1358,8 +1360,8 @@ def animate_image_to_video_hf(
     timeout_sec: float = HF_I2V_TIMEOUT_SEC,
 ) -> bool:
     """Animate a scene image into an MP4 clip via optional ZeroGPU Space or HF InferenceClient."""
-    global _hf_token_cursor
-    if not tokens or not image_path.exists():
+    global _hf_token_cursor, _hf_circuit_open
+    if _hf_circuit_open or not tokens or not image_path.exists():
         return False
 
     space_id = os.getenv("HF_I2V_SPACE", "").strip()
@@ -1367,6 +1369,7 @@ def animate_image_to_video_hf(
     start_idx = _hf_token_cursor % total_tokens
     active_model = (model_id or DEFAULT_HF_I2V_MODEL).strip() or DEFAULT_HF_I2V_MODEL
     saw_payment_required = False
+    fatal_auth_or_billing = 0
 
     for offset in range(total_tokens):
         idx = (start_idx + offset) % total_tokens
@@ -1398,6 +1401,9 @@ def animate_image_to_video_hf(
                 space_id = ""
             except Exception as exc:
                 safe_err = _redact_tokens(str(exc), tokens)
+                lower_err = safe_err.lower()
+                if any(k in lower_err for k in ("401", "403", "unauthorized", "invalid token")):
+                    fatal_auth_or_billing += 1
                 print(f"HF ZeroGPU Space {token_label} failed ({safe_err[:180]}); rotating...")
                 continue
 
@@ -1405,6 +1411,7 @@ def animate_image_to_video_hf(
             from huggingface_hub import InferenceClient
         except ImportError:
             print("Hugging Face I2V skipped: huggingface_hub package not installed; using FFmpeg zoompan.")
+            _hf_circuit_open = True
             return False
 
         try:
@@ -1424,10 +1431,20 @@ def animate_image_to_video_hf(
             )
         except Exception as exc:
             safe_err = _redact_tokens(str(exc), tokens)
-            if "402" in safe_err or "payment required" in safe_err.lower():
+            lower_err = safe_err.lower()
+            if "402" in lower_err or "payment required" in lower_err:
                 saw_payment_required = True
+                fatal_auth_or_billing += 1
+            elif any(k in lower_err for k in ("401", "403", "unauthorized", "invalid token")):
+                fatal_auth_or_billing += 1
             print(f"HF I2V {token_label} failed ({safe_err[:180]}); rotating...")
 
+    if fatal_auth_or_billing >= total_tokens:
+        _hf_circuit_open = True
+        print(
+            "HF I2V circuit breaker tripped: all tokens returned billing/auth errors (401/402/403). "
+            "Skipping HF I2V for the rest of this run and using FFmpeg 30fps zoompan."
+        )
     if saw_payment_required and not os.getenv("HF_I2V_SPACE", "").strip():
         print(
             "Note: Free HF accounts return 402 on serverless Inference API video models. "
@@ -2390,6 +2407,26 @@ def main() -> int:
         stitch_scenes_with_xfade(scene_mp4_files, stitched_raw, fade_duration=XFADE_DURATION)
 
         thumb_source = select_highest_drama_image(drama_candidates)
+        dedicated_thumb_prompt = strip_forbidden_prompt_words(str(script.get("thumbnail_prompt") or ""))
+        if dedicated_thumb_prompt:
+            dedicated_thumb_path = ensure_confined(WORK_DIR / "thumbnail_raw.jpg", WORK_DIR)
+            try:
+                thumb_origin = generate_scene_image(
+                    prompt=f"{dedicated_thumb_prompt}{style_suffix}" if style_suffix.lstrip(", ").strip().lower() not in dedicated_thumb_prompt.lower() else dedicated_thumb_prompt,
+                    fallback_keyword=normalize_keyword(title),
+                    pixabay_key=pixabay_key,
+                    out_jpg=dedicated_thumb_path,
+                    used_pixabay_ids=used_pixabay_ids,
+                    seed=BASE_IMAGE_SEED + 999,
+                    style_suffix=style_suffix,
+                )
+                thumb_source = dedicated_thumb_path
+                print(f"Dedicated thumbnail frame ready via {thumb_origin}.")
+            except Exception as thumb_exc:
+                print(
+                    f"Dedicated thumbnail generation failed ({thumb_exc}); "
+                    f"using highest-drama scene frame ({thumb_source.name})."
+                )
         thumb_hook = script.get("thumbnail_hook") or pick_thumbnail_words(title)
         print(f"Generating high-CTR thumbnail.jpg from {thumb_source.name} with hook '{thumb_hook}'...")
         generate_thumbnail_from_image(thumb_source, thumb_hook, THUMBNAIL_FILE)
