@@ -20,19 +20,12 @@ from urllib.parse import quote
 
 import edge_tts
 import requests
-from google import genai
 from google.auth.transport.requests import Request
-from google.genai import errors, types
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from PIL import Image, ImageDraw, ImageFont, ImageStat
 
-MODEL_NAME = "gemini-3.5-flash-lite"
-FALLBACK_MODEL_NAME = "gemini-2.5-flash"
-GEMINI_MAX_RETRIES = 5
-GEMINI_MIN_WAIT_SEC = 15
-GEMINI_MAX_WAIT_SEC = 60
 DEFAULT_TTS_VOICE = "en-US-AndrewMultilingualNeural"
 TTS_RATE = "-7%"
 TTS_PITCH = "-3Hz"
@@ -51,6 +44,7 @@ YOUTUBE_SCOPES = ["https://www.googleapis.com/auth/youtube.upload"]
 ALLOWED_PRIVACY = {"private", "unlisted", "public"}
 
 ROOT_DIR = Path.cwd().resolve()
+STORY_FILE = ROOT_DIR / "story.json"
 HISTORY_FILE = ROOT_DIR / "history.json"
 STATE_FILE = ROOT_DIR / "dashboard_state.json"
 TOKEN_FILE = ROOT_DIR / "token.json"
@@ -859,92 +853,21 @@ def normalize_script(
     }
 
 
-def generate_content_with_retry(
-    client: genai.Client,
-    contents: str,
-    config: types.GenerateContentConfig,
-    primary_model: str = MODEL_NAME,
-    fallback_model: str = FALLBACK_MODEL_NAME,
-    max_retries: int = GEMINI_MAX_RETRIES,
-) -> Any:
-    """Call Gemini generate_content with retries on ServerError and automatic model fallback."""
-    models_to_try = [primary_model]
-    if fallback_model and fallback_model != primary_model:
-        models_to_try.append(fallback_model)
-
-    last_error: Exception | None = None
-    for model_idx, model in enumerate(models_to_try):
-        for retry_idx in range(max_retries + 1):
-            try:
-                return client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=config,
-                )
-            except errors.ServerError as exc:
-                last_error = exc
-                if retry_idx < max_retries:
-                    wait_sec = min(
-                        GEMINI_MAX_WAIT_SEC,
-                        max(GEMINI_MIN_WAIT_SEC, GEMINI_MIN_WAIT_SEC * (2**retry_idx)),
-                    )
-                    print(
-                        f"Gemini ServerError on {model} "
-                        f"(attempt {retry_idx + 1}/{max_retries + 1}): {exc}. "
-                        f"Retrying in {wait_sec}s..."
-                    )
-                    time.sleep(wait_sec)
-                else:
-                    print(
-                        f"Gemini {model} remained overloaded after {max_retries} retries "
-                        f"({exc})."
-                    )
-
-        if model_idx + 1 < len(models_to_try):
-            print(f"Falling back to {models_to_try[model_idx + 1]}...")
-
-    if last_error is not None:
-        raise last_error
-    raise RuntimeError("Gemini generate_content failed without returning a response.")
-
-
-def generate_documentary_script(
-    api_key: str,
-    past_titles: list[str],
-    queued_topic: str | None = None,
-    niche: str = "3D Engineering & How It Works",
-    visual_style: str = "",
-    paired_cutaway_mode: bool = True,
+def load_story_from_file(
+    story_path: Path = STORY_FILE,
+    style_suffix: str = DEFAULT_STYLE_SUFFIX,
 ) -> dict[str, Any]:
-    client = genai.Client(api_key=api_key)
-    style_suffix = resolve_style_suffix(niche=niche, visual_style=visual_style)
-    style_label = style_suffix.lstrip(", ").strip()
-    topic = (
-        queued_topic
-        if queued_topic
-        else f"Invent a fresh, high-curiosity '{niche}' story with high stakes and turning points"
-    )
-    prompt = build_master_prompt(
-        niche=niche,
-        topic=topic,
-        visual_style=style_label,
-        past_titles=past_titles,
-        paired_cutaway_mode=paired_cutaway_mode,
-    )
-
-    response = generate_content_with_retry(
-        client=client,
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            response_mime_type="application/json",
-            temperature=0.7,
-        ),
-    )
-
-    raw_text = strip_json_fences(response.text or "")
-    if not raw_text:
-        raise RuntimeError("Gemini returned an empty response.")
-    return normalize_script(json.loads(raw_text), style_suffix=style_suffix)
+    """Load and validate the video story blueprint directly from local story.json."""
+    if not story_path.exists():
+        raise FileNotFoundError(
+            f"{story_path.name} was not found in {story_path.parent}. "
+            "Place story.json in the same folder as main.py before running."
+        )
+    with open(story_path, "r", encoding="utf-8") as fh:
+        raw_data = json.load(fh)
+    if not isinstance(raw_data, dict):
+        raise ValueError(f"{story_path.name} must contain a JSON object at the top level.")
+    return normalize_script(raw_data, style_suffix=style_suffix)
 
 
 def _get_tts_retryable_errors() -> tuple[type[BaseException], ...]:
@@ -2199,13 +2122,10 @@ def main() -> int:
         )
         return 0
 
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip()
     hf_tokens = load_hf_tokens()
     hf_i2v_model = os.getenv("HF_I2V_MODEL", "").strip() or DEFAULT_HF_I2V_MODEL
     i2v_enabled = is_hf_i2v_enabled(state) and bool(hf_tokens)
-    if not gemini_key:
-        raise RuntimeError("GEMINI_API_KEY environment variable is required.")
     if not pixabay_key:
         print("Warning: PIXABAY_API_KEY not set — Pixabay image fallback disabled.")
     if i2v_enabled:
@@ -2233,18 +2153,8 @@ def main() -> int:
     elif queued_topic:
         print(f"Using queued topic from dashboard_state.json: {queued_topic}")
 
-    print(
-        f"Generating 5-chapter ({MIN_TOTAL_SCENES}-{MAX_TOTAL_SCENES}-scene) {niche} script "
-        f"with Component/Character Bible Lock via {MODEL_NAME}..."
-    )
-    script = generate_documentary_script(
-        api_key=gemini_key,
-        past_titles=past_titles,
-        queued_topic=queued_topic,
-        niche=niche,
-        visual_style=visual_style,
-        paired_cutaway_mode=paired_cutaway_mode,
-    )
+    print(f"Loading story blueprint directly from {STORY_FILE.name}...")
+    script = load_story_from_file(STORY_FILE, style_suffix=style_suffix)
     title = script["video_title"]
     total_scenes = sum(len(ch["scenes"]) for ch in script["chapters"])
     video_scenes_count = sum(
@@ -2252,7 +2162,7 @@ def main() -> int:
     )
     image_scenes_count = total_scenes - video_scenes_count
     print(
-        f"Generated title: {title} ({total_scenes} scenes: "
+        f"Loaded title: {title} ({total_scenes} scenes: "
         f"{video_scenes_count} VIDEO / {image_scenes_count} IMAGE, "
         f"{len(script['characters'])} locked character(s))"
     )
