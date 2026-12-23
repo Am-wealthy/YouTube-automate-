@@ -272,14 +272,22 @@ Break the story into 55 scenes (1 scene every 10-12 seconds) that align 100% wit
 - Do NOT repeat or overlap with any of these previously published titles:
 {past_titles_block}
 
-PART 5: STRICT JSON OUTPUT FORMAT
+PART 5: IRRESISTIBLE YOUTUBE THUMBNAIL PROMPT
+Generate one dedicated `thumbnail_prompt` designed to maximize clicks (CTR) on mobile screens:
+- Visual Composition: Close-up or medium close-up of the main character's face (taking up ~50% of the frame, placed on the right or left half) showing raw, unmistakable emotion (tears, shock, fierce determination, or awe) paired with one dramatic background element (a burning village, a towering warrior, glowing ancestral spirit, or ancient kingdom gates).
+- Color & Contrast: High-contrast complementary colors—warm glowing firelight, golden sunbeams, or rich amber skin tones against a deep dark night, stormy blue sky, or shadowed forest background.
+- Simplicity (3-Second Rule): Maximum 2 focal points so a viewer scrolling on a phone immediately understands the conflict in under 1 second. Leave clean dark negative space on the left side for bold 2-4 word YouTube text.
+- Live-Action Realism: Use the same 35mm cinema camera, ARRI Alexa, shallow depth of field, natural skin pores, sweat, and woven African attire rules. Never include text inside `thumbnail_prompt`, and never use forbidden AI buzzwords.
+- Thumbnail Title Hook: Also provide `thumbnail_text_overlay` (strictly 2 to 4 bold, emotional words that complement—not repeat—the YouTube title, such as "SHE REFUSED TO KNEEL", "THE KING'S MISTAKE", or "NO ONE BELIEVED HER").
+
+PART 6: STRICT JSON OUTPUT FORMAT
 Return ONLY valid JSON matching this exact structure:
 {{
   "youtube_title": "Emotional, curiosity-driven African story title under 60 characters",
   "youtube_description": "2-sentence captivating summary + African folktale hashtags",
   "youtube_tags": ["african folktales", "african stories", "storytelling", "ancient kingdom", "life lesson"],
-  "thumbnail_hook": "3 BOLD UPPERCASE WORDS",
-  "thumbnail_prompt": "Dramatic close-up live-action cinema frame, shot on 35mm lens, ARRI Alexa, shallow depth of field, warm golden hour or firelight, natural film grain, {visual_style}, no text",
+  "thumbnail_text_overlay": "SHE REFUSED TO KNEEL",
+  "thumbnail_prompt": "Close-up of main character's emotional face on the right side (50% of frame) with raw tears/determination, warm glowing firelight against deep stormy dark night, one dramatic background element, clean dark space on the left side, shot on 35mm lens, ARRI Alexa, shallow depth of field, natural skin pores and sweat, worn traditional African woven attire, natural film grain, no text",
   "character_sheet": {{
     "Main_Character": "Exact fixed age, appearance, skin texture, hair, and traditional African attire"
   }},
@@ -640,8 +648,8 @@ def resolve_speaker_profile(speaker: str, narrator_voice_override: str = "") -> 
 
 def format_thumbnail_hook(raw_hook: Any, title: str) -> str:
     tokens = re.findall(r"[A-Za-z0-9$%'-]+", str(raw_hook or ""))
-    if len(tokens) >= 3:
-        return " ".join(tokens[:3]).upper()
+    if len(tokens) >= 2:
+        return " ".join(tokens[:4]).upper()
     if tokens:
         return " ".join(tokens).upper()
     fallback_tokens = pick_thumbnail_words(title).split()
@@ -833,10 +841,14 @@ def normalize_script(
 
     tags_raw = raw.get("youtube_tags") or raw.get("tags") or []
     tags = [str(t).strip() for t in tags_raw if str(t).strip()][:15]
-    thumb_hook = format_thumbnail_hook(raw.get("thumbnail_hook"), title)
+    thumb_hook = format_thumbnail_hook(
+        raw.get("thumbnail_text_overlay") or raw.get("thumbnail_hook"),
+        title,
+    )
     return {
         "video_title": title,
         "thumbnail_hook": thumb_hook,
+        "thumbnail_text_overlay": thumb_hook,
         "thumbnail_prompt": strip_forbidden_prompt_words(str(raw.get("thumbnail_prompt") or "")),
         "youtube_description": str(
             raw.get("description") or raw.get("youtube_description") or ""
@@ -2042,7 +2054,14 @@ def generate_thumbnail_from_image(source_image: Path, hook_text: str, out_jpg: P
     draw = ImageDraw.Draw(composed)
 
     words = format_thumbnail_hook(hook_text, hook_text).split()
-    lines = [" ".join(words[:2]), words[2]] if len(words) == 3 else [" ".join(words)]
+    if len(words) == 4:
+        lines = [" ".join(words[:2]), " ".join(words[2:])]
+    elif len(words) == 3:
+        lines = [" ".join(words[:2]), words[2]]
+    elif len(words) == 2:
+        lines = [words[0], words[1]]
+    else:
+        lines = [" ".join(words)]
     line_colors = [(255, 215, 0, 255), (255, 255, 255, 255)]  # Gold then crisp white
 
     start_x = 68
