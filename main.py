@@ -20,12 +20,19 @@ from urllib.parse import quote
 
 import edge_tts
 import requests
+from google import genai
 from google.auth.transport.requests import Request
+from google.genai import errors, types
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaFileUpload
 from PIL import Image, ImageDraw, ImageFont, ImageStat
 
+MODEL_NAME = "gemini-3.5-flash-lite"
+FALLBACK_MODEL_NAME = "gemini-helium"
+GEMINI_MAX_RETRIES = 4
+GEMINI_MIN_WAIT_SEC = 10
+GEMINI_MAX_WAIT_SEC = 45
 DEFAULT_TTS_VOICE = "en-US-AndrewMultilingualNeural"
 TTS_RATE = "-7%"
 TTS_PITCH = "-3Hz"
@@ -857,17 +864,114 @@ def load_story_from_file(
     story_path: Path = STORY_FILE,
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
 ) -> dict[str, Any]:
-    """Load and validate the video story blueprint directly from local story.json."""
+    """Load and validate an optional manual story blueprint from local story.json."""
     if not story_path.exists():
         raise FileNotFoundError(
             f"{story_path.name} was not found in {story_path.parent}. "
-            "Place story.json in the same folder as main.py before running."
+            "Set GEMINI_API_KEY for automatic daily stories or place story.json next to main.py."
         )
     with open(story_path, "r", encoding="utf-8") as fh:
         raw_data = json.load(fh)
     if not isinstance(raw_data, dict):
         raise ValueError(f"{story_path.name} must contain a JSON object at the top level.")
     return normalize_script(raw_data, style_suffix=style_suffix)
+
+
+def generate_content_with_retry(
+    client: genai.Client,
+    contents: str,
+    config: types.GenerateContentConfig,
+    primary_model: str = MODEL_NAME,
+    fallback_model: str = FALLBACK_MODEL_NAME,
+    max_retries: int = GEMINI_MAX_RETRIES,
+) -> Any:
+    """Call Gemini generate_content with retries on 5xx and automatic fallback on 404/429/5xx."""
+    env_model = os.getenv("GEMINI_MODEL", "").strip()
+    candidates = [m for m in (env_model, primary_model, fallback_model) if m]
+    models_to_try: list[str] = []
+    for m in candidates:
+        if m not in models_to_try:
+            models_to_try.append(m)
+
+    last_error: Exception | None = None
+    for model_idx, model in enumerate(models_to_try):
+        for retry_idx in range(max_retries + 1):
+            try:
+                return client.models.generate_content(
+                    model=model,
+                    contents=contents,
+                    config=config,
+                )
+            except errors.ClientError as exc:
+                last_error = exc
+                err_str = str(exc)
+                if "404" in err_str or "NOT_FOUND" in err_str.upper():
+                    print(f"Gemini model '{model}' returned 404/NOT_FOUND ({err_str[:160]}); switching model...")
+                    break
+                if ("429" in err_str or "RESOURCE_EXHAUSTED" in err_str.upper()) and retry_idx < max_retries:
+                    wait_sec = min(GEMINI_MAX_WAIT_SEC, GEMINI_MIN_WAIT_SEC * (2**retry_idx))
+                    print(f"Gemini rate limit on '{model}' (attempt {retry_idx + 1}); retrying in {wait_sec}s...")
+                    time.sleep(wait_sec)
+                    continue
+                print(f"Gemini ClientError on '{model}' ({err_str[:180]}); switching model...")
+                break
+            except errors.ServerError as exc:
+                last_error = exc
+                if retry_idx < max_retries:
+                    wait_sec = min(GEMINI_MAX_WAIT_SEC, GEMINI_MIN_WAIT_SEC * (2**retry_idx))
+                    print(
+                        f"Gemini ServerError on '{model}' "
+                        f"(attempt {retry_idx + 1}/{max_retries + 1}): {exc}. Retrying in {wait_sec}s..."
+                    )
+                    time.sleep(wait_sec)
+                else:
+                    print(f"Gemini '{model}' remained unavailable after {max_retries} retries.")
+
+        if model_idx + 1 < len(models_to_try):
+            print(f"Falling back to Gemini model '{models_to_try[model_idx + 1]}'...")
+
+    if last_error is not None:
+        raise last_error
+    raise RuntimeError("Gemini generate_content failed without returning a response.")
+
+
+def generate_documentary_script(
+    api_key: str,
+    past_titles: list[str],
+    queued_topic: str | None = None,
+    niche: str = "African Folktales & Epic Stories",
+    visual_style: str = "",
+    paired_cutaway_mode: bool = False,
+) -> dict[str, Any]:
+    """Automatically generate a fresh 55-scene long-form story script via Gemini."""
+    client = genai.Client(api_key=api_key)
+    style_suffix = resolve_style_suffix(niche=niche, visual_style=visual_style)
+    style_label = style_suffix.lstrip(", ").strip()
+    topic = (
+        queued_topic
+        if queued_topic
+        else f"Invent a fresh, deeply emotional, high-curiosity '{niche}' story with high stakes and an inspiring ending"
+    )
+    prompt = build_master_prompt(
+        niche=niche,
+        topic=topic,
+        visual_style=style_label,
+        past_titles=past_titles,
+        paired_cutaway_mode=paired_cutaway_mode,
+    )
+
+    response = generate_content_with_retry(
+        client=client,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+        ),
+    )
+
+    raw_text = strip_json_fences(response.text or "")
+    if not raw_text:
+        raise RuntimeError("Gemini returned an empty response.")
+    return normalize_script(json.loads(raw_text), style_suffix=style_suffix)
 
 
 def _get_tts_retryable_errors() -> tuple[type[BaseException], ...]:
@@ -2122,10 +2226,16 @@ def main() -> int:
         )
         return 0
 
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip()
     hf_tokens = load_hf_tokens()
     hf_i2v_model = os.getenv("HF_I2V_MODEL", "").strip() or DEFAULT_HF_I2V_MODEL
     i2v_enabled = is_hf_i2v_enabled(state) and bool(hf_tokens)
+    if not STORY_FILE.exists() and not gemini_key:
+        raise RuntimeError(
+            "GEMINI_API_KEY secret is required for automatic daily story generation "
+            "(or provide an optional story.json file)."
+        )
     if not pixabay_key:
         print("Warning: PIXABAY_API_KEY not set — Pixabay image fallback disabled.")
     if i2v_enabled:
@@ -2153,8 +2263,23 @@ def main() -> int:
     elif queued_topic:
         print(f"Using queued topic from dashboard_state.json: {queued_topic}")
 
-    print(f"Loading story blueprint directly from {STORY_FILE.name}...")
-    script = load_story_from_file(STORY_FILE, style_suffix=style_suffix)
+    if STORY_FILE.exists():
+        print(f"Found optional manual override {STORY_FILE.name}; loading story from file...")
+        script = load_story_from_file(STORY_FILE, style_suffix=style_suffix)
+    else:
+        active_model = os.getenv("GEMINI_MODEL", "").strip() or MODEL_NAME
+        print(
+            f"Auto-generating fresh {MIN_TOTAL_SCENES}-{MAX_TOTAL_SCENES}-scene '{niche}' story "
+            f"via {active_model} (fallback: {FALLBACK_MODEL_NAME})..."
+        )
+        script = generate_documentary_script(
+            api_key=gemini_key,
+            past_titles=past_titles,
+            queued_topic=queued_topic,
+            niche=niche,
+            visual_style=visual_style,
+            paired_cutaway_mode=paired_cutaway_mode,
+        )
     title = script["video_title"]
     total_scenes = sum(len(ch["scenes"]) for ch in script["chapters"])
     video_scenes_count = sum(
@@ -2162,7 +2287,7 @@ def main() -> int:
     )
     image_scenes_count = total_scenes - video_scenes_count
     print(
-        f"Loaded title: {title} ({total_scenes} scenes: "
+        f"Story ready: {title} ({total_scenes} scenes: "
         f"{video_scenes_count} VIDEO / {image_scenes_count} IMAGE, "
         f"{len(script['characters'])} locked character(s))"
     )
