@@ -2,7 +2,8 @@ name: Daily Automated Documentary Video
 
 on:
   schedule:
-    - cron: "0 15 * * *"
+    # Starts daily at 04:30 UTC (05:30 AM WAT / Nigeria time) to finish & upload by ~06:30 AM WAT
+    - cron: "30 4 * * *"
   workflow_dispatch:
     inputs:
       topic_override:
@@ -51,13 +52,13 @@ jobs:
           YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
-          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           HF_TOKENS: ${{ secrets.HF_TOKENS }}
           HF_TOKEN_1: ${{ secrets.HF_TOKEN_1 }}
           HF_TOKEN_2: ${{ secrets.HF_TOKEN_2 }}
           HF_TOKEN_3: ${{ secrets.HF_TOKEN_3 }}
           HF_TOKEN_4: ${{ secrets.HF_TOKEN_4 }}
           HF_TOKEN_5: ${{ secrets.HF_TOKEN_5 }}
+          HF_T2I_SPACE: ${{ vars.HF_T2I_SPACE }}
           HF_I2V_MODEL: ${{ vars.HF_I2V_MODEL }}
           HF_I2V_SPACE: ${{ vars.HF_I2V_SPACE }}
           HF_I2V_ENABLED: ${{ vars.HF_I2V_ENABLED }}

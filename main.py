@@ -72,8 +72,8 @@ XFADE_BATCH_SIZE = 8
 EXPECTED_CHAPTERS = 5
 MIN_TOTAL_SCENES = 50
 MAX_TOTAL_SCENES = 58
-BGM_VOLUME = 0.15
-SFX_VOLUME = 0.12
+BGM_VOLUME = 0.24
+SFX_VOLUME = 0.22
 AUDIO_FADE_OUT_SEC = 3.0
 STILL_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
@@ -149,8 +149,10 @@ SPEAKER_PROFILES: dict[str, dict[str, Any]] = {
 
 BASE_IMAGE_SEED = 42
 POLLINATIONS_IMAGE_BASE = "https://image.pollinations.ai/prompt/"
-POLLINATIONS_MAX_RETRIES = 3
-POLLINATIONS_MAX_PROMPT_CHARS = 1800
+POLLINATIONS_MAX_RETRIES = 4
+POLLINATIONS_MAX_PROMPT_CHARS = 1200
+POLLINATIONS_MODEL = "flux"
+POLLINATIONS_FALLBACK_MODEL = "turbo"
 DEFAULT_STYLE_SUFFIX = (
     ", shot on 35mm lens, ARRI Alexa, shallow depth of field, natural film grain, "
     "cinematic framing, filmed on location with real actors, no text"
@@ -158,7 +160,12 @@ DEFAULT_STYLE_SUFFIX = (
 CAMERA_MOTION_CYCLE = ("zoom_in", "zoom_out", "pan_left", "pan_right")
 
 DEFAULT_HF_I2V_MODEL = "Wan-AI/Wan2.2-I2V-A14B"
-HF_I2V_TIMEOUT_SEC = 120.0
+DEFAULT_HF_I2V_SPACES: tuple[str, ...] = (
+    "zerogpu-aoti/wan2-2-fp8da-aoti-faster",
+    "Lightricks/LTX-Video-Fast",
+    "multimodalart/wan2-2-fp8da-aoti-faster",
+)
+HF_I2V_TIMEOUT_SEC = 180.0
 HF_I2V_MOTION_PROMPTS: dict[str, str] = {
     "zoom_in": "Slow dolly zoom in, wind gently blowing through trees and clothing, flickering ambient light, subtle head turn, 24fps",
     "zoom_out": "Slow dolly pull-back, subtle drifting dust particles and gentle breeze in fabric, calm natural motion, 24fps",
@@ -167,6 +174,8 @@ HF_I2V_MOTION_PROMPTS: dict[str, str] = {
 }
 _hf_token_cursor = 0
 _hf_circuit_open = False
+_hf_space_dead: set[str] = set()
+_hf_api_cache: dict[str, tuple[str, dict[str, Any]]] = {}
 
 ROTATING_NARRATOR_VOICES: tuple[str, ...] = (
     "en-US-AndrewMultilingualNeural",
@@ -200,14 +209,9 @@ DEFAULT_DASHBOARD_STATE: dict[str, Any] = {
     "topic_queue": [],
 }
 
-# Daily cron slot(s) (UTC) mapped to slot numbers 1..5
+# Single daily cron schedule (04:30 UTC = 05:30 AM WAT, uploads by ~06:30 AM WAT)
 SCHEDULE_CRON_TO_SLOT: dict[str, int] = {
-    "0 15 * * *": 1,
-    "0 6 * * *": 1,
-    "0 10 * * *": 2,
-    "0 14 * * *": 3,
-    "0 18 * * *": 4,
-    "0 21 * * *": 5,
+    "30 4 * * *": 1,
 }
 
 def resolve_video_narrator_voice(configured_voice: str, past_titles_count: int = 0) -> str:
@@ -348,11 +352,8 @@ def load_dashboard_state(state_path: Path) -> dict[str, Any]:
         print(f"Warning: could not parse dashboard_state.json ({exc}); using defaults.")
         return state
 
-    try:
-        vpd = int(raw.get("videos_per_day", DEFAULT_DASHBOARD_STATE["videos_per_day"]))
-        state["videos_per_day"] = max(1, min(5, vpd))
-    except (TypeError, ValueError):
-        state["videos_per_day"] = DEFAULT_DASHBOARD_STATE["videos_per_day"]
+    # Strictly 1 video per day
+    state["videos_per_day"] = 1
 
     niche = str(raw.get("niche") or "").strip()
     if niche:
@@ -408,21 +409,11 @@ def save_dashboard_state(state_path: Path, state: dict[str, Any]) -> None:
 
 
 def resolve_current_slot(schedule_cron: str = "", utc_hour: int | None = None) -> int:
-    """Resolve daily UTC schedule slot (1 to 5) from cron expression or UTC hour."""
+    """Single daily run: always maps to slot 1."""
     clean_cron = schedule_cron.strip()
     if clean_cron in SCHEDULE_CRON_TO_SLOT:
         return SCHEDULE_CRON_TO_SLOT[clean_cron]
-
-    hour = datetime.now(timezone.utc).hour if utc_hour is None else utc_hour
-    if hour < 8:
-        return 1
-    if hour < 12:
-        return 2
-    if hour < 16:
-        return 3
-    if hour < 20:
-        return 4
-    return 5
+    return 1
 
 
 def is_slot_active_for_schedule(
@@ -605,15 +596,17 @@ def enforce_character_lock(
         if re.search(rf"\b{re.escape(name)}\b", search_text, flags=re.IGNORECASE):
             present_names.append(name)
 
+    # Keep the scene-specific action & framing FIRST so prompt trimming never deletes what matches narration
     missing_descriptions: list[str] = []
     for name in present_names:
         fixed_desc = characters[name]
         if fixed_desc.lower() not in prompt.lower():
-            missing_descriptions.append(f"{name}: {fixed_desc}")
+            compact_desc = fixed_desc[:180].rstrip(" ,;.")
+            missing_descriptions.append(f"{name} ({compact_desc})")
 
     if missing_descriptions:
-        prefix = "; ".join(missing_descriptions)
-        prompt = f"{prefix}; {prompt}" if prompt else prefix
+        char_clause = "Characters: " + "; ".join(missing_descriptions)
+        prompt = f"{prompt}. {char_clause}" if prompt else char_clause
 
     prompt = strip_forbidden_prompt_words(prompt)
     if not prompt:
@@ -1124,6 +1117,50 @@ def resolve_sfx_path(sfx_tag: str, sfx_dir: Path) -> Path | None:
     return None
 
 
+PROCEDURAL_SFX_FILTERS: dict[str, str] = {
+    "thunder": "anoisesrc=color=brown:amplitude=0.9:s=48000:d=4.5,lowpass=f=180,aecho=0.8:0.7:180|360:0.45|0.3,afade=t=in:st=0:d=0.08,afade=t=out:st=2.2:d=2.3,loudnorm=I=-16:TP=-1.5",
+    "war_drums": "aevalsrc=exprs='0.85*sin(2*PI*62*t)*exp(-10*mod(t,0.75))+0.45*sin(2*PI*124*t)*exp(-18*mod(t+0.375,0.75))':s=48000:d=4.5,lowpass=f=420,aecho=0.8:0.6:95:0.3,afade=t=out:st=3.8:d=0.7,loudnorm=I=-15:TP=-1.5",
+    "wind": "anoisesrc=color=pink:amplitude=0.45:s=48000:d=5.0,bandpass=f=380:width_type=q:w=1.4,afade=t=in:st=0:d=1.2,afade=t=out:st=3.5:d=1.5,loudnorm=I=-22:TP=-2.0",
+    "heartbeat": "aevalsrc=exprs='0.9*sin(2*PI*52*t)*exp(-22*mod(t,1.1))+0.65*sin(2*PI*46*t)*exp(-24*mod(t+0.82,1.1))':s=48000:d=4.4,lowpass=f=160,afade=t=out:st=3.9:d=0.5,loudnorm=I=-16:TP=-1.5",
+    "water": "anoisesrc=color=pink:amplitude=0.35:s=48000:d=5.0,bandpass=f=1100:width_type=q:w=0.9,afade=t=in:st=0:d=0.8,afade=t=out:st=4.0:d=1.0,loudnorm=I=-22:TP=-2.0",
+    "whoosh": "anoisesrc=color=pink:amplitude=0.8:s=48000:d=1.8,bandpass=f=650:width_type=q:w=1.1,afade=t=in:st=0:d=0.55,afade=t=out:st=0.65:d=1.15,loudnorm=I=-18:TP=-1.5",
+    "sword_clash": "aevalsrc=exprs='0.6*(sin(2*PI*1950*t)+0.7*sin(2*PI*3180*t)+0.5*sin(2*PI*4420*t))*exp(-9*t)':s=48000:d=1.6,highpass=f=600,aecho=0.7:0.5:45:0.25,loudnorm=I=-18:TP=-1.5",
+    "battle": "aevalsrc=exprs='0.65*sin(2*PI*66*t)*exp(-10*mod(t,0.6))+0.25*sin(2*PI*1820*t)*exp(-14*mod(t+0.25,1.2))':s=48000:d=4.5,lowpass=f=2400,aecho=0.8:0.65:110:0.35,afade=t=out:st=3.8:d=0.7,loudnorm=I=-17:TP=-1.5",
+}
+
+
+def ensure_sfx_path(sfx_tag: str, sfx_dir: Path, work_dir: Path) -> Path | None:
+    """Use a custom MP3 from sfx/ if available, or synthesize a clean procedural 48kHz WAV via FFmpeg."""
+    tag = normalize_sfx(sfx_tag)
+    if tag == "none":
+        return None
+    custom = resolve_sfx_path(tag, sfx_dir)
+    if custom is not None:
+        return custom
+    lavfi = PROCEDURAL_SFX_FILTERS.get(tag)
+    if not lavfi:
+        return None
+    work_dir.mkdir(parents=True, exist_ok=True)
+    cached_wav = ensure_confined(work_dir / f"sfx_{tag}.wav", work_dir)
+    if cached_wav.is_file() and cached_wav.stat().st_size > 4096:
+        return cached_wav
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", lavfi,
+                "-ar", "48000", "-ac", "2",
+                str(cached_wav),
+            ],
+            check=True,
+        )
+        if cached_wav.is_file() and cached_wav.stat().st_size > 4096:
+            return cached_wav
+    except Exception as exc:
+        print(f"Warning: procedural SFX synthesis failed for '{tag}' ({exc}).")
+    return None
+
+
 def probe_duration(media_path: Path) -> float:
     cmd = [
         "ffprobe",
@@ -1137,26 +1174,6 @@ def probe_duration(media_path: Path) -> float:
     ]
     result = subprocess.run(cmd, capture_output=True, text=True, check=True)
     return max(0.5, float(result.stdout.strip()))
-
-
-def select_horizontal_pixabay_url(hits: list[dict[str, Any]], used_ids: set[int]) -> tuple[int, str] | None:
-    for hit in hits:
-        vid_id = int(hit.get("id", -1))
-        if vid_id in used_ids:
-            continue
-        videos = hit.get("videos") or {}
-        candidates = []
-        for quality in ("medium", "large", "small"):
-            info = videos.get(quality) or {}
-            url = info.get("url")
-            width = int(info.get("width") or 0)
-            height = int(info.get("height") or 0)
-            if url and width > height and width >= 640:
-                candidates.append((abs(width - VIDEO_WIDTH), width, str(url)))
-        if candidates:
-            candidates.sort(key=lambda item: (item[0], -item[1]))
-            return vid_id, candidates[0][2]
-    return None
 
 
 def is_valid_image_bytes(data: bytes) -> bool:
@@ -1201,80 +1218,132 @@ def build_pollinations_url(
     prompt: str,
     seed: int = BASE_IMAGE_SEED,
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
+    model: str = POLLINATIONS_MODEL,
 ) -> str:
     trimmed = trim_prompt_preserving_suffix(prompt, style_suffix=style_suffix)
     encoded = quote(trimmed, safe="")
     return (
         f"{POLLINATIONS_IMAGE_BASE}{encoded}"
-        f"?width={VIDEO_WIDTH}&height={VIDEO_HEIGHT}&nologo=true&seed={seed}"
+        f"?width={VIDEO_WIDTH}&height={VIDEO_HEIGHT}&model={model}&enhance=false&nologo=true&seed={seed}"
     )
 
 
-def download_pixabay_image_fallback(
-    keyword: str,
-    api_key: str,
-    out_jpg: Path,
-    used_ids: set[int],
-) -> bool:
-    """Fallback to Pixabay horizontal photo search if Pollinations.ai fails."""
-    if not api_key:
-        return False
-    clean = normalize_keyword(keyword)
-    queries = [clean]
-    first_word = clean.split()[0]
-    if first_word not in queries:
-        queries.append(first_word)
-    for fallback in ("dramatic landscape", "cinematic sky", "vintage architecture"):
-        if fallback not in queries:
-            queries.append(fallback)
+HF_IMAGE_MODELS: tuple[str, ...] = (
+    "black-forest-labs/FLUX.1-schnell",
+    "stabilityai/stable-diffusion-xl-base-1.0",
+)
+DEFAULT_HF_T2I_SPACE = "black-forest-labs/FLUX.1-schnell"
 
-    for query in queries:
-        try:
-            resp = requests.get(
-                "https://pixabay.com/api/",
-                params={
-                    "key": api_key,
-                    "q": query,
-                    "image_type": "photo",
-                    "orientation": "horizontal",
-                    "min_width": VIDEO_WIDTH,
-                    "per_page": 15,
-                    "safesearch": "true",
-                },
-                timeout=25,
-            )
-            if resp.status_code != 200:
-                continue
-            hits = resp.json().get("hits") or []
-            for hit in hits:
-                img_id = int(hit.get("id", -1))
-                if img_id in used_ids:
+
+def _extract_gradio_image_path(result: Any) -> Path | None:
+    """Extract a local image path from common Gradio text-to-image Space return shapes."""
+    if isinstance(result, str) and result.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+        p = Path(result)
+        return p if p.exists() else None
+    if isinstance(result, dict):
+        for key in ("path", "url", "image"):
+            val = result.get(key)
+            if isinstance(val, str):
+                p = Path(val)
+                if p.exists():
+                    return p
+    if isinstance(result, (list, tuple)):
+        for item in result:
+            found = _extract_gradio_image_path(item)
+            if found is not None:
+                return found
+    return None
+
+
+def generate_image_hf_ai(
+    prompt: str,
+    out_jpg: Path,
+    tokens: list[str],
+    seed: int = BASE_IMAGE_SEED,
+) -> str | None:
+    """AI-only backup image generator using Hugging Face FLUX (ZeroGPU Space or InferenceClient)."""
+    if not tokens:
+        return None
+    from io import BytesIO
+
+    from PIL import ImageOps
+
+    clean_prompt = strip_forbidden_prompt_words(prompt)[:1000]
+    if not clean_prompt:
+        return None
+
+    # 1. Try free Hugging Face FLUX ZeroGPU Space across rotating tokens
+    try:
+        from gradio_client import Client
+    except ImportError:
+        Client = None  # type: ignore[assignment]
+
+    if Client is not None:
+        space_id = os.getenv("HF_T2I_SPACE", "").strip() or DEFAULT_HF_T2I_SPACE
+        for idx, token in enumerate(tokens):
+            try:
+                client = _init_gradio_client(Client, space_id, token)
+                result = client.predict(
+                    prompt=clean_prompt,
+                    seed=int(seed),
+                    randomize_seed=False,
+                    width=VIDEO_WIDTH,
+                    height=VIDEO_HEIGHT,
+                    num_inference_steps=4,
+                    api_name="/infer",
+                )
+                src_img = _extract_gradio_image_path(result)
+                if src_img is not None:
+                    img = Image.open(src_img).convert("RGB")
+                    fitted = ImageOps.fit(img, (VIDEO_WIDTH, VIDEO_HEIGHT), method=Image.Resampling.LANCZOS)
+                    fitted.save(out_jpg, format="JPEG", quality=93)
+                    return f"hf_space:{space_id}"
+            except Exception as exc:
+                safe_err = _redact_tokens(str(exc), tokens)
+                print(f"HF FLUX Space token #{idx + 1}/{len(tokens)} failed ({safe_err[:140]}); rotating...")
+
+    # 2. Fallback to Hugging Face InferenceClient text_to_image
+    try:
+        from huggingface_hub import InferenceClient
+    except ImportError:
+        return None
+
+    for model_id in HF_IMAGE_MODELS:
+        for idx, token in enumerate(tokens):
+            try:
+                client = InferenceClient(provider="auto", api_key=token, timeout=90.0)
+                pil_img = client.text_to_image(
+                    prompt=clean_prompt,
+                    model=model_id,
+                    width=VIDEO_WIDTH,
+                    height=VIDEO_HEIGHT,
+                )
+                if isinstance(pil_img, Image.Image):
+                    rgb = pil_img.convert("RGB")
+                elif isinstance(pil_img, (bytes, bytearray)):
+                    rgb = Image.open(BytesIO(pil_img)).convert("RGB")
+                else:
                     continue
-                img_url = hit.get("largeImageURL") or hit.get("webformatURL")
-                if not isinstance(img_url, str) or not img_url.startswith(("http://", "https://")):
-                    continue
-                img_resp = requests.get(img_url, timeout=45)
-                if img_resp.status_code == 200 and is_valid_image_bytes(img_resp.content):
-                    used_ids.add(img_id)
-                    save_normalized_scene_image(img_resp.content, out_jpg)
-                    return True
-        except Exception as exc:
-            print(f"Pixabay image fallback error for '{query}': {exc}")
-    return False
+                fitted = ImageOps.fit(rgb, (VIDEO_WIDTH, VIDEO_HEIGHT), method=Image.Resampling.LANCZOS)
+                fitted.save(out_jpg, format="JPEG", quality=93)
+                return f"hf_ai:{model_id.split('/')[-1]}"
+            except Exception as exc:
+                safe_err = _redact_tokens(str(exc), tokens)
+                print(f"HF AI image ({model_id}) token #{idx + 1}/{len(tokens)} failed ({safe_err[:140]}); rotating...")
+    return None
 
 
 def generate_scene_image(
     prompt: str,
-    fallback_keyword: str,
-    pixabay_key: str,
     out_jpg: Path,
-    used_pixabay_ids: set[int],
     seed: int = BASE_IMAGE_SEED,
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
+    hf_tokens: list[str] | None = None,
 ) -> str:
-    """Generate a 1280x720 scene image via Pollinations.ai (consistent seed) with Pixabay photo fallback."""
-    url = build_pollinations_url(prompt, seed=seed, style_suffix=style_suffix)
-    for attempt in range(1, POLLINATIONS_MAX_RETRIES + 1):
+    """100% AI-generated 1280x720 scene image (Pollinations FLUX/Turbo -> Hugging Face FLUX backup; zero stock photos)."""
+    models_to_try = (POLLINATIONS_MODEL, POLLINATIONS_MODEL, POLLINATIONS_FALLBACK_MODEL, POLLINATIONS_FALLBACK_MODEL)
+    for attempt, model_name in enumerate(models_to_try, start=1):
+        url = build_pollinations_url(prompt, seed=seed, style_suffix=style_suffix, model=model_name)
         try:
             resp = requests.get(url, timeout=90)
             content_type = (resp.headers.get("Content-Type") or "").lower()
@@ -1284,22 +1353,24 @@ def generate_scene_image(
                 and is_valid_image_bytes(resp.content)
             ):
                 save_normalized_scene_image(resp.content, out_jpg)
-                return "pollinations"
+                return f"pollinations:{model_name}"
             print(
-                f"Pollinations attempt {attempt}/{POLLINATIONS_MAX_RETRIES} returned "
+                f"Pollinations ({model_name}) attempt {attempt}/{len(models_to_try)} returned "
                 f"status={resp.status_code}, bytes={len(resp.content)}."
             )
         except Exception as exc:
-            print(f"Pollinations attempt {attempt}/{POLLINATIONS_MAX_RETRIES} failed: {exc}")
-        if attempt < POLLINATIONS_MAX_RETRIES:
-            time.sleep(5 * attempt)
+            print(f"Pollinations ({model_name}) attempt {attempt}/{len(models_to_try)} failed: {exc}")
+        if attempt < len(models_to_try):
+            time.sleep(4 * attempt)
 
-    print(f"Falling back to Pixabay image search for '{fallback_keyword}'...")
-    if download_pixabay_image_fallback(fallback_keyword, pixabay_key, out_jpg, used_pixabay_ids):
-        return "pixabay"
+    if hf_tokens:
+        print("Pollinations busy — switching to Hugging Face FLUX AI image generator...")
+        hf_source = generate_image_hf_ai(prompt=prompt, out_jpg=out_jpg, tokens=hf_tokens, seed=seed)
+        if hf_source:
+            return hf_source
 
     raise RuntimeError(
-        f"Failed to generate scene image via Pollinations.ai or Pixabay fallback ('{fallback_keyword}')."
+        "Failed to AI-generate scene image via Pollinations.ai or Hugging Face FLUX (stock photo fallbacks disabled)."
     )
 
 
@@ -1390,6 +1461,121 @@ def _extract_gradio_video_path(result: Any) -> Path | None:
     return None
 
 
+def _get_hf_i2v_space_candidates() -> list[str]:
+    """Return ordered list of free public ZeroGPU I2V Spaces (user HF_I2V_SPACE override first)."""
+    override = os.getenv("HF_I2V_SPACE", "").strip()
+    raw = [override, *DEFAULT_HF_I2V_SPACES] if override else list(DEFAULT_HF_I2V_SPACES)
+    ordered: list[str] = []
+    for space in raw:
+        clean = space.strip()
+        if clean and clean not in ordered and clean not in _hf_space_dead:
+            ordered.append(clean)
+    return ordered
+
+
+def _init_gradio_client(Client: Any, space_id: str, token: str) -> Any:
+    """Instantiate gradio_client.Client handling both `token=` (new) and `hf_token=` (legacy)."""
+    params = inspect.signature(Client.__init__).parameters
+    if "token" in params:
+        return Client(space_id, token=token)
+    return Client(space_id, hf_token=token)
+
+
+def _discover_gradio_i2v_endpoint(client: Any, space_id: str) -> tuple[str, dict[str, Any]]:
+    """Inspect a Gradio Space API schema to locate the image-to-video endpoint and input names."""
+    if space_id in _hf_api_cache:
+        return _hf_api_cache[space_id]
+
+    api_info = client.view_api(return_format="dict")
+    named = api_info.get("named_endpoints") or {}
+    preferred_names = ("/generate_video", "/image_to_video", "/i2v", "/generate", "/predict")
+    chosen_name = ""
+    chosen_meta: dict[str, Any] = {}
+
+    for pref in preferred_names:
+        if pref in named:
+            chosen_name = pref
+            chosen_meta = named[pref]
+            break
+
+    if not chosen_name:
+        for ep_name, meta in named.items():
+            params = meta.get("parameters") or []
+            param_text = " ".join(
+                f"{p.get('parameter_name', '')} {p.get('label', '')}".lower() for p in params
+            )
+            if "image" in param_text and "prompt" in param_text:
+                chosen_name = ep_name
+                chosen_meta = meta
+                break
+
+    if not chosen_name and named:
+        chosen_name, chosen_meta = next(iter(named.items()))
+
+    if chosen_name:
+        _hf_api_cache[space_id] = (chosen_name, chosen_meta)
+    return chosen_name, chosen_meta
+
+
+def _call_gradio_i2v_space(
+    client: Any,
+    handle_file: Any,
+    space_id: str,
+    image_path: Path,
+    motion_prompt: str,
+    duration_sec: float = 4.0,
+) -> Any:
+    """Call a ZeroGPU Image-to-Video Space using auto-discovered endpoint name & parameters."""
+    api_name, meta = _discover_gradio_i2v_endpoint(client, space_id)
+    params = meta.get("parameters") or []
+    kwargs: dict[str, Any] = {}
+    safe_duration = max(2.0, min(5.0, float(duration_sec)))
+    negative_default = (
+        "blurry, distorted face, extra limbs, static frozen image, cartoon, anime, "
+        "text, watermark, subtitle, low quality, flickering"
+    )
+
+    for p in params:
+        pname = str(p.get("parameter_name") or "").strip()
+        if not pname:
+            continue
+        lower = pname.lower()
+        label = str(p.get("label") or "").lower()
+        has_default = bool(p.get("parameter_has_default", False))
+        if lower in {"image", "input_image", "img", "first_frame", "start_image"} or (
+            "image" in lower and "end" not in lower and "last" not in lower and "mask" not in lower
+        ):
+            kwargs[pname] = handle_file(str(image_path))
+        elif lower in {"prompt", "text_prompt", "motion_prompt"} or ("prompt" in lower and "negative" not in lower):
+            kwargs[pname] = motion_prompt
+        elif "negative" in lower and "prompt" in lower:
+            kwargs[pname] = negative_default
+        elif lower in {"duration", "duration_seconds", "duration_s", "video_length"} or (
+            "duration" in label and not has_default
+        ):
+            kwargs[pname] = safe_duration
+        elif lower in {"steps", "num_inference_steps", "inference_steps"} and not has_default:
+            kwargs[pname] = 6
+        elif lower == "guidance_scale" and not has_default:
+            kwargs[pname] = 4.0
+        elif lower == "randomize_seed" and not has_default:
+            kwargs[pname] = True
+        elif not has_default and "end" not in lower and "last" not in lower:
+            # Best-effort handle for required positional/unlabelled image or prompt inputs
+            if "image" in label:
+                kwargs[pname] = handle_file(str(image_path))
+            elif "prompt" in label:
+                kwargs[pname] = motion_prompt
+
+    if api_name and kwargs:
+        return client.predict(**kwargs, api_name=api_name)
+    return client.predict(
+        image=handle_file(str(image_path)),
+        prompt=motion_prompt,
+        api_name=api_name or "/generate_video",
+    )
+
+
 def animate_image_to_video_hf(
     image_path: Path,
     motion_prompt: str,
@@ -1397,62 +1583,77 @@ def animate_image_to_video_hf(
     tokens: list[str],
     model_id: str = DEFAULT_HF_I2V_MODEL,
     timeout_sec: float = HF_I2V_TIMEOUT_SEC,
+    duration_sec: float = 4.0,
 ) -> bool:
-    """Animate a scene image into an MP4 clip via optional ZeroGPU Space or HF InferenceClient."""
+    """Animate a scene image into an MP4 clip via free HF ZeroGPU Spaces (preferred) or InferenceClient."""
     global _hf_token_cursor, _hf_circuit_open
     if _hf_circuit_open or not tokens or not image_path.exists():
         return False
 
-    space_id = os.getenv("HF_I2V_SPACE", "").strip()
     total_tokens = len(tokens)
     start_idx = _hf_token_cursor % total_tokens
     active_model = (model_id or DEFAULT_HF_I2V_MODEL).strip() or DEFAULT_HF_I2V_MODEL
-    saw_payment_required = False
-    fatal_auth_or_billing = 0
+    spaces = _get_hf_i2v_space_candidates()
 
+    # 1. Try FREE public ZeroGPU Gradio Spaces across rotating Hugging Face accounts first
+    if spaces:
+        try:
+            from gradio_client import Client, handle_file
+        except ImportError:
+            print("gradio_client not installed; skipping free ZeroGPU Spaces.")
+            spaces = []
+
+        for space_id in list(spaces):
+            space_not_found = False
+            for offset in range(total_tokens):
+                idx = (start_idx + offset) % total_tokens
+                token = tokens[idx]
+                _hf_token_cursor = (idx + 1) % total_tokens
+                token_label = f"token #{idx + 1}/{total_tokens}"
+                try:
+                    client = _init_gradio_client(Client, space_id, token)
+                    result = _call_gradio_i2v_space(
+                        client=client,
+                        handle_file=handle_file,
+                        space_id=space_id,
+                        image_path=image_path,
+                        motion_prompt=motion_prompt,
+                        duration_sec=duration_sec,
+                    )
+                    src_video = _extract_gradio_video_path(result)
+                    if src_video is not None:
+                        data = src_video.read_bytes()
+                        if is_valid_mp4_bytes(data):
+                            out_mp4.write_bytes(data)
+                            print(
+                                f"HF ZeroGPU I2V succeeded with {token_label} "
+                                f"({len(data)} bytes, space={space_id})."
+                            )
+                            return True
+                    print(f"HF ZeroGPU Space {space_id} ({token_label}) returned no valid MP4; rotating...")
+                except Exception as exc:
+                    safe_err = _redact_tokens(str(exc), tokens)
+                    lower_err = safe_err.lower()
+                    if any(k in lower_err for k in ("404", "not found", "does not exist", "space not found", "sleeping")):
+                        print(f"HF ZeroGPU Space {space_id} unavailable ({safe_err[:140]}); trying next Space...")
+                        _hf_space_dead.add(space_id)
+                        space_not_found = True
+                        break
+                    print(f"HF ZeroGPU Space {space_id} ({token_label}) failed ({safe_err[:180]}); rotating...")
+            if space_not_found:
+                continue
+
+    # 2. Optional fallback: Serverless Inference API (works if any token has paid credits)
+    try:
+        from huggingface_hub import InferenceClient
+    except ImportError:
+        return False
+
+    fatal_billing_or_auth = 0
     for offset in range(total_tokens):
         idx = (start_idx + offset) % total_tokens
         token = tokens[idx]
-        # Advance cursor so subsequent scenes spread load evenly across the token pool
-        _hf_token_cursor = (idx + 1) % total_tokens
         token_label = f"token #{idx + 1}/{total_tokens}"
-
-        if space_id:
-            try:
-                from gradio_client import Client, handle_file
-
-                client = Client(space_id, hf_token=token)
-                result = client.predict(
-                    image=handle_file(str(image_path)),
-                    prompt=motion_prompt,
-                )
-                src_video = _extract_gradio_video_path(result)
-                if src_video is not None:
-                    data = src_video.read_bytes()
-                    if is_valid_mp4_bytes(data):
-                        out_mp4.write_bytes(data)
-                        print(f"HF ZeroGPU Space succeeded with {token_label} (space={space_id}).")
-                        return True
-                print(f"HF ZeroGPU Space {token_label} returned no valid MP4; rotating...")
-                continue
-            except ImportError:
-                print("gradio_client not installed; skipping HF_I2V_SPACE.")
-                space_id = ""
-            except Exception as exc:
-                safe_err = _redact_tokens(str(exc), tokens)
-                lower_err = safe_err.lower()
-                if any(k in lower_err for k in ("401", "403", "unauthorized", "invalid token")):
-                    fatal_auth_or_billing += 1
-                print(f"HF ZeroGPU Space {token_label} failed ({safe_err[:180]}); rotating...")
-                continue
-
-        try:
-            from huggingface_hub import InferenceClient
-        except ImportError:
-            print("Hugging Face I2V skipped: huggingface_hub package not installed; using FFmpeg zoompan.")
-            _hf_circuit_open = True
-            return False
-
         try:
             client = InferenceClient(provider="auto", api_key=token, timeout=timeout_sec)
             video_bytes = client.image_to_video(
@@ -1462,34 +1663,24 @@ def animate_image_to_video_hf(
             )
             if is_valid_mp4_bytes(video_bytes):
                 out_mp4.write_bytes(bytes(video_bytes))
-                print(f"HF I2V succeeded with {token_label} ({len(video_bytes)} bytes, model={active_model}).")
+                print(f"HF Inference I2V succeeded with {token_label} ({len(video_bytes)} bytes, model={active_model}).")
                 return True
-            print(
-                f"HF I2V {token_label} returned invalid MP4 payload "
-                f"({len(video_bytes) if isinstance(video_bytes, (bytes, bytearray)) else 0} bytes); rotating..."
-            )
         except Exception as exc:
             safe_err = _redact_tokens(str(exc), tokens)
             lower_err = safe_err.lower()
-            if "402" in lower_err or "payment required" in lower_err:
-                saw_payment_required = True
-                fatal_auth_or_billing += 1
-            elif any(k in lower_err for k in ("401", "403", "unauthorized", "invalid token")):
-                fatal_auth_or_billing += 1
-            print(f"HF I2V {token_label} failed ({safe_err[:180]}); rotating...")
+            if any(k in lower_err for k in ("401", "402", "403", "payment required", "unauthorized")):
+                fatal_billing_or_auth += 1
+            print(f"HF Inference I2V {token_label} failed ({safe_err[:160]}); rotating...")
 
-    if fatal_auth_or_billing >= total_tokens:
+    # Only disable the whole loop if NO free ZeroGPU Spaces remain AND all serverless tokens failed auth/billing
+    if not _get_hf_i2v_space_candidates() and fatal_billing_or_auth >= total_tokens:
         _hf_circuit_open = True
         print(
-            "HF I2V circuit breaker tripped: all tokens returned billing/auth errors (401/402/403). "
-            "Skipping HF I2V for the rest of this run and using FFmpeg 30fps zoompan."
+            "HF I2V circuit breaker tripped: no reachable ZeroGPU Space and serverless tokens returned 401/402/403. "
+            "Continuing with smooth FFmpeg 30fps Ken Burns motion for remaining scenes."
         )
-    if saw_payment_required and not os.getenv("HF_I2V_SPACE", "").strip():
-        print(
-            "Note: Free HF accounts return 402 on serverless Inference API video models. "
-            "Set repo variable HF_I2V_SPACE to a ZeroGPU Gradio Space ID or rely on FFmpeg 30fps zoompan."
-        )
-    print("All Hugging Face I2V tokens failed or hit quota; falling back to FFmpeg zoompan.")
+    else:
+        print("HF I2V hit temporary quota on this scene; using smooth FFmpeg 30fps motion and retrying next VIDEO scene.")
     return False
 
 
@@ -1505,54 +1696,64 @@ def pick_local_music_track(music_dir: Path) -> Path | None:
     return random.choice(candidates)
 
 
+def synthesize_african_cinematic_score(out_mp3: Path, duration_sec: int = 32) -> Path | None:
+    """Synthesize a warm, looping D-minor pentatonic African cinematic soundtrack (drone + kalimba plucks + djembe pulse)."""
+    out_mp3.parent.mkdir(parents=True, exist_ok=True)
+    # Deep breathing D2/A2 drone + warm chord root movement + kalimba/kora pentatonic plucks + subtle distant djembe pulse
+    bgm_expr = (
+        "0.22*(0.65*sin(2*PI*73.42*t)+0.35*sin(2*PI*110.0*t))*(0.78+0.22*sin(2*PI*0.125*t))"
+        "+0.12*sin(2*PI*(146.83*eq(floor(mod(t,16)/4),0)+130.81*eq(floor(mod(t,16)/4),1)+116.54*eq(floor(mod(t,16)/4),2)+110.0*eq(floor(mod(t,16)/4),3))*t)*(0.7+0.3*sin(2*PI*0.25*t))"
+        "+0.28*sin(2*PI*(293.66*eq(mod(floor(t*1.25),8),0)+349.23*eq(mod(floor(t*1.25),8),1)+392.0*eq(mod(floor(t*1.25),8),2)+440.0*eq(mod(floor(t*1.25),8),3)+523.25*eq(mod(floor(t*1.25),8),4)+440.0*eq(mod(floor(t*1.25),8),5)+392.0*eq(mod(floor(t*1.25),8),6)+349.23*eq(mod(floor(t*1.25),8),7))*t)*exp(-4.8*mod(t*1.25,1))"
+        "+0.26*sin(2*PI*58.0*t)*exp(-14.0*mod(t,1.6))"
+        "+0.12*sin(2*PI*196.0*t)*exp(-22.0*mod(t+0.8,1.6))"
+    )
+    fade_out_start = max(1.0, float(duration_sec) - 1.5)
+    try:
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", f"aevalsrc=exprs='{bgm_expr}':s=48000:d={duration_sec}",
+                "-f", "lavfi", "-i", f"anoisesrc=color=pink:amplitude=0.03:s=48000:d={duration_sec}",
+                "-filter_complex",
+                "[0:a]lowpass=f=1800,highpass=f=45,aecho=0.8:0.75:140|280:0.35|0.22[mel];"
+                "[1:a]bandpass=f=420:width_type=q:w=1.2,lowpass=f=900,volume=0.5[air];"
+                "[mel][air]amix=inputs=2:duration=first:normalize=0,"
+                f"afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out_start:.1f}:d=1.5,"
+                "loudnorm=I=-18:TP=-2.0:LRA=9[out]",
+                "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                str(out_mp3),
+            ],
+            check=True,
+        )
+        if out_mp3.exists() and out_mp3.stat().st_size > 10000:
+            return out_mp3
+    except Exception as exc:
+        print(f"Warning: built-in African cinematic score synthesis failed ({exc}).")
+    return None
+
+
 def ensure_bg_music(
     music_dir: Path,
     fallback_bgm_path: Path,
-    pixabay_key: str,
 ) -> Path | None:
-    """Pick an MP3 from music/, download an ambient Pixabay track if empty, or fall back gracefully."""
+    """Pick an MP3 from music/, use assets/bg_music.mp3, or synthesize a guaranteed African cinematic score."""
     local_track = pick_local_music_track(music_dir)
     if local_track is not None:
         print(f"Selected background music track: {local_track}")
         return local_track
 
-    downloaded_path = music_dir / "ambient_bg.mp3"
-    try:
-        music_dir.mkdir(parents=True, exist_ok=True)
-        resp = requests.get(
-            "https://pixabay.com/api/audio/",
-            params={"key": pixabay_key, "q": "ambient documentary", "per_page": 3},
-            timeout=15,
-        )
-        if resp.status_code == 200:
-            hits = resp.json().get("hits") or []
-            for hit in hits:
-                audio_url = hit.get("audio") or hit.get("url")
-                if (
-                    isinstance(audio_url, str)
-                    and audio_url.startswith(("http://", "https://"))
-                    and audio_url.lower().endswith(".mp3")
-                ):
-                    with requests.get(audio_url, stream=True, timeout=30) as dl:
-                        if dl.status_code == 200:
-                            with downloaded_path.open("wb") as fh:
-                                for chunk in dl.iter_content(chunk_size=65536):
-                                    if chunk:
-                                        fh.write(chunk)
-                            if downloaded_path.stat().st_size > 1024:
-                                print(f"Downloaded ambient background track to {downloaded_path}")
-                                return downloaded_path
-    except Exception as exc:
-        print(f"Background music download unavailable ({exc}); checking fallback.")
-
-    if downloaded_path.exists() and downloaded_path.stat().st_size <= 1024:
-        downloaded_path.unlink(missing_ok=True)
-
     if fallback_bgm_path.exists() and fallback_bgm_path.stat().st_size > 1024:
         print(f"Using fallback background music track: {fallback_bgm_path}")
         return fallback_bgm_path
 
-    print("No MP3 found in music/ (or assets/bg_music.mp3) — skipping background music mix gracefully.")
+    generated_score = WORK_DIR / "african_cinematic_score.mp3"
+    print("Synthesizing warm looping African cinematic soundtrack (kalimba/kora + drone + djembe pulse)...")
+    score = synthesize_african_cinematic_score(generated_score, duration_sec=32)
+    if score is not None:
+        print(f"Background music ready: {score.name} ({score.stat().st_size} bytes)")
+        return score
+
+    print("Warning: background music unavailable — continuing with narration and SFX.")
     return None
 
 
@@ -1565,36 +1766,55 @@ def build_zoompan_filter(
     duration_sec: float,
     is_image: bool = True,
 ) -> str:
-    """Build a 30fps 1280x720 zoompan filter alternating zoom_in, zoom_out, pan_left, and pan_right."""
+    """Build a gentle 30fps 1280x720 Ken Burns filter that preserves faces (centered slightly higher)."""
     total_frames = max(VIDEO_FPS, int(round(duration_sec * VIDEO_FPS)))
     d_val = total_frames if is_image else 1
     denom = max(1, total_frames - 1)
 
     if camera_motion == "zoom_out":
-        zoom_expr = "if(eq(on,1),1.18,max(1.0,zoom-0.0009))"
+        zoom_expr = f"1.10-0.10*(on/{denom})"
         x_expr = "iw/2-(iw/zoom/2)"
-        y_expr = "ih/2-(ih/zoom/2)"
+        y_expr = "ih*0.42-(ih/zoom*0.42)"
     elif camera_motion == "pan_left":
-        zoom_expr = "1.12"
+        zoom_expr = "1.08"
         x_expr = f"(iw-iw/zoom)*(1-on/{denom})"
-        y_expr = "ih/2-(ih/zoom/2)"
+        y_expr = "ih*0.42-(ih/zoom*0.42)"
     elif camera_motion == "pan_right":
-        zoom_expr = "1.12"
+        zoom_expr = "1.08"
         x_expr = f"(iw-iw/zoom)*(on/{denom})"
-        y_expr = "ih/2-(ih/zoom/2)"
+        y_expr = "ih*0.42-(ih/zoom*0.42)"
     else:
-        zoom_expr = "min(zoom+0.0009,1.18)"
+        zoom_expr = f"1.0+0.10*(on/{denom})"
         x_expr = "iw/2-(iw/zoom/2)"
-        y_expr = "ih/2-(ih/zoom/2)"
+        y_expr = "ih*0.42-(ih/zoom*0.42)"
 
     prefix = "" if is_image else f"fps={VIDEO_FPS},"
     return (
-        f"{prefix}scale=2560:1440:force_original_aspect_ratio=increase,"
-        f"crop=2560:1440,"
+        f"{prefix}scale=1920:1080:force_original_aspect_ratio=increase,"
+        f"crop=1920:1080:(iw-1920)/2:(ih-1080)*0.35,"
         f"zoompan=z='{zoom_expr}':"
         f"x='{x_expr}':y='{y_expr}':"
         f"d={d_val}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={VIDEO_FPS},"
-        f"settb=AVTB,format=yuv420p"
+        f"trim=duration={duration_sec:.3f},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p"
+    )
+
+
+def build_video_clip_filter(
+    raw_clip_duration: float,
+    target_duration: float,
+) -> str:
+    """Scale and align an AI-generated MP4 video cleanly without destructive zoompan double-cropping."""
+    stretch_factor = 1.0
+    if raw_clip_duration > 0.4 and target_duration > raw_clip_duration:
+        # Gently slow down up to 1.8x for cinematic smoothness before looping kicks in
+        stretch_factor = min(1.8, target_duration / raw_clip_duration)
+    pts_part = f"setpts={stretch_factor:.3f}*(PTS-STARTPTS)," if stretch_factor > 1.03 else "setpts=PTS-STARTPTS,"
+    return (
+        f"{pts_part}"
+        f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
+        f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(iw-{VIDEO_WIDTH})/2:(ih-{VIDEO_HEIGHT})*0.35,"
+        f"fps={VIDEO_FPS},"
+        f"trim=duration={target_duration:.3f},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p"
     )
 
 
@@ -1733,16 +1953,23 @@ def render_scene(
         subprocess.run(cmd, cwd=cwd_arg, check=True)
         return
 
-    vf = build_zoompan_filter(camera_motion, total_sec, is_image=is_image)
+    if is_image:
+        vf = build_zoompan_filter(camera_motion, total_sec, is_image=True)
+        input_args = ["-i", str(raw_clip)]
+    else:
+        raw_dur = probe_duration(raw_clip)
+        vf = build_video_clip_filter(raw_clip_duration=raw_dur, target_duration=total_sec)
+        input_args = ["-stream_loop", "-1", "-i", str(raw_clip)]
     vf = f"{vf},{FILM_LOOK_FILTER}{title_filter}"
-    input_args = ["-i", str(raw_clip)] if is_image else ["-stream_loop", "-1", "-i", str(raw_clip)]
+
+    vo_norm = f"highpass=f=75,loudnorm=I=-16:TP=-1.5:LRA=11,aformat=sample_rates=48000:channel_layouts=stereo{apad_part},atrim=0:{total_sec:.3f},asetpts=PTS-STARTPTS"
 
     if has_sfx and sfx_path is not None:
         filter_complex = (
             f"[0:v]{vf}[vout];"
-            f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo{apad_part}[vo];"
+            f"[1:a]{vo_norm}[vo];"
             f"[2:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={SFX_VOLUME:.2f}[sfx];"
-            "[vo][sfx]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+            "[vo][sfx]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]"
         )
         cmd = [
             "ffmpeg",
@@ -1781,9 +2008,7 @@ def render_scene(
             str(out_mp4),
         ]
     else:
-        audio_args = (
-            ["-af", f"apad=pad_dur={tail_pad_sec:.3f}"] if tail_pad_sec > 0.0 else []
-        )
+        audio_args = ["-af", f"{vo_norm},alimiter=limit=0.95"]
         cmd = [
             "ffmpeg",
             "-y",
@@ -1947,7 +2172,7 @@ def finalize_video_with_captions_and_bgm(
     fade_start = max(0.0, total_duration - fade_dur)
 
     sub_style = (
-        "FontSize=18,Alignment=2,MarginV=35,"
+        "FontSize=19,Alignment=2,MarginV=38,"
         "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,"
         "BorderStyle=1,Outline=2,Shadow=1"
     )
@@ -1968,8 +2193,9 @@ def finalize_video_with_captions_and_bgm(
             f"[0:v]{sub_filter}[vout];"
             f"[0:a]aformat=sample_rates=48000:channel_layouts=stereo,asplit=2[vo_main][vo_sc];"
             f"[1:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={BGM_VOLUME:.2f}[bgm_raw];"
-            f"[bgm_raw][vo_sc]sidechaincompress=threshold=0.02:ratio=6:attack=25:release=350[bgm_ducked];"
-            f"[vo_main][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[a_mixed];"
+            f"[bgm_raw][vo_sc]sidechaincompress=threshold=0.03:ratio=3.2:attack=80:release=500[bgm_ducked];"
+            f"[vo_main][bgm_ducked]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
+            f"alimiter=limit=0.95[a_mixed];"
             f"[a_mixed]afade=t=out:st={fade_start:.3f}:d={fade_dur:.3f}[aout]",
             "-map",
             "[vout]",
@@ -2293,7 +2519,6 @@ def main() -> int:
         return 0
 
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip()
     hf_tokens = load_hf_tokens()
     hf_i2v_model = os.getenv("HF_I2V_MODEL", "").strip() or DEFAULT_HF_I2V_MODEL
     i2v_enabled = is_hf_i2v_enabled(state) and bool(hf_tokens)
@@ -2302,8 +2527,7 @@ def main() -> int:
             "GEMINI_API_KEY secret is required for automatic daily story generation "
             "(or provide an optional story.json file)."
         )
-    if not pixabay_key:
-        print("Warning: PIXABAY_API_KEY not set — Pixabay image fallback disabled.")
+    print("100% AI-generated mode active: Pollinations FLUX/Turbo -> Hugging Face FLUX backup (no stock media).")
     if i2v_enabled:
         print(
             f"Hugging Face I2V enabled: {len(hf_tokens)} rotating token(s) loaded "
@@ -2362,13 +2586,14 @@ def main() -> int:
     )
 
     WORK_DIR.mkdir(parents=True, exist_ok=True)
-    used_pixabay_ids: set[int] = set()
     scene_mp4_files: list[Path] = []
     drama_candidates: list[tuple[Path, str, str]] = []
     chapter_timestamps: list[tuple[str, str]] = []
     all_cues: list[tuple[float, float, str]] = []
     elapsed_sec = 0.0
     scene_counter = 0
+    i2v_success_count = 0
+    sfx_used_count = 0
 
     try:
         for chapter in script["chapters"]:
@@ -2414,12 +2639,10 @@ def main() -> int:
                 print(f"[{scene_counter}/{total_scenes}] Generating AI scene image (seed={scene_seed})...")
                 source = generate_scene_image(
                     prompt=scene["image_prompt"],
-                    fallback_keyword=scene["visual_keyword"],
-                    pixabay_key=pixabay_key,
                     out_jpg=image_path,
-                    used_pixabay_ids=used_pixabay_ids,
                     seed=scene_seed,
                     style_suffix=style_suffix,
+                    hf_tokens=hf_tokens,
                 )
                 print(f"[{scene_counter}/{total_scenes}] Image ready via {source}.")
 
@@ -2446,9 +2669,11 @@ def main() -> int:
                         out_mp4=candidate_i2v,
                         tokens=hf_tokens,
                         model_id=hf_i2v_model,
+                        duration_sec=min(5.0, max(2.5, duration)),
                     ):
                         raw_clip_for_render = candidate_i2v
                         used_i2v = True
+                        i2v_success_count += 1
                 elif media_type == "IMAGE":
                     print(
                         f"[{scene_counter}/{total_scenes}] media_type=IMAGE — using FFmpeg 30fps "
@@ -2465,12 +2690,10 @@ def main() -> int:
                     try:
                         exp_source = generate_scene_image(
                             prompt=exploded_prompt,
-                            fallback_keyword=scene["visual_keyword"],
-                            pixabay_key=pixabay_key,
                             out_jpg=candidate_exploded,
-                            used_pixabay_ids=used_pixabay_ids,
                             seed=scene_seed,
                             style_suffix=style_suffix,
+                            hf_tokens=hf_tokens,
                         )
                         callout_pts = scene.get("callout_points") or []
                         if callout_pts:
@@ -2488,11 +2711,13 @@ def main() -> int:
 
                 drama_candidates.append((exploded_image_path or image_path, speaker, sfx_tag))
 
-                sfx_path = resolve_sfx_path(sfx_tag, SFX_DIR)
+                sfx_path = ensure_sfx_path(sfx_tag, SFX_DIR, WORK_DIR)
                 if sfx_tag != "none":
+                    if sfx_path is not None:
+                        sfx_used_count += 1
                     print(
                         f"[{scene_counter}/{total_scenes}] SFX '{sfx_tag}': "
-                        f"{'mixing ' + sfx_path.name if sfx_path else 'file missing in sfx/, skipping'}."
+                        f"{'mixing ' + sfx_path.name if sfx_path else 'unavailable, skipping'}."
                     )
 
                 tail_pad = XFADE_DURATION if scene_counter < total_scenes else 0.0
@@ -2520,7 +2745,8 @@ def main() -> int:
                 )
 
                 scene_mp4_files.append(rendered_path)
-                elapsed_sec += duration
+                actual_dur = probe_duration(rendered_path)
+                elapsed_sec += max(0.1, actual_dur - tail_pad)
 
         print(f"Writing synchronized auto-captions to {CAPTIONS_FILE.name}...")
         write_srt_file(all_cues, CAPTIONS_FILE)
@@ -2536,12 +2762,10 @@ def main() -> int:
             try:
                 thumb_origin = generate_scene_image(
                     prompt=f"{dedicated_thumb_prompt}{style_suffix}" if style_suffix.lstrip(", ").strip().lower() not in dedicated_thumb_prompt.lower() else dedicated_thumb_prompt,
-                    fallback_keyword=normalize_keyword(title),
-                    pixabay_key=pixabay_key,
                     out_jpg=dedicated_thumb_path,
-                    used_pixabay_ids=used_pixabay_ids,
                     seed=BASE_IMAGE_SEED + 999,
                     style_suffix=style_suffix,
+                    hf_tokens=hf_tokens,
                 )
                 thumb_source = dedicated_thumb_path
                 print(f"Dedicated thumbnail frame ready via {thumb_origin}.")
@@ -2554,7 +2778,11 @@ def main() -> int:
         print(f"Generating high-CTR thumbnail.jpg from {thumb_source.name} with hook '{thumb_hook}'...")
         generate_thumbnail_from_image(thumb_source, thumb_hook, THUMBNAIL_FILE)
 
-        bgm_path = ensure_bg_music(MUSIC_DIR, BGM_FILE, pixabay_key)
+        bgm_path = ensure_bg_music(MUSIC_DIR, BGM_FILE)
+        print(
+            f"Production summary: {i2v_success_count}/{video_scenes_count} VIDEO scenes animated via HF AI I2V, "
+            f"{sfx_used_count} SFX cues mixed, bgm={bgm_path.name if bgm_path else 'none'}."
+        )
         print(
             f"Burning subtitles, applying ducking + {AUDIO_FADE_OUT_SEC:.0f}s fade-out, "
             f"& finalizing {FINAL_VIDEO.name} (bgm={'enabled' if bgm_path else 'skipped'})..."

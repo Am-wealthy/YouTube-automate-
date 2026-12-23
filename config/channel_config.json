@@ -1,8 +1,8 @@
 {
   "niche": "Business, Technology & Wealth Psychology",
   "videosPerDay": 1,
-  "autoScheduleEnabled": true,
-  "dailyRunUtcHour": 13,
+  "autoScheduleEnabled": false,
+  "dailyRunUtcHour": 4,
   "voice": "en-US-AndrewMultilingualNeural",
   "bgmVolume": 0.08,
   "xfadeDurationSec": 0.75,
