@@ -79,7 +79,39 @@ STILL_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 DIVINE_REVERB_FILTER = "aecho=0.8:0.88:60:0.4"
 FILM_LOOK_FILTER = "eq=contrast=1.08:saturation=1.12,vignette=PI/4"
 ALLOWED_SPEAKERS = {"narrator", "god", "character"}
-ALLOWED_SFX = {"thunder", "water", "battle", "none"}
+ALLOWED_SFX = {
+    "thunder",
+    "water",
+    "battle",
+    "war_drums",
+    "wind",
+    "heartbeat",
+    "sword_clash",
+    "whoosh",
+    "none",
+}
+NICHE_STYLE_PRESETS: dict[str, str] = {
+    "african_history": (
+        "Epic historical realism, warm golden-hour sunlight, authentic pre-colonial "
+        "West and Central African royal regalia and architecture, rich bronze and indigo textures, "
+        "dramatic shadows, 8k film grain, IMAX 70mm cinematography, no text, no watermarks"
+    ),
+    "bible_stories": (
+        "Dramatic chiaroscuro oil-painting realism, ancient Near Eastern stone architecture, "
+        "volumetric dust motes in sunbeams, deep crimson, gold, and bronze palette, "
+        "cinematic biblical epic, 8k resolution, no text, no watermarks"
+    ),
+    "dark_psychology": (
+        "Neo-noir moody psychological thriller cinematography, high-contrast rim lighting, "
+        "rain-slicked streets and shadowy interiors, cool teal and warm amber color grade, "
+        "shallow depth of field, 8k film still, no text, no watermarks"
+    ),
+    "how_things_work": (
+        "Clean 3D isometric engineering cutaway diagram on a dark slate studio background, "
+        "glowing cyan and orange mechanical highlights, precision metallic textures, "
+        "exploded view components, Unreal Engine 5 studio lighting, no text, no labels"
+    ),
+}
 SPEAKER_PROFILES: dict[str, dict[str, Any]] = {
     "narrator": {
         "voice": "en-US-AndrewMultilingualNeural",
@@ -110,11 +142,29 @@ DEFAULT_STYLE_SUFFIX = (
 )
 CAMERA_MOTION_CYCLE = ("zoom_in", "zoom_out", "pan_left", "pan_right")
 
+ROTATING_NARRATOR_VOICES: tuple[str, ...] = (
+    "en-US-AndrewMultilingualNeural",
+    "en-GB-RyanNeural",
+    "en-US-BrianNeural",
+)
+COLD_OPEN_HOOK_STYLES: tuple[str, ...] = (
+    "Drop directly into a high-stakes mechanical failure, turning point, or mystery in progress.",
+    "Open with a sharp paradox that challenges what most viewers assume about how this works.",
+    "Lead with one astonishing real-world scale comparison or hidden consequence before zooming in.",
+    "Start inside the hidden microscopic or internal component moment just before everything changes.",
+)
+
 DEFAULT_DASHBOARD_STATE: dict[str, Any] = {
-    "videos_per_day": 5,
-    "niche": "Documentaries",
-    "voice": DEFAULT_TTS_VOICE,
+    "videos_per_day": 2,
+    "niche": "3D Engineering & How It Works",
+    "visual_style": (
+        "hyper-realistic 3D CAD cutaway engineering render, studio rim lighting, "
+        "octane render, dark slate background, no text"
+    ),
+    "voice": "rotate",
     "privacy_status": "private",
+    "notify_subscribers": False,
+    "paired_cutaway_mode": True,
     "topic_queue": [],
 }
 
@@ -127,29 +177,49 @@ SCHEDULE_CRON_TO_SLOT: dict[str, int] = {
     "0 21 * * *": 5,
 }
 
+def resolve_video_narrator_voice(configured_voice: str, past_titles_count: int = 0) -> str:
+    """Resolve narrator voice, rotating across natural Edge-TTS voices when set to 'rotate'."""
+    clean = (configured_voice or "").strip()
+    if not clean or clean.lower() == "rotate":
+        return ROTATING_NARRATOR_VOICES[past_titles_count % len(ROTATING_NARRATOR_VOICES)]
+    return clean
+
+
 def build_master_prompt(
     niche: str,
     topic: str,
     visual_style: str,
     past_titles: list[str],
+    paired_cutaway_mode: bool = True,
 ) -> str:
     past_titles_block = (
         "\n".join(f"- {title}" for title in past_titles) if past_titles else "None yet."
     )
+    hook_style = COLD_OPEN_HOOK_STYLES[len(past_titles) % len(COLD_OPEN_HOOK_STYLES)]
+    cutaway_rule = (
+        "6. PAIRED ASSEMBLED-TO-EXPLODED CUTAWAYS: For key engineering/mechanism reveal scenes "
+        "(about every 3rd scene), include `exploded_prompt` describing the exact same locked camera "
+        "angle, lighting, and object as `image_prompt`, but transformed into an exploded X-ray / "
+        "cross-section cutaway revealing internal moving parts, plus optional normalized `callout_points` "
+        "(list of 1-3 `[x, y]` floats between 0.15 and 0.85 marking key internal parts; no text)."
+        if paired_cutaway_mode
+        else "6. VISUAL VARIETY: Vary shot scale and framing across consecutive scenes while keeping subject traits locked."
+    )
     return f"""You are an award-winning documentary director, cinematographer, and sound designer.
-Create a complete, high-retention 8-to-10 minute YouTube video production blueprint on:
+Create a complete, deeply educational, high-retention 8-to-10 minute YouTube video production blueprint on:
 - NICHE: {niche}
 - TOPIC: {topic}
 - LOCKED VISUAL STYLE: {visual_style}
 
 STRICT STORYTELLING & PACING RULES:
-1. COLD OPEN HOOK (Scenes 1-3): Start immediately inside a dramatic moment, mystery, or bold statement. NEVER say "Welcome back" or "In this video today."
+1. COLD OPEN HOOK (Scenes 1-3): {hook_style} NEVER say "Welcome back" or "In this video today."
 2. HUMAN PACING: Write in short, vivid, conversational sentences. Use "..." for 1-second dramatic pauses and "—" for emotional shifts so the voiceover breathes naturally.
-3. CHARACTER & SUBJECT CONSISTENCY: Define every recurring person, historical figure, or key object in `character_bible` with exact, unchanging physical traits (age, face, hair/beard, exact clothing colors/materials). Every time that character appears in a scene, paste their EXACT full physical description into `image_prompt`.
-4. 40 MICRO-SCENES: Break the story into 40 short scenes (10-14 seconds of narration each). Alternate camera angles (extreme wide shot, close-up portrait, over-the-shoulder, dramatic low angle).
+3. CHARACTER / COMPONENT BIBLE CONSISTENCY: Define every recurring person, historical figure, machine, or key assembly in `component_bible` (and `character_bible` alias if people appear) with exact, unchanging physical/CAD traits (materials, colors, dimensions, wear, age, clothing). Every time that subject appears in a scene, paste its EXACT full description word-for-word into `image_prompt`.
+4. 35-40 MICRO-SCENES IN CHAPTER STRUCTURE: Break the story into 35-40 short educational scenes (10-14 seconds of narration each) grouped under clear `chapter_title` headings. Alternate camera angles (extreme wide shot, close-up macro cutaway, over-the-shoulder, dramatic low angle).
 5. MULTI-VOICE & SFX: Tag each scene's `speaker` as "narrator", "god", or "character", and optionally tag `sfx` as "thunder", "water", "battle", or "none".
-6. ZERO TEXT IN IMAGES: Never ask for words, letters, signs, or captions inside `image_prompt`.
-7. NO DUPLICATES: Do NOT repeat or overlap with any of these previously published video titles:
+{cutaway_rule}
+7. ZERO TEXT IN IMAGES: Never ask for words, letters, labels, signs, or captions inside `image_prompt` or `exploded_prompt`.
+8. NO DUPLICATES: Do NOT repeat or overlap with any of these previously published video titles:
 {past_titles_block}
 
 Return ONLY valid JSON matching this exact structure:
@@ -159,17 +229,20 @@ Return ONLY valid JSON matching this exact structure:
   "thumbnail_prompt": "Ultra-dramatic 16:9 close-up visual for the thumbnail, {visual_style}, high contrast, no text",
   "description": "SEO-optimized 2-paragraph YouTube description with relevant hashtags",
   "tags": ["tag1", "tag2", "tag3", "tag4", "tag5"],
-  "character_bible": {{
-    "Character Name": "Exact fixed physical appearance, age, facial features, clothing colors, and props"
+  "component_bible": {{
+    "Subject or Component Name": "Exact fixed physical/CAD appearance, materials, colors, geometry, and details"
   }},
   "scenes": [
     {{
       "scene_number": 1,
+      "chapter_title": "The Hidden Problem",
       "speaker": "narrator",
       "narration": "Vivid spoken lines with natural pauses... and strong pacing.",
       "camera_motion": "zoom_in",
       "sfx": "none",
-      "image_prompt": "Full fixed character description (if present) + exact physical action + detailed environment + dramatic lighting + camera angle + {visual_style}, 8k film still, no text"
+      "image_prompt": "Full fixed component/character description (if present) + exact physical state/action + detailed environment + dramatic lighting + camera angle + {visual_style}, 8k film still, no text",
+      "exploded_prompt": "",
+      "callout_points": []
     }}
   ]
 }}"""
@@ -187,8 +260,11 @@ def load_dashboard_state(state_path: Path) -> dict[str, Any]:
     state: dict[str, Any] = {
         "videos_per_day": DEFAULT_DASHBOARD_STATE["videos_per_day"],
         "niche": DEFAULT_DASHBOARD_STATE["niche"],
+        "visual_style": DEFAULT_DASHBOARD_STATE["visual_style"],
         "voice": DEFAULT_DASHBOARD_STATE["voice"],
         "privacy_status": DEFAULT_DASHBOARD_STATE["privacy_status"],
+        "notify_subscribers": DEFAULT_DASHBOARD_STATE["notify_subscribers"],
+        "paired_cutaway_mode": DEFAULT_DASHBOARD_STATE["paired_cutaway_mode"],
         "topic_queue": [],
     }
     if not state_path.exists():
@@ -212,6 +288,12 @@ def load_dashboard_state(state_path: Path) -> dict[str, Any]:
     if niche:
         state["niche"] = niche
 
+    niche_preset = str(raw.get("niche_preset") or "").strip().lower()
+    if niche_preset in NICHE_STYLE_PRESETS:
+        state["niche_preset"] = niche_preset
+        if not str(raw.get("visual_style") or "").strip():
+            state["visual_style"] = NICHE_STYLE_PRESETS[niche_preset]
+
     visual_style = str(raw.get("visual_style") or "").strip()
     if visual_style:
         state["visual_style"] = visual_style
@@ -223,6 +305,14 @@ def load_dashboard_state(state_path: Path) -> dict[str, Any]:
     privacy = str(raw.get("privacy_status") or "private").strip().lower()
     if privacy in ALLOWED_PRIVACY:
         state["privacy_status"] = privacy
+
+    if "notify_subscribers" in raw:
+        state["notify_subscribers"] = bool(raw.get("notify_subscribers"))
+    elif "notifySubscribers" in raw:
+        state["notify_subscribers"] = bool(raw.get("notifySubscribers"))
+
+    if "paired_cutaway_mode" in raw:
+        state["paired_cutaway_mode"] = bool(raw.get("paired_cutaway_mode"))
 
     queue_raw = raw.get("topic_queue")
     if isinstance(queue_raw, list):
@@ -485,16 +575,37 @@ def format_thumbnail_hook(raw_hook: Any, title: str) -> str:
     return " ".join(fallback_tokens[:3]).upper() or "UNTOLD STORY"
 
 
+def normalize_callout_points(raw_points: Any) -> list[tuple[float, float]]:
+    """Validate optional normalized [x, y] callout pointer coordinates (0.12..0.88)."""
+    points: list[tuple[float, float]] = []
+    if not isinstance(raw_points, list):
+        return points
+    for entry in raw_points[:3]:
+        if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+            try:
+                x = float(entry[0])
+                y = float(entry[1])
+            except (TypeError, ValueError):
+                continue
+            if 0.0 <= x <= 1.0 and 0.0 <= y <= 1.0:
+                points.append((max(0.12, min(0.88, x)), max(0.12, min(0.88, y))))
+    return points
+
+
 def normalize_script(
     raw: dict[str, Any],
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
 ) -> dict[str, Any]:
-    title = str(raw.get("title") or raw.get("video_title") or "").strip()
+    title = str(
+        raw.get("youtube_title") or raw.get("title") or raw.get("video_title") or ""
+    ).strip()
     if not title:
         raise ValueError("Generated script is missing title.")
     title = title[:65].strip()
 
-    characters = extract_character_bible(raw.get("character_bible") or raw.get("characters"))
+    characters = extract_character_bible(
+        raw.get("component_bible") or raw.get("character_bible") or raw.get("characters")
+    )
 
     # Accept MASTER_PROMPT flat `scenes` list OR legacy `chapters` structure
     chapters: list[dict[str, Any]] = []
@@ -523,14 +634,29 @@ def normalize_script(
                 narration=narration,
                 style_suffix=style_suffix,
             )
+            exploded_raw = str(sc.get("exploded_prompt") or "").strip()
+            locked_exploded = (
+                enforce_character_lock(
+                    image_prompt=exploded_raw,
+                    characters=characters,
+                    characters_in_scene=chars_in_scene,
+                    narration=narration,
+                    style_suffix=style_suffix,
+                )
+                if exploded_raw
+                else ""
+            )
             normalized_scenes.append(
                 {
                     "scene_number": s_idx,
+                    "chapter_title": str(sc.get("chapter_title") or "").strip(),
                     "speaker": normalize_speaker(sc.get("speaker")),
-                    "sfx": normalize_sfx(sc.get("sfx")),
+                    "sfx": normalize_sfx(sc.get("sfx_cue") or sc.get("sfx")),
                     "narration": narration,
                     "characters_in_scene": chars_in_scene,
                     "image_prompt": locked_prompt,
+                    "exploded_prompt": locked_exploded,
+                    "callout_points": normalize_callout_points(sc.get("callout_points")),
                     "visual_keyword": normalize_keyword(
                         str(sc.get("visual_keyword") or sc.get("image_prompt") or "")
                     ),
@@ -539,14 +665,16 @@ def normalize_script(
             )
         if not normalized_scenes:
             raise ValueError("Generated script contained no valid scenes.")
-        # Partition flat scenes into up to 5 YouTube chapters
+        # Partition flat scenes into up to 5 YouTube chapters, preserving Gemini chapter titles when provided
         group_size = max(1, (len(normalized_scenes) + EXPECTED_CHAPTERS - 1) // EXPECTED_CHAPTERS)
         for ch_idx, start in enumerate(range(0, len(normalized_scenes), group_size), start=1):
+            group = normalized_scenes[start : start + group_size]
+            ch_title = next((s["chapter_title"] for s in group if s.get("chapter_title")), "") or f"Part {ch_idx}"
             chapters.append(
                 {
                     "chapter_number": ch_idx,
-                    "chapter_title": f"Part {ch_idx}",
-                    "scenes": normalized_scenes[start : start + group_size],
+                    "chapter_title": ch_title,
+                    "scenes": group,
                 }
             )
     else:
@@ -605,7 +733,8 @@ def normalize_script(
             "continuing with generated scene count."
         )
 
-    tags = [str(t).strip() for t in (raw.get("tags") or []) if str(t).strip()][:15]
+    tags_raw = raw.get("youtube_tags") or raw.get("tags") or []
+    tags = [str(t).strip() for t in tags_raw if str(t).strip()][:15]
     thumb_hook = format_thumbnail_hook(raw.get("thumbnail_hook"), title)
     return {
         "video_title": title,
@@ -673,8 +802,9 @@ def generate_documentary_script(
     api_key: str,
     past_titles: list[str],
     queued_topic: str | None = None,
-    niche: str = "Documentaries",
+    niche: str = "3D Engineering & How It Works",
     visual_style: str = "",
+    paired_cutaway_mode: bool = True,
 ) -> dict[str, Any]:
     client = genai.Client(api_key=api_key)
     style_suffix = resolve_style_suffix(niche=niche, visual_style=visual_style)
@@ -689,6 +819,7 @@ def generate_documentary_script(
         topic=topic,
         visual_style=style_label,
         past_titles=past_titles,
+        paired_cutaway_mode=paired_cutaway_mode,
     )
 
     response = generate_content_with_retry(
@@ -696,6 +827,7 @@ def generate_documentary_script(
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
+            temperature=0.7,
         ),
     )
 
@@ -1168,6 +1300,41 @@ def build_intro_title_filter(title_file: Path | None) -> str:
     )
 
 
+def apply_callout_pointers(
+    image_path: Path,
+    callout_points: list[tuple[float, float]],
+) -> Path:
+    """Draw clean glowing cyan/gold engineering callout rings and leader lines with zero messy text."""
+    if not callout_points or not image_path.exists():
+        return image_path
+    base = Image.open(image_path).convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    width, height = base.size
+
+    for idx, (nx, ny) in enumerate(callout_points[:3]):
+        cx = int(round(nx * width))
+        cy = int(round(ny * height))
+        accent = (56, 189, 248, 255) if idx % 2 == 0 else (255, 215, 0, 255)
+        glow = (56, 189, 248, 70) if idx % 2 == 0 else (255, 215, 0, 70)
+
+        # Soft outer glow + crisp inner target ring
+        draw.ellipse([cx - 24, cy - 24, cx + 24, cy + 24], outline=glow, width=6)
+        draw.ellipse([cx - 14, cy - 14, cx + 14, cy + 14], outline=accent, width=3)
+        draw.ellipse([cx - 4, cy - 4, cx + 4, cy + 4], fill=(255, 255, 255, 245))
+
+        # Diagonal leader line pointing slightly away from frame edge
+        dx = -70 if cx > width // 2 else 70
+        dy = -42 if cy > height // 2 else 42
+        mx, my = cx + dx, cy + dy
+        ex = mx + (-45 if dx < 0 else 45)
+        draw.line([(cx + (12 if dx > 0 else -12), cy), (mx, my), (ex, my)], fill=accent, width=2)
+        draw.ellipse([ex - 4, my - 4, ex + 4, my + 4], fill=accent)
+
+    Image.alpha_composite(base, overlay).convert("RGB").save(image_path, format="JPEG", quality=93)
+    return image_path
+
+
 def render_scene(
     raw_clip: Path,
     audio_file: Path,
@@ -1177,24 +1344,71 @@ def render_scene(
     tail_pad_sec: float = 0.0,
     sfx_path: Path | None = None,
     intro_title: str | None = None,
+    secondary_image: Path | None = None,
 ) -> None:
-    """Animate a scene at 1280x720 30fps with 35mm film look, optional Scene 1 title card, and optional SFX mix."""
+    """Animate a scene (or paired assembled-to-exploded cutaway) at 1280x720 30fps with 35mm film look and optional SFX."""
     total_sec = duration_sec + max(0.0, tail_pad_sec)
     is_image = is_still_image(raw_clip)
-    vf = build_zoompan_filter(camera_motion, total_sec, is_image=is_image)
-    vf = f"{vf},{FILM_LOOK_FILTER}"
+    use_cutaway = bool(secondary_image is not None and secondary_image.exists() and is_image)
 
     title_file: Path | None = None
     cwd_arg: str | None = None
+    title_filter = ""
     if intro_title and intro_title.strip():
         title_file = out_mp4.parent / "intro_title.txt"
         title_file.write_text(intro_title.strip()[:65], encoding="utf-8")
-        vf = f"{vf}{build_intro_title_filter(title_file)}"
+        title_filter = build_intro_title_filter(title_file)
         cwd_arg = str(out_mp4.parent)
 
-    input_args = ["-i", str(raw_clip)] if is_image else ["-stream_loop", "-1", "-i", str(raw_clip)]
     has_sfx = sfx_path is not None and sfx_path.exists()
     apad_part = f",apad=pad_dur={tail_pad_sec:.3f}" if tail_pad_sec > 0.0 else ""
+
+    if use_cutaway and secondary_image is not None:
+        dissolve = min(0.85, max(0.25, total_sec * 0.14))
+        first_dur = (total_sec + dissolve) / 2.0
+        second_dur = first_dur
+        offset = max(0.1, first_dur - dissolve)
+        vf_a = build_zoompan_filter(camera_motion, first_dur, is_image=True)
+        vf_b = build_zoompan_filter(camera_motion, second_dur, is_image=True)
+        video_chain = (
+            f"[0:v]{vf_a}[va];"
+            f"[1:v]{vf_b}[vb];"
+            f"[va][vb]xfade=transition=fade:duration={dissolve:.3f}:offset={offset:.3f},"
+            f"{FILM_LOOK_FILTER}{title_filter}[vout];"
+        )
+        if has_sfx and sfx_path is not None:
+            filter_complex = (
+                video_chain
+                + f"[2:a]aformat=sample_rates=48000:channel_layouts=stereo{apad_part}[vo];"
+                + f"[3:a]aformat=sample_rates=48000:channel_layouts=stereo,volume={SFX_VOLUME:.2f}[sfx];"
+                + "[vo][sfx]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+            )
+            extra_audio = ["-i", str(audio_file), "-i", str(sfx_path)]
+        else:
+            filter_complex = (
+                video_chain
+                + f"[2:a]aformat=sample_rates=48000:channel_layouts=stereo{apad_part}[aout]"
+            )
+            extra_audio = ["-i", str(audio_file)]
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", str(raw_clip),
+            "-i", str(secondary_image),
+            *extra_audio,
+            "-t", f"{total_sec:.3f}",
+            "-filter_complex", filter_complex,
+            "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "21",
+            "-pix_fmt", "yuv420p", "-r", str(VIDEO_FPS),
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            str(out_mp4),
+        ]
+        subprocess.run(cmd, cwd=cwd_arg, check=True)
+        return
+
+    vf = build_zoompan_filter(camera_motion, total_sec, is_image=is_image)
+    vf = f"{vf},{FILM_LOOK_FILTER}{title_filter}"
+    input_args = ["-i", str(raw_clip)] if is_image else ["-stream_loop", "-1", "-i", str(raw_clip)]
 
     if has_sfx and sfx_path is not None:
         filter_complex = (
@@ -1586,6 +1800,7 @@ def upload_to_youtube(
     tags: list[str],
     privacy_status: str,
     thumbnail_path: Path | None = None,
+    notify_subscribers: bool = False,
 ) -> str:
     if not TOKEN_FILE.exists():
         raise FileNotFoundError("token.json is missing. Provide YOUTUBE_TOKEN_JSON secret.")
@@ -1618,7 +1833,12 @@ def upload_to_youtube(
         resumable=True,
         chunksize=8 * 1024 * 1024,
     )
-    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+    request = youtube.videos().insert(
+        part="snippet,status",
+        body=body,
+        notifySubscribers=bool(notify_subscribers),
+        media_body=media,
+    )
     response = None
     while response is None:
         _, response = request.next_chunk()
@@ -1646,14 +1866,24 @@ def main() -> int:
     niche = state["niche"]
     visual_style = str(state.get("visual_style") or "")
     style_suffix = resolve_style_suffix(niche=niche, visual_style=visual_style)
-    voice = state["voice"]
+    configured_voice = state["voice"]
     privacy_status = state["privacy_status"]
+    notify_subscribers = bool(state.get("notify_subscribers", False))
+    paired_cutaway_mode = bool(state.get("paired_cutaway_mode", True))
     topic_queue: list[str] = list(state["topic_queue"])
+
+    notify_override = os.getenv("NOTIFY_SUBSCRIBERS_OVERRIDE", "").strip().lower()
+    if notify_override in ("true", "1", "yes"):
+        notify_subscribers = True
+    elif notify_override in ("false", "0", "no"):
+        notify_subscribers = False
 
     should_run, current_slot = is_slot_active_for_schedule(videos_per_day)
     print(
         f"Dashboard state loaded: videos_per_day={videos_per_day}, current_slot={current_slot}, "
-        f"niche='{niche}', voice={voice}, privacy_status={privacy_status}, queued_topics={len(topic_queue)}"
+        f"niche='{niche}', voice={configured_voice}, privacy_status={privacy_status}, "
+        f"notify_subscribers={notify_subscribers}, paired_cutaway={paired_cutaway_mode}, "
+        f"queued_topics={len(topic_queue)}"
     )
 
     if not should_run:
@@ -1672,14 +1902,22 @@ def main() -> int:
         raise RuntimeError("ffmpeg and ffprobe must be installed and available on PATH.")
 
     past_titles = read_history(HISTORY_FILE)
-    queued_topic = topic_queue[0] if topic_queue else None
-    print(f"Loaded {len(past_titles)} previous titles from {HISTORY_FILE.name}")
-    if queued_topic:
+    voice = resolve_video_narrator_voice(configured_voice, len(past_titles))
+    topic_override = os.getenv("TOPIC_OVERRIDE", "").strip()
+    queued_topic = topic_override or (topic_queue[0] if topic_queue else None)
+    consumed_from_queue = bool(not topic_override and topic_queue)
+    print(
+        f"Loaded {len(past_titles)} previous titles from {HISTORY_FILE.name}; "
+        f"selected narrator voice={voice}"
+    )
+    if topic_override:
+        print(f"Using manual workflow_dispatch topic override: {topic_override}")
+    elif queued_topic:
         print(f"Using queued topic from dashboard_state.json: {queued_topic}")
 
     print(
         f"Generating 5-chapter ({MIN_TOTAL_SCENES}-{MAX_TOTAL_SCENES}-scene) {niche} script "
-        f"with Character Bible Lock via {MODEL_NAME}..."
+        f"with Component/Character Bible Lock via {MODEL_NAME}..."
     )
     script = generate_documentary_script(
         api_key=gemini_key,
@@ -1687,10 +1925,11 @@ def main() -> int:
         queued_topic=queued_topic,
         niche=niche,
         visual_style=visual_style,
+        paired_cutaway_mode=paired_cutaway_mode,
     )
     title = script["video_title"]
     total_scenes = sum(len(ch["scenes"]) for ch in script["chapters"])
-    print(f"Generated title: {title} ({total_scenes} scenes, {len(script['characters'])} locked characters)")
+    print(f"Generated title: {title} ({total_scenes} scenes, {len(script['characters'])} locked subjects)")
 
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     used_pixabay_ids: set[int] = set()
@@ -1741,18 +1980,51 @@ def main() -> int:
                 else:
                     all_cues.append((elapsed_sec, elapsed_sec + duration, scene["narration"]))
 
-                print(f"[{scene_counter}/{total_scenes}] Generating AI scene image (seed={BASE_IMAGE_SEED})...")
+                scene_seed = BASE_IMAGE_SEED + scene_counter
+                print(f"[{scene_counter}/{total_scenes}] Generating AI scene image (seed={scene_seed})...")
                 source = generate_scene_image(
                     prompt=scene["image_prompt"],
                     fallback_keyword=scene["visual_keyword"],
                     pixabay_key=pixabay_key,
                     out_jpg=image_path,
                     used_pixabay_ids=used_pixabay_ids,
-                    seed=BASE_IMAGE_SEED,
+                    seed=scene_seed,
                     style_suffix=style_suffix,
                 )
                 print(f"[{scene_counter}/{total_scenes}] Image ready via {source}.")
-                drama_candidates.append((image_path, speaker, sfx_tag))
+
+                exploded_image_path: Path | None = None
+                exploded_prompt = str(scene.get("exploded_prompt") or "").strip()
+                if paired_cutaway_mode and exploded_prompt:
+                    candidate_exploded = ensure_confined(
+                        WORK_DIR / f"scene_{scene_counter:02d}_exploded.jpg",
+                        WORK_DIR,
+                    )
+                    try:
+                        exp_source = generate_scene_image(
+                            prompt=exploded_prompt,
+                            fallback_keyword=scene["visual_keyword"],
+                            pixabay_key=pixabay_key,
+                            out_jpg=candidate_exploded,
+                            used_pixabay_ids=used_pixabay_ids,
+                            seed=scene_seed,
+                            style_suffix=style_suffix,
+                        )
+                        callout_pts = scene.get("callout_points") or []
+                        if callout_pts:
+                            apply_callout_pointers(candidate_exploded, callout_pts)
+                        exploded_image_path = candidate_exploded
+                        print(
+                            f"[{scene_counter}/{total_scenes}] Paired exploded cutaway ready "
+                            f"via {exp_source} (locked seed={scene_seed})."
+                        )
+                    except Exception as exp_exc:
+                        print(
+                            f"[{scene_counter}/{total_scenes}] Exploded cutaway skipped "
+                            f"({exp_exc}); continuing with assembled frame."
+                        )
+
+                drama_candidates.append((exploded_image_path or image_path, speaker, sfx_tag))
 
                 sfx_path = resolve_sfx_path(sfx_tag, SFX_DIR)
                 if sfx_tag != "none":
@@ -1765,7 +2037,8 @@ def main() -> int:
                 intro_title = title if scene_counter == 1 else None
                 print(
                     f"[{scene_counter}/{total_scenes}] Animating {VIDEO_WIDTH}x{VIDEO_HEIGHT} "
-                    f"{VIDEO_FPS}fps {scene['camera_motion']} ({duration:.1f}s)..."
+                    f"{VIDEO_FPS}fps {scene['camera_motion']}"
+                    f"{' (paired cutaway dissolve)' if exploded_image_path else ''} ({duration:.1f}s)..."
                 )
                 render_scene(
                     image_path,
@@ -1776,6 +2049,7 @@ def main() -> int:
                     tail_pad_sec=tail_pad,
                     sfx_path=sfx_path,
                     intro_title=intro_title,
+                    secondary_image=exploded_image_path,
                 )
 
                 scene_mp4_files.append(rendered_path)
@@ -1805,7 +2079,10 @@ def main() -> int:
             chapter_timestamps,
         )
 
-        print(f"Uploading final_video.mp4 to YouTube Data API v3 (privacyStatus='{privacy_status}')...")
+        print(
+            f"Uploading final_video.mp4 to YouTube Data API v3 "
+            f"(privacyStatus='{privacy_status}', notifySubscribers={notify_subscribers})..."
+        )
         video_id = upload_to_youtube(
             video_path=FINAL_VIDEO,
             title=title,
@@ -1813,13 +2090,14 @@ def main() -> int:
             tags=script["tags"],
             privacy_status=privacy_status,
             thumbnail_path=THUMBNAIL_FILE,
+            notify_subscribers=notify_subscribers,
         )
         print(f"Uploaded video ({privacy_status}): https://www.youtube.com/watch?v={video_id}")
 
         append_history(HISTORY_FILE, title)
         print(f"Appended '{title}' to {HISTORY_FILE.name}")
 
-        if queued_topic and STATE_FILE.exists():
+        if consumed_from_queue and STATE_FILE.exists():
             state["topic_queue"] = topic_queue[1:]
             save_dashboard_state(STATE_FILE, state)
             print("Removed consumed topic from dashboard_state.json.")

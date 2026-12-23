@@ -25,6 +25,12 @@ import {
   validateDocumentaryScriptStructure,
 } from './src/utils/studioLogic.ts';
 import { SEED_JOBS, SEED_SCRIPTS } from './server/seedData.ts';
+import {
+  dispatchGitHubWorkflow,
+  getGitHubWorkflowRuns,
+  getRemoteDashboardState,
+  saveRemoteDashboardState,
+} from './server/githubControl.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -649,6 +655,62 @@ app.post('/api/pipeline/render', (req, res) => {
   res.status(202).json(job);
 });
 
+app.get('/api/github/state', async (_req, res) => {
+  try {
+    const data = await getRemoteDashboardState();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load dashboard_state.json.',
+    });
+  }
+});
+
+app.put('/api/github/state', async (req, res) => {
+  try {
+    const result = await saveRemoteDashboardState(req.body ?? {});
+    res.status(result.status).json(result.payload);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to save dashboard_state.json.',
+    });
+  }
+});
+
+app.post('/api/github/dispatch', async (req, res) => {
+  try {
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+      string,
+      unknown
+    >;
+    const result = await dispatchGitHubWorkflow({
+      topicOverride: typeof body.topicOverride === 'string' ? body.topicOverride : undefined,
+      notifySubscribersOverride:
+        typeof body.notifySubscribersOverride === 'string'
+          ? body.notifySubscribersOverride
+          : undefined,
+    });
+    res.status(result.status).json(result.payload);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to trigger GitHub workflow.',
+    });
+  }
+});
+
+app.get('/api/github/runs', async (_req, res) => {
+  try {
+    const data = await getGitHubWorkflowRuns();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load workflow runs.',
+    });
+  }
+});
+
 app.get('/api/artifacts/:name', (req, res) => {
   const map: Record<string, { file: string; filename: string }> = {
     workflow: { file: WORKFLOW_FILE, filename: '.github/workflows/daily-youtube-automation.yml' },
@@ -657,6 +719,14 @@ app.get('/api/artifacts/:name', (req, res) => {
       filename: '.github/workflows/daily_video.yml',
     },
     main_py: { file: path.join(ROOT_DIR, 'main.py'), filename: 'main.py' },
+    dashboard_state: {
+      file: path.join(ROOT_DIR, 'dashboard_state.json'),
+      filename: 'dashboard_state.json',
+    },
+    vercel_json: {
+      file: path.join(ROOT_DIR, 'vercel.json'),
+      filename: 'vercel.json',
+    },
     render: { file: PIPELINE_SCRIPT, filename: 'pipeline/render_video.py' },
     generator: { file: GENERATE_SCRIPT, filename: 'pipeline/generate_script.py' },
     requirements: { file: REQUIREMENTS_FILE, filename: 'pipeline/requirements.txt' },

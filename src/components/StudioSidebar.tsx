@@ -1,6 +1,6 @@
-import { Film, FileText, Workflow, BookOpen, X } from 'lucide-react';
+import { Film, FileText, Workflow, BookOpen, Smartphone, X } from 'lucide-react';
 
-export type StudioTab = 'overview' | 'scripts' | 'pipeline' | 'architecture';
+export type StudioTab = 'remote' | 'overview' | 'scripts' | 'pipeline' | 'architecture';
 
 interface StudioSidebarProps {
   activeTab: StudioTab;
@@ -10,9 +10,11 @@ interface StudioSidebarProps {
   scriptsCount: number;
   autoScheduleEnabled: boolean;
   videosPerDay: number;
+  privacyStatus?: string;
 }
 
 const NAV_ITEMS: Array<{ id: StudioTab; label: string; icon: typeof Film }> = [
+  { id: 'remote', label: 'Remote Control', icon: Smartphone },
   { id: 'overview', label: 'Studio Overview', icon: Film },
   { id: 'scripts', label: 'Script & Storyboard', icon: FileText },
   { id: 'pipeline', label: 'Render & Cloud', icon: Workflow },
@@ -27,6 +29,7 @@ export function StudioSidebar({
   scriptsCount,
   autoScheduleEnabled,
   videosPerDay,
+  privacyStatus = 'private',
 }: StudioSidebarProps) {
   const sidebarBody = (
     <div className="flex h-full flex-col bg-white border-r border-slate-200">
@@ -87,10 +90,10 @@ export function StudioSidebar({
       </nav>
 
       <div className="border-t border-slate-200 px-5 py-4 text-xs text-slate-500 space-y-1.5">
-        <div className="font-medium text-slate-700">Channel Defaults</div>
+        <div className="font-medium text-slate-700">Pipeline Defaults</div>
         <div className="flex items-center justify-between gap-2">
           <span>Model</span>
-          <span className="font-mono text-slate-700">gemini-2.5-flash</span>
+          <span className="font-mono text-slate-700 truncate">3.5-flash-lite</span>
         </div>
         <div className="flex items-center justify-between gap-2">
           <span>Schedule</span>
@@ -100,7 +103,7 @@ export function StudioSidebar({
         </div>
         <div className="flex items-center justify-between gap-2">
           <span>Upload privacy</span>
-          <span className="font-mono text-slate-700">private</span>
+          <span className="font-mono text-slate-700">{privacyStatus}</span>
         </div>
       </div>
     </div>

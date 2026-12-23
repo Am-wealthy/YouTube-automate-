@@ -8,6 +8,15 @@ on:
     - cron: "0 18 * * *"
     - cron: "0 21 * * *"
   workflow_dispatch:
+    inputs:
+      topic_override:
+        description: "Optional custom topic for this run (leave blank to use queue or auto-pick)"
+        required: false
+        type: string
+      notify_subscribers:
+        description: "Override notifySubscribers (true/false, leave blank to use dashboard_state.json)"
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -61,6 +70,8 @@ jobs:
           PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           GITHUB_EVENT_NAME: ${{ github.event_name }}
           GITHUB_SCHEDULE_CRON: ${{ github.event.schedule }}
+          TOPIC_OVERRIDE: ${{ inputs.topic_override }}
+          NOTIFY_SUBSCRIBERS_OVERRIDE: ${{ inputs.notify_subscribers }}
         run: python main.py
 
       - name: Remove temporary token file

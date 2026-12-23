@@ -12,6 +12,8 @@ interface PipelineCloudViewProps {
 const ARTIFACT_TABS = [
   { id: 'daily_video', label: 'daily_video.yml' },
   { id: 'main_py', label: 'main.py' },
+  { id: 'dashboard_state', label: 'dashboard_state.json' },
+  { id: 'vercel_json', label: 'vercel.json' },
   { id: 'workflow', label: 'daily-youtube-automation.yml' },
   { id: 'render', label: 'render_video.py' },
   { id: 'generator', label: 'generate_script.py' },
@@ -33,7 +35,7 @@ export function PipelineCloudView({
   const [actionError, setActionError] = useState('');
   const [actionStatus, setActionStatus] = useState('');
 
-  const [artifactTab, setArtifactTab] = useState<ArtifactId>('workflow');
+  const [artifactTab, setArtifactTab] = useState<ArtifactId>('daily_video');
   const [artifactContent, setArtifactContent] = useState('');
   const [artifactFilename, setArtifactFilename] = useState('');
   const [artifactLoading, setArtifactLoading] = useState(false);

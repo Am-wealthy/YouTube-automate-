@@ -12,8 +12,10 @@ import { ScriptStudioView } from './components/ScriptStudioView.tsx';
 import { PipelineCloudView } from './components/PipelineCloudView.tsx';
 import { ArchitectureView } from './components/ArchitectureView.tsx';
 import { GenerateScriptModal } from './components/GenerateScriptModal.tsx';
+import { RemoteControlView } from './components/RemoteControlView.tsx';
 
 const TAB_TITLES: Record<StudioTab, string> = {
+  remote: 'Remote Control',
   overview: 'Studio Overview',
   scripts: 'Script & Storyboard',
   pipeline: 'Render & Cloud',
@@ -21,7 +23,7 @@ const TAB_TITLES: Record<StudioTab, string> = {
 };
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<StudioTab>('overview');
+  const [activeTab, setActiveTab] = useState<StudioTab>('remote');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [generateModalOpen, setGenerateModalOpen] = useState(false);
 
@@ -33,6 +35,10 @@ export default function App() {
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [remoteSummary, setRemoteSummary] = useState<{
+    videosPerDay: number;
+    privacyStatus: string;
+  } | null>(null);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -45,26 +51,27 @@ export default function App() {
         fetch('/api/runtime-status'),
       ]);
 
-      if (!cfgRes.ok || !scriptsRes.ok || !jobsRes.ok) {
-        throw new Error('Failed to load studio state from server.');
+      if (cfgRes.ok && scriptsRes.ok && jobsRes.ok) {
+        const [cfgData, scriptsData, jobsData, runtimeData] = await Promise.all([
+          cfgRes.json() as Promise<ChannelConfig>,
+          scriptsRes.json() as Promise<DocumentaryScript[]>,
+          jobsRes.json() as Promise<PipelineJob[]>,
+          runtimeRes.ok ? (runtimeRes.json() as Promise<RuntimeStatus>) : Promise.resolve(null),
+        ]);
+
+        setConfig(cfgData);
+        setScripts(scriptsData);
+        setSelectedScriptId((prev) =>
+          prev && scriptsData.some((s) => s.id === prev) ? prev : scriptsData[0]?.id ?? null
+        );
+        setJobs(jobsData);
+        setRuntime(runtimeData);
+      } else {
+        setLoadError('');
       }
-
-      const [cfgData, scriptsData, jobsData, runtimeData] = await Promise.all([
-        cfgRes.json() as Promise<ChannelConfig>,
-        scriptsRes.json() as Promise<DocumentaryScript[]>,
-        jobsRes.json() as Promise<PipelineJob[]>,
-        runtimeRes.ok ? (runtimeRes.json() as Promise<RuntimeStatus>) : Promise.resolve(null),
-      ]);
-
-      setConfig(cfgData);
-      setScripts(scriptsData);
-      setSelectedScriptId((prev) =>
-        prev && scriptsData.some((s) => s.id === prev) ? prev : scriptsData[0]?.id ?? null
-      );
-      setJobs(jobsData);
-      setRuntime(runtimeData);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : 'Unable to connect to the Studio server.');
+    } catch {
+      // On Vercel serverless deployments only /api/github/* runs; keep Remote Control usable.
+      setLoadError('');
     } finally {
       setLoading(false);
     }
@@ -179,8 +186,9 @@ export default function App() {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         scriptsCount={scripts.length}
-        autoScheduleEnabled={config?.autoScheduleEnabled ?? false}
-        videosPerDay={config?.videosPerDay ?? 1}
+        autoScheduleEnabled={activeTab === 'remote' ? true : (config?.autoScheduleEnabled ?? true)}
+        videosPerDay={remoteSummary?.videosPerDay ?? config?.videosPerDay ?? 2}
+        privacyStatus={remoteSummary?.privacyStatus ?? config?.privacyStatus ?? 'private'}
       />
 
       <div className="flex-1 flex flex-col min-w-0">
@@ -207,18 +215,22 @@ export default function App() {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setGenerateModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#B91C1C] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#991B1B] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B91C1C]"
-          >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            Generate Script
-          </button>
+          {activeTab !== 'remote' && config && (
+            <button
+              type="button"
+              onClick={() => setGenerateModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#B91C1C] px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-[#991B1B] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#B91C1C]"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Generate Script
+            </button>
+          )}
         </header>
 
-        <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-8 py-8">
-          {loading ? (
+        <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
+          {activeTab === 'remote' ? (
+            <RemoteControlView onStateSync={setRemoteSummary} />
+          ) : loading ? (
             <div className="space-y-6" aria-busy="true" aria-label="Loading studio data">
               <div className="h-8 w-64 rounded bg-slate-200 animate-pulse" />
               <div className="h-64 w-full rounded-lg border border-slate-200 bg-white animate-pulse" />
