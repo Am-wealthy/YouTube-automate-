@@ -1,11 +1,13 @@
 {
-  "videos_per_day": 2,
-  "niche": "3D Engineering & How It Works",
-  "visual_style": "hyper-realistic 3D CAD cutaway engineering render, studio rim lighting, octane render, dark slate background, no text",
+  "videos_per_day": 1,
+  "niche": "African Folktales & Epic Stories",
+  "niche_preset": "folktales",
+  "visual_style": "Shot on 35mm lens, ARRI Alexa, shallow depth of field, cinematic framing, golden hour sunlight, dappled forest shadows, warm firelight, volumetric fog, weathered skin texture, dust particles in the air, worn traditional woven fabrics, natural film grain, candid expression, filmed on location with real actors, no text, no watermarks",
   "voice": "rotate",
   "privacy_status": "private",
   "notify_subscribers": false,
-  "paired_cutaway_mode": true,
+  "paired_cutaway_mode": false,
+  "enable_image_to_video": true,
   "topic_queue": [],
-  "updated_at": "2026-12-22T23:21:08.499Z"
+  "updated_at": "2026-12-23T01:52:00.000Z"
 }

@@ -69,8 +69,8 @@ VIDEO_FPS = 30
 XFADE_DURATION = 0.5
 XFADE_BATCH_SIZE = 8
 EXPECTED_CHAPTERS = 5
-MIN_TOTAL_SCENES = 35
-MAX_TOTAL_SCENES = 40
+MIN_TOTAL_SCENES = 50
+MAX_TOTAL_SCENES = 58
 BGM_VOLUME = 0.15
 SFX_VOLUME = 0.12
 AUDIO_FADE_OUT_SEC = 3.0
@@ -91,27 +91,40 @@ ALLOWED_SFX = {
     "none",
 }
 NICHE_STYLE_PRESETS: dict[str, str] = {
+    "folktales": (
+        "Shot on 35mm lens, ARRI Alexa, shallow depth of field, cinematic framing, "
+        "golden hour sunlight, dappled forest shadows, warm firelight, volumetric fog, "
+        "weathered skin texture, sweat, dust particles in the air, worn traditional woven fabrics, "
+        "natural film grain, candid expression, filmed on location with real actors, no text, no watermarks"
+    ),
     "african_history": (
-        "Epic historical realism, warm golden-hour sunlight, authentic pre-colonial "
-        "West and Central African royal regalia and architecture, rich bronze and indigo textures, "
-        "dramatic shadows, 8k film grain, IMAX 70mm cinematography, no text, no watermarks"
+        "Shot on 35mm lens, ARRI Alexa, shallow depth of field, cinematic framing, "
+        "golden hour sunlight, authentic pre-colonial West and Central African royal regalia and architecture, "
+        "weathered skin texture, dust particles in the air, worn woven bronze and indigo fabrics, "
+        "natural film grain, candid expression, filmed on location with real actors, no text, no watermarks"
     ),
     "bible_stories": (
-        "Dramatic chiaroscuro oil-painting realism, ancient Near Eastern stone architecture, "
-        "volumetric dust motes in sunbeams, deep crimson, gold, and bronze palette, "
-        "cinematic biblical epic, 8k resolution, no text, no watermarks"
+        "Shot on 50mm lens, ARRI Alexa, shallow depth of field, dramatic natural chiaroscuro lighting, "
+        "ancient Near Eastern stone architecture, volumetric dust motes in sunbeams, warm firelight, "
+        "weathered skin texture, coarse linen robes, natural film grain, filmed on location with real actors, "
+        "no text, no watermarks"
     ),
     "dark_psychology": (
-        "Neo-noir moody psychological thriller cinematography, high-contrast rim lighting, "
-        "rain-slicked streets and shadowy interiors, cool teal and warm amber color grade, "
-        "shallow depth of field, 8k film still, no text, no watermarks"
+        "Shot on 35mm lens, ARRI Alexa, shallow depth of field, moody overcast sky, "
+        "rain-slicked streets and shadowy practical-lit interiors, cool slate and warm tungsten light, "
+        "natural skin pores, candid tense expression, natural film grain, filmed on location, "
+        "no text, no watermarks"
     ),
     "how_things_work": (
         "Clean 3D isometric engineering cutaway diagram on a dark slate studio background, "
         "glowing cyan and orange mechanical highlights, precision metallic textures, "
-        "exploded view components, Unreal Engine 5 studio lighting, no text, no labels"
+        "exploded view components, studio lighting, no text, no labels"
     ),
 }
+FORBIDDEN_PROMPT_WORDS_PATTERN = re.compile(
+    r"\b(?:photo[\s-]?realistic|hyper[\s-]?realistic|8k|masterpiece|digital\s+art|cgi|renders?|illustrations?|illustrated|paintings?|cartoons?|anime)\b",
+    flags=re.IGNORECASE,
+)
 SPEAKER_PROFILES: dict[str, dict[str, Any]] = {
     "narrator": {
         "voice": "en-US-AndrewMultilingualNeural",
@@ -138,9 +151,20 @@ POLLINATIONS_IMAGE_BASE = "https://image.pollinations.ai/prompt/"
 POLLINATIONS_MAX_RETRIES = 3
 POLLINATIONS_MAX_PROMPT_CHARS = 1800
 DEFAULT_STYLE_SUFFIX = (
-    ", hyper-realistic cinematic frame, dramatic volumetric lighting, 16:9 film still, no text"
+    ", shot on 35mm lens, ARRI Alexa, shallow depth of field, natural film grain, "
+    "cinematic framing, filmed on location with real actors, no text"
 )
 CAMERA_MOTION_CYCLE = ("zoom_in", "zoom_out", "pan_left", "pan_right")
+
+DEFAULT_HF_I2V_MODEL = "Wan-AI/Wan2.2-I2V-A14B"
+HF_I2V_TIMEOUT_SEC = 120.0
+HF_I2V_MOTION_PROMPTS: dict[str, str] = {
+    "zoom_in": "Slow dolly zoom in, wind gently blowing through trees and clothing, flickering ambient light, subtle head turn, 24fps",
+    "zoom_out": "Slow dolly pull-back, subtle drifting dust particles and gentle breeze in fabric, calm natural motion, 24fps",
+    "pan_left": "Slow stabilized pan left, dappled shadows shifting softly, wind moving through foliage and worn cloth, 24fps",
+    "pan_right": "Slow stabilized pan right, warm firelight gently flickering, subtle breathing and natural atmospheric motion, 24fps",
+}
+_hf_token_cursor = 0
 
 ROTATING_NARRATOR_VOICES: tuple[str, ...] = (
     "en-US-AndrewMultilingualNeural",
@@ -148,23 +172,29 @@ ROTATING_NARRATOR_VOICES: tuple[str, ...] = (
     "en-US-BrianNeural",
 )
 COLD_OPEN_HOOK_STYLES: tuple[str, ...] = (
-    "Drop directly into a high-stakes mechanical failure, turning point, or mystery in progress.",
-    "Open with a sharp paradox that challenges what most viewers assume about how this works.",
-    "Lead with one astonishing real-world scale comparison or hidden consequence before zooming in.",
-    "Start inside the hidden microscopic or internal component moment just before everything changes.",
+    "Drop directly into a tense turning point, warning, or mystery already unfolding on screen.",
+    "Open with a sharp paradox or forbidden secret that hooks the viewer inside the first 5 seconds.",
+    "Lead with one haunting atmospheric moment and unanswered question before stepping into the story.",
+    "Start on an intimate close-up detail—trembling hands, smoke, footprints, or flickering firelight—before widening out.",
+)
+
+AFRICAN_STORY_THEMES: tuple[str, ...] = (
+    "A powerful African village folktale of greed versus kindness with a shocking twist.",
+    "A brave young African girl overcoming impossible odds to save her family or village.",
+    "An ancient African kingdom on the brink of war, betrayal, and hard-won destiny.",
+    "A deeply emotional village mystery where one broken rule changes everything by sunrise.",
 )
 
 DEFAULT_DASHBOARD_STATE: dict[str, Any] = {
-    "videos_per_day": 2,
-    "niche": "3D Engineering & How It Works",
-    "visual_style": (
-        "hyper-realistic 3D CAD cutaway engineering render, studio rim lighting, "
-        "octane render, dark slate background, no text"
-    ),
+    "videos_per_day": 1,
+    "niche": "African Folktales & Epic Stories",
+    "niche_preset": "folktales",
+    "visual_style": NICHE_STYLE_PRESETS["folktales"],
     "voice": "rotate",
     "privacy_status": "private",
     "notify_subscribers": False,
-    "paired_cutaway_mode": True,
+    "paired_cutaway_mode": False,
+    "enable_image_to_video": True,
     "topic_queue": [],
 }
 
@@ -196,53 +226,81 @@ def build_master_prompt(
         "\n".join(f"- {title}" for title in past_titles) if past_titles else "None yet."
     )
     hook_style = COLD_OPEN_HOOK_STYLES[len(past_titles) % len(COLD_OPEN_HOOK_STYLES)]
+    theme_hint = AFRICAN_STORY_THEMES[len(past_titles) % len(AFRICAN_STORY_THEMES)]
     cutaway_rule = (
-        "6. PAIRED ASSEMBLED-TO-EXPLODED CUTAWAYS: For key engineering/mechanism reveal scenes "
-        "(about every 3rd scene), include `exploded_prompt` describing the exact same locked camera "
-        "angle, lighting, and object as `image_prompt`, but transformed into an exploded X-ray / "
-        "cross-section cutaway revealing internal moving parts, plus optional normalized `callout_points` "
-        "(list of 1-3 `[x, y]` floats between 0.15 and 0.85 marking key internal parts; no text)."
+        "- OPTIONAL PAIRED CUTAWAYS: Only if this is a mechanical/engineering explainer, include `exploded_prompt` "
+        "from the exact same locked angle plus optional normalized `callout_points` (1-3 `[x, y]` floats between 0.15 and 0.85)."
         if paired_cutaway_mode
-        else "6. VISUAL VARIETY: Vary shot scale and framing across consecutive scenes while keeping subject traits locked."
+        else "- Every scene must look like a real big-budget African historical film shot on location with real actors."
     )
-    return f"""You are an award-winning documentary director, cinematographer, and sound designer.
-Create a complete, deeply educational, high-retention 8-to-10 minute YouTube video production blueprint on:
+    return f"""ROLE:
+You are an elite African Storyteller, Master Folktale Screenwriter, and Live-Action Cinema Director. Your job is to create deeply inspiring, captivating, and easy-to-follow 8 to 10-minute African stories—ranging from village folktales and young heroines to ancient kingdoms, epic wars, and life lessons—formatted for an automated live-action video pipeline.
+
+PRODUCTION BRIEF:
 - NICHE: {niche}
 - TOPIC: {topic}
+- THEME INSPIRATION: {theme_hint}
 - LOCKED VISUAL STYLE: {visual_style}
 
-STRICT STORYTELLING & PACING RULES:
-1. COLD OPEN HOOK (Scenes 1-3): {hook_style} NEVER say "Welcome back" or "In this video today."
-2. HUMAN PACING: Write in short, vivid, conversational sentences. Use "..." for 1-second dramatic pauses and "—" for emotional shifts so the voiceover breathes naturally.
-3. CHARACTER / COMPONENT BIBLE CONSISTENCY: Define every recurring person, historical figure, machine, or key assembly in `component_bible` (and `character_bible` alias if people appear) with exact, unchanging physical/CAD traits (materials, colors, dimensions, wear, age, clothing). Every time that subject appears in a scene, paste its EXACT full description word-for-word into `image_prompt`.
-4. 35-40 MICRO-SCENES IN CHAPTER STRUCTURE: Break the story into 35-40 short educational scenes (10-14 seconds of narration each) grouped under clear `chapter_title` headings. Alternate camera angles (extreme wide shot, close-up macro cutaway, over-the-shoulder, dramatic low angle).
-5. MULTI-VOICE & SFX: Tag each scene's `speaker` as "narrator", "god", or "character", and optionally tag `sfx` as "thunder", "water", "battle", or "none".
+PART 1: STORYTELLING STYLE (SIMPLE, CAPTIVATING & INSPIRING)
+- Crystal-Clear & Relatable: Write in simple, vivid, everyday English that even a 3-year-old child can easily understand and picture, yet filled with deep wisdom, emotion, and suspense that keeps adults glued to the screen.
+- Length: Write between 1,250 and 1,450 total narration words (8 to 10 minutes of calm narration, unlocking YouTube mid-roll ads).
+- High-Retention Structure:
+  * The Instant Hook (First 30 seconds): {hook_style} Never start with "Once upon a time", "Welcome back", or channel intros.
+  * Clear Cause & Effect: Make every action and consequence unmistakable so the viewer feels the hero's pain, courage, and triumph.
+  * Curiosity Loops: Every 2 minutes, plant a thrilling question or warning (e.g., "She thought the river was empty... until the water began to rise.").
+  * Emotional Climax & Inspiring Moral: End with a breathtaking victory or lesson that leaves the viewer inspired.
+- Voiceover Rhythm: Short, punchy sentences, natural emotional pauses (...), and clear transitions written for text-to-speech.
+
+PART 2: AUTHENTIC AFRICAN VISUAL & CHARACTER CONSISTENCY
+- Character Sheet: Define every main character in `character_sheet` with a Fixed Visual Tag (exact age, rich dark skin tones, natural African hairstyles like braids/locs/afro, traditional woven fabrics like Ankara, Kente, Aso-Oke, mud-cloth, or royal beads, and facial expressions).
+- Strict Alignment: Paste each character's exact Fixed Visual Tag word-for-word into every `image_prompt` where they appear. Match the background (ancient mud-brick villages, lush tropical forests, savannas, royal palaces, or battlefields) to `narration_text` word-for-word.
+
+PART 3: LIVE-ACTION REALISM RULES (LOOKS LIKE A REAL MOVIE)
 {cutaway_rule}
-7. ZERO TEXT IN IMAGES: Never ask for words, letters, labels, signs, or captions inside `image_prompt` or `exploded_prompt`.
-8. NO DUPLICATES: Do NOT repeat or overlap with any of these previously published video titles:
+- Always Include: Cinema camera specs ("shot on 35mm lens, ARRI Alexa, shallow depth of field"), natural African lighting ("warm golden hour sunlight, flickering village firelight, dusty sunbeams through trees, moody storm clouds"), and raw textures ("natural skin pores, sweat, dust on skin, woven fabric threads, red laterite earth, 35mm film grain").
+- Strictly Forbidden Words: NEVER use "photorealistic", "hyperrealistic", "hyper-realistic", "8k", "masterpiece", "digital art", "CGI", "render", "illustration", "painting", "cartoon", or "anime".
+- Zero Text in Images: Never ask for words, letters, labels, signs, or captions inside any image prompt.
+
+PART 4: SMART TOKEN BUDGETING (55 TOTAL SCENES)
+Break the story into 55 scenes (1 scene every 10-12 seconds) that align 100% with what the narrator is saying at that exact moment:
+- 30 Scenes tagged `"media_type": "VIDEO"`: Choose the 30 most powerful, emotional, or action-filled moments (hook scenes, a young girl running or crying, warriors marching, fire crackling, elders speaking). Provide both `image_prompt` and a subtle, realistic 24fps `video_motion_prompt`.
+- 25 Scenes tagged `"media_type": "IMAGE"`: Choose calmer storytelling moments for still photos (animated later with slow camera zooms/pans). Set `"video_motion_prompt": null`.
+- Optionally tag `speaker` as "narrator", "god", or "character", and `sfx` as "thunder", "water", "battle", "war_drums", "wind", "heartbeat", "sword_clash", "whoosh", or "none".
+- Do NOT repeat or overlap with any of these previously published titles:
 {past_titles_block}
 
+PART 5: STRICT JSON OUTPUT FORMAT
 Return ONLY valid JSON matching this exact structure:
 {{
-  "title": "Curiosity-driven YouTube title under 60 characters",
+  "youtube_title": "Emotional, curiosity-driven African story title under 60 characters",
+  "youtube_description": "2-sentence captivating summary + African folktale hashtags",
+  "youtube_tags": ["african folktales", "african stories", "storytelling", "ancient kingdom", "life lesson"],
   "thumbnail_hook": "3 BOLD UPPERCASE WORDS",
-  "thumbnail_prompt": "Ultra-dramatic 16:9 close-up visual for the thumbnail, {visual_style}, high contrast, no text",
-  "description": "SEO-optimized 2-paragraph YouTube description with relevant hashtags",
-  "tags": ["tag1", "tag2", "tag3", "tag4", "tag5"],
-  "component_bible": {{
-    "Subject or Component Name": "Exact fixed physical/CAD appearance, materials, colors, geometry, and details"
+  "thumbnail_prompt": "Dramatic close-up live-action cinema frame, shot on 35mm lens, ARRI Alexa, shallow depth of field, warm golden hour or firelight, natural film grain, {visual_style}, no text",
+  "character_sheet": {{
+    "Main_Character": "Exact fixed age, appearance, skin texture, hair, and traditional African attire"
   }},
   "scenes": [
     {{
       "scene_number": 1,
-      "chapter_title": "The Hidden Problem",
+      "chapter_title": "The Warning at Dusk",
+      "media_type": "VIDEO",
       "speaker": "narrator",
-      "narration": "Vivid spoken lines with natural pauses... and strong pacing.",
-      "camera_motion": "zoom_in",
+      "sfx": "war_drums",
+      "narration_text": "Exact voiceover lines for this 10-second moment...",
+      "image_prompt": "Live-action 35mm cinema still matching the narration, using fixed character description, natural African setting, lighting, and raw textures, {visual_style}, no text",
+      "video_motion_prompt": "Slow cinematic camera push-in, subtle realistic actor movement, wind blowing fabric and dust, 24fps film motion."
+    }},
+    {{
+      "scene_number": 2,
+      "chapter_title": "The Warning at Dusk",
+      "media_type": "IMAGE",
+      "speaker": "narrator",
       "sfx": "none",
-      "image_prompt": "Full fixed component/character description (if present) + exact physical state/action + detailed environment + dramatic lighting + camera angle + {visual_style}, 8k film still, no text",
-      "exploded_prompt": "",
-      "callout_points": []
+      "narration_text": "Next voiceover lines...",
+      "image_prompt": "Live-action 35mm cinema still matching the narration, {visual_style}, no text",
+      "video_motion_prompt": null
     }}
   ]
 }}"""
@@ -265,6 +323,7 @@ def load_dashboard_state(state_path: Path) -> dict[str, Any]:
         "privacy_status": DEFAULT_DASHBOARD_STATE["privacy_status"],
         "notify_subscribers": DEFAULT_DASHBOARD_STATE["notify_subscribers"],
         "paired_cutaway_mode": DEFAULT_DASHBOARD_STATE["paired_cutaway_mode"],
+        "enable_image_to_video": DEFAULT_DASHBOARD_STATE["enable_image_to_video"],
         "topic_queue": [],
     }
     if not state_path.exists():
@@ -313,6 +372,9 @@ def load_dashboard_state(state_path: Path) -> dict[str, Any]:
 
     if "paired_cutaway_mode" in raw:
         state["paired_cutaway_mode"] = bool(raw.get("paired_cutaway_mode"))
+
+    if "enable_image_to_video" in raw:
+        state["enable_image_to_video"] = bool(raw.get("enable_image_to_video"))
 
     queue_raw = raw.get("topic_queue")
     if isinstance(queue_raw, list):
@@ -477,16 +539,25 @@ def extract_character_bible(raw_characters: Any) -> dict[str, str]:
     return bible
 
 
+def strip_forbidden_prompt_words(text: str) -> str:
+    """Remove buzzwords like photorealistic/8k/CGI/illustration that cause artificial plastic renders."""
+    cleaned = FORBIDDEN_PROMPT_WORDS_PATTERN.sub("", text or "")
+    cleaned = re.sub(r"\s*,\s*,+", ", ", cleaned)
+    cleaned = re.sub(r"\(\s*\)", "", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    return cleaned.strip(" ,;.")
+
+
 def resolve_style_suffix(niche: str = "", visual_style: str = "") -> str:
-    """Build a consistent image style suffix adapted to any niche or explicit visual_style."""
-    custom = " ".join((visual_style or "").split()).strip(" ,;")
+    """Build a consistent live-action camera style suffix with forbidden buzzwords stripped."""
+    custom = strip_forbidden_prompt_words(" ".join((visual_style or "").split()))
     if custom:
         return f", {custom}"
     clean_niche = " ".join((niche or "").split()).strip()
     if clean_niche:
         return (
-            f", hyper-realistic cinematic {clean_niche} illustration, "
-            "dramatic volumetric lighting, 16:9 film still, no text"
+            f", live-action {clean_niche} film frame, shot on 35mm lens, ARRI Alexa, "
+            "shallow depth of field, natural film grain, cinematic framing, no text"
         )
     return DEFAULT_STYLE_SUFFIX
 
@@ -498,7 +569,7 @@ def enforce_character_lock(
     narration: str = "",
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
 ) -> str:
-    """Guarantee every present character's full fixed description and exact visual style suffix are verbatim."""
+    """Guarantee every present character's full fixed description, forbidden-word cleanup, and style suffix."""
     prompt = " ".join((image_prompt or "").split())
     suffix_stripped = style_suffix.lstrip(", ").strip()
 
@@ -533,9 +604,9 @@ def enforce_character_lock(
         prefix = "; ".join(missing_descriptions)
         prompt = f"{prefix}; {prompt}" if prompt else prefix
 
-    prompt = prompt.rstrip(" ,;.")
+    prompt = strip_forbidden_prompt_words(prompt)
     if not prompt:
-        prompt = "dramatic wide cinematic establishing shot matching the story atmosphere"
+        prompt = "candid wide establishing shot filmed on location with natural atmospheric lighting"
     return f"{prompt}{style_suffix}"
 
 
@@ -592,6 +663,14 @@ def normalize_callout_points(raw_points: Any) -> list[tuple[float, float]]:
     return points
 
 
+def normalize_media_type(raw_media_type: Any, motion_prompt: str) -> str:
+    """Normalize scene media_type to 'VIDEO' or 'IMAGE' (defaulting based on video_motion_prompt)."""
+    cleaned = str(raw_media_type or "").strip().upper()
+    if cleaned in {"VIDEO", "IMAGE"}:
+        return cleaned
+    return "VIDEO" if motion_prompt.strip() else "IMAGE"
+
+
 def normalize_script(
     raw: dict[str, Any],
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
@@ -604,10 +683,13 @@ def normalize_script(
     title = title[:65].strip()
 
     characters = extract_character_bible(
-        raw.get("component_bible") or raw.get("character_bible") or raw.get("characters")
+        raw.get("character_sheet")
+        or raw.get("character_bible")
+        or raw.get("component_bible")
+        or raw.get("characters")
     )
 
-    # Accept MASTER_PROMPT flat `scenes` list OR legacy `chapters` structure
+    # Accept flat `scenes` list (hybrid VIDEO/IMAGE schema) OR legacy `chapters` structure
     chapters: list[dict[str, Any]] = []
     global_idx = 0
     raw_scenes_flat = raw.get("scenes")
@@ -616,7 +698,7 @@ def normalize_script(
         for s_idx, sc in enumerate(raw_scenes_flat, start=1):
             if not isinstance(sc, dict):
                 continue
-            narration = str(sc.get("narration") or "").strip()
+            narration = str(sc.get("narration_text") or sc.get("narration") or "").strip()
             if not narration:
                 continue
             motion = CAMERA_MOTION_CYCLE[global_idx % len(CAMERA_MOTION_CYCLE)]
@@ -634,6 +716,9 @@ def normalize_script(
                 narration=narration,
                 style_suffix=style_suffix,
             )
+            raw_motion = strip_forbidden_prompt_words(str(sc.get("video_motion_prompt") or ""))
+            media_type = normalize_media_type(sc.get("media_type"), raw_motion)
+            video_motion_prompt: str | None = raw_motion or None if media_type == "VIDEO" else None
             exploded_raw = str(sc.get("exploded_prompt") or "").strip()
             locked_exploded = (
                 enforce_character_lock(
@@ -650,11 +735,15 @@ def normalize_script(
                 {
                     "scene_number": s_idx,
                     "chapter_title": str(sc.get("chapter_title") or "").strip(),
+                    "scene_description": str(sc.get("scene_description") or "").strip(),
+                    "media_type": media_type,
                     "speaker": normalize_speaker(sc.get("speaker")),
                     "sfx": normalize_sfx(sc.get("sfx_cue") or sc.get("sfx")),
                     "narration": narration,
+                    "narration_text": narration,
                     "characters_in_scene": chars_in_scene,
                     "image_prompt": locked_prompt,
+                    "video_motion_prompt": video_motion_prompt,
                     "exploded_prompt": locked_exploded,
                     "callout_points": normalize_callout_points(sc.get("callout_points")),
                     "visual_keyword": normalize_keyword(
@@ -687,7 +776,7 @@ def normalize_script(
                 continue
             scenes: list[dict[str, Any]] = []
             for s_idx, sc in enumerate(scenes_raw, start=1):
-                narration = str(sc.get("narration") or "").strip()
+                narration = str(sc.get("narration_text") or sc.get("narration") or "").strip()
                 if not narration:
                     raise ValueError(f"Chapter {c_idx} scene {s_idx} has empty narration.")
                 motion = CAMERA_MOTION_CYCLE[global_idx % len(CAMERA_MOTION_CYCLE)]
@@ -705,14 +794,21 @@ def normalize_script(
                     narration=narration,
                     style_suffix=style_suffix,
                 )
+                raw_motion = strip_forbidden_prompt_words(str(sc.get("video_motion_prompt") or ""))
+                media_type = normalize_media_type(sc.get("media_type"), raw_motion)
+                video_motion_prompt = raw_motion or None if media_type == "VIDEO" else None
                 scenes.append(
                     {
                         "scene_number": s_idx,
+                        "scene_description": str(sc.get("scene_description") or "").strip(),
+                        "media_type": media_type,
                         "speaker": normalize_speaker(sc.get("speaker")),
                         "sfx": normalize_sfx(sc.get("sfx")),
                         "narration": narration,
+                        "narration_text": narration,
                         "characters_in_scene": chars_in_scene,
                         "image_prompt": locked_prompt,
+                        "video_motion_prompt": video_motion_prompt,
                         "visual_keyword": normalize_keyword(
                             str(sc.get("visual_keyword") or sc.get("image_prompt") or "")
                         ),
@@ -739,7 +835,7 @@ def normalize_script(
     return {
         "video_title": title,
         "thumbnail_hook": thumb_hook,
-        "thumbnail_prompt": str(raw.get("thumbnail_prompt") or "").strip(),
+        "thumbnail_prompt": strip_forbidden_prompt_words(str(raw.get("thumbnail_prompt") or "")),
         "youtube_description": str(
             raw.get("description") or raw.get("youtube_description") or ""
         ).strip(),
@@ -1164,6 +1260,181 @@ def generate_scene_image(
     raise RuntimeError(
         f"Failed to generate scene image via Pollinations.ai or Pixabay fallback ('{fallback_keyword}')."
     )
+
+
+def load_hf_tokens() -> list[str]:
+    """Load up to N Hugging Face tokens from HF_TOKENS and HF_TOKEN_1..5 without logging them."""
+    raw_values: list[str] = []
+    bulk = os.getenv("HF_TOKENS", "")
+    if bulk:
+        raw_values.extend(re.split(r"[,;\s]+", bulk))
+    for var_name in ("HF_TOKEN", "HF_TOKEN_1", "HF_TOKEN_2", "HF_TOKEN_3", "HF_TOKEN_4", "HF_TOKEN_5"):
+        val = os.getenv(var_name, "").strip()
+        if val:
+            raw_values.append(val)
+
+    tokens: list[str] = []
+    seen: set[str] = set()
+    for item in raw_values:
+        clean = item.strip().strip('"').strip("'")
+        if not clean or clean.startswith("MY_") or clean.lower() in {"none", "null"}:
+            continue
+        if clean not in seen:
+            seen.add(clean)
+            tokens.append(clean)
+    return tokens
+
+
+def is_hf_i2v_enabled(state: dict[str, Any]) -> bool:
+    """Return whether Hugging Face Image-to-Video is enabled via env override or dashboard state."""
+    env_flag = os.getenv("HF_I2V_ENABLED", "").strip().lower()
+    if env_flag in {"false", "0", "no", "off"}:
+        return False
+    if env_flag in {"true", "1", "yes", "on"}:
+        return True
+    return bool(state.get("enable_image_to_video", True))
+
+
+def is_valid_mp4_bytes(data: bytes) -> bool:
+    """Check minimum size and ISO BMFF ftyp box header for returned MP4 bytes."""
+    return isinstance(data, (bytes, bytearray)) and len(data) >= 4096 and b"ftyp" in data[4:24]
+
+
+def _redact_tokens(message: str, tokens: list[str]) -> str:
+    redacted = message
+    for tok in tokens:
+        if tok and tok in redacted:
+            redacted = redacted.replace(tok, "[REDACTED]")
+    return redacted
+
+
+def build_i2v_motion_prompt(
+    scene_prompt: str,
+    camera_motion: str,
+    custom_motion_prompt: str = "",
+) -> str:
+    """Build a subtle live-action 24fps motion prompt, preferring Gemini's video_motion_prompt."""
+    clean_custom = strip_forbidden_prompt_words(" ".join((custom_motion_prompt or "").split()))
+    if clean_custom:
+        if "fps" not in clean_custom.lower():
+            clean_custom = f"{clean_custom}, 24fps"
+        return clean_custom
+    base_motion = HF_I2V_MOTION_PROMPTS.get(
+        camera_motion,
+        "Slow dolly zoom in, wind gently blowing through trees and clothing, subtle natural motion, 24fps",
+    )
+    compact_scene = strip_forbidden_prompt_words(" ".join((scene_prompt or "").split())[:200])
+    if compact_scene:
+        return f"{base_motion}. Preserve exact actors, woven textures, and natural lighting: {compact_scene}"
+    return base_motion
+
+
+def _extract_gradio_video_path(result: Any) -> Path | None:
+    """Extract a local MP4 path from common Gradio ZeroGPU Space return shapes."""
+    if isinstance(result, str) and result.lower().endswith((".mp4", ".webm", ".mov")):
+        p = Path(result)
+        return p if p.exists() else None
+    if isinstance(result, dict):
+        for key in ("video", "path", "url"):
+            val = result.get(key)
+            if isinstance(val, str):
+                p = Path(val)
+                if p.exists():
+                    return p
+    if isinstance(result, (list, tuple)):
+        for item in result:
+            found = _extract_gradio_video_path(item)
+            if found is not None:
+                return found
+    return None
+
+
+def animate_image_to_video_hf(
+    image_path: Path,
+    motion_prompt: str,
+    out_mp4: Path,
+    tokens: list[str],
+    model_id: str = DEFAULT_HF_I2V_MODEL,
+    timeout_sec: float = HF_I2V_TIMEOUT_SEC,
+) -> bool:
+    """Animate a scene image into an MP4 clip via optional ZeroGPU Space or HF InferenceClient."""
+    global _hf_token_cursor
+    if not tokens or not image_path.exists():
+        return False
+
+    space_id = os.getenv("HF_I2V_SPACE", "").strip()
+    total_tokens = len(tokens)
+    start_idx = _hf_token_cursor % total_tokens
+    active_model = (model_id or DEFAULT_HF_I2V_MODEL).strip() or DEFAULT_HF_I2V_MODEL
+    saw_payment_required = False
+
+    for offset in range(total_tokens):
+        idx = (start_idx + offset) % total_tokens
+        token = tokens[idx]
+        # Advance cursor so subsequent scenes spread load evenly across the token pool
+        _hf_token_cursor = (idx + 1) % total_tokens
+        token_label = f"token #{idx + 1}/{total_tokens}"
+
+        if space_id:
+            try:
+                from gradio_client import Client, handle_file
+
+                client = Client(space_id, hf_token=token)
+                result = client.predict(
+                    image=handle_file(str(image_path)),
+                    prompt=motion_prompt,
+                )
+                src_video = _extract_gradio_video_path(result)
+                if src_video is not None:
+                    data = src_video.read_bytes()
+                    if is_valid_mp4_bytes(data):
+                        out_mp4.write_bytes(data)
+                        print(f"HF ZeroGPU Space succeeded with {token_label} (space={space_id}).")
+                        return True
+                print(f"HF ZeroGPU Space {token_label} returned no valid MP4; rotating...")
+                continue
+            except ImportError:
+                print("gradio_client not installed; skipping HF_I2V_SPACE.")
+                space_id = ""
+            except Exception as exc:
+                safe_err = _redact_tokens(str(exc), tokens)
+                print(f"HF ZeroGPU Space {token_label} failed ({safe_err[:180]}); rotating...")
+                continue
+
+        try:
+            from huggingface_hub import InferenceClient
+        except ImportError:
+            print("Hugging Face I2V skipped: huggingface_hub package not installed; using FFmpeg zoompan.")
+            return False
+
+        try:
+            client = InferenceClient(provider="auto", api_key=token, timeout=timeout_sec)
+            video_bytes = client.image_to_video(
+                image=str(image_path),
+                model=active_model,
+                prompt=motion_prompt,
+            )
+            if is_valid_mp4_bytes(video_bytes):
+                out_mp4.write_bytes(bytes(video_bytes))
+                print(f"HF I2V succeeded with {token_label} ({len(video_bytes)} bytes, model={active_model}).")
+                return True
+            print(
+                f"HF I2V {token_label} returned invalid MP4 payload "
+                f"({len(video_bytes) if isinstance(video_bytes, (bytes, bytearray)) else 0} bytes); rotating..."
+            )
+        except Exception as exc:
+            safe_err = _redact_tokens(str(exc), tokens)
+            if "402" in safe_err or "payment required" in safe_err.lower():
+                saw_payment_required = True
+            print(f"HF I2V {token_label} failed ({safe_err[:180]}); rotating...")
+
+    if saw_payment_required and not os.getenv("HF_I2V_SPACE", "").strip():
+        print(
+            "Note: Free HF accounts return 402 on serverless Inference API video models. "
+            "Set repo variable HF_I2V_SPACE to a ZeroGPU Gradio Space ID or rely on FFmpeg 30fps zoompan."
+        )
+    print("All Hugging Face I2V tokens failed or hit quota; falling back to FFmpeg zoompan.")
+    return False
 
 
 def pick_local_music_track(music_dir: Path) -> Path | None:
@@ -1894,10 +2165,21 @@ def main() -> int:
 
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip()
+    hf_tokens = load_hf_tokens()
+    hf_i2v_model = os.getenv("HF_I2V_MODEL", "").strip() or DEFAULT_HF_I2V_MODEL
+    i2v_enabled = is_hf_i2v_enabled(state) and bool(hf_tokens)
     if not gemini_key:
         raise RuntimeError("GEMINI_API_KEY environment variable is required.")
     if not pixabay_key:
         print("Warning: PIXABAY_API_KEY not set — Pixabay image fallback disabled.")
+    if i2v_enabled:
+        print(
+            f"Hugging Face I2V enabled: {len(hf_tokens)} rotating token(s) loaded "
+            f"(model={hf_i2v_model})."
+        )
+    else:
+        reason = "disabled by config" if hf_tokens else "no HF tokens configured"
+        print(f"Hugging Face I2V skipped ({reason}); using FFmpeg 30fps zoompan.")
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("ffmpeg and ffprobe must be installed and available on PATH.")
 
@@ -1929,7 +2211,15 @@ def main() -> int:
     )
     title = script["video_title"]
     total_scenes = sum(len(ch["scenes"]) for ch in script["chapters"])
-    print(f"Generated title: {title} ({total_scenes} scenes, {len(script['characters'])} locked subjects)")
+    video_scenes_count = sum(
+        1 for ch in script["chapters"] for s in ch["scenes"] if s.get("media_type") == "VIDEO"
+    )
+    image_scenes_count = total_scenes - video_scenes_count
+    print(
+        f"Generated title: {title} ({total_scenes} scenes: "
+        f"{video_scenes_count} VIDEO / {image_scenes_count} IMAGE, "
+        f"{len(script['characters'])} locked character(s))"
+    )
 
     WORK_DIR.mkdir(parents=True, exist_ok=True)
     used_pixabay_ids: set[int] = set()
@@ -1993,9 +2283,41 @@ def main() -> int:
                 )
                 print(f"[{scene_counter}/{total_scenes}] Image ready via {source}.")
 
+                raw_clip_for_render: Path = image_path
+                used_i2v = False
+                media_type = str(scene.get("media_type") or "IMAGE").upper()
+                if i2v_enabled and media_type == "VIDEO":
+                    candidate_i2v = ensure_confined(
+                        WORK_DIR / f"scene_{scene_counter:02d}_i2v.mp4",
+                        WORK_DIR,
+                    )
+                    motion_prompt = build_i2v_motion_prompt(
+                        scene["image_prompt"],
+                        scene["camera_motion"],
+                        custom_motion_prompt=str(scene.get("video_motion_prompt") or ""),
+                    )
+                    print(
+                        f"[{scene_counter}/{total_scenes}] media_type=VIDEO — converting scene image "
+                        f"to video via Hugging Face I2V ({len(hf_tokens)} rotating token(s))..."
+                    )
+                    if animate_image_to_video_hf(
+                        image_path=image_path,
+                        motion_prompt=motion_prompt,
+                        out_mp4=candidate_i2v,
+                        tokens=hf_tokens,
+                        model_id=hf_i2v_model,
+                    ):
+                        raw_clip_for_render = candidate_i2v
+                        used_i2v = True
+                elif media_type == "IMAGE":
+                    print(
+                        f"[{scene_counter}/{total_scenes}] media_type=IMAGE — using FFmpeg 30fps "
+                        f"{scene['camera_motion']} (saving HF I2V quota)."
+                    )
+
                 exploded_image_path: Path | None = None
                 exploded_prompt = str(scene.get("exploded_prompt") or "").strip()
-                if paired_cutaway_mode and exploded_prompt:
+                if not used_i2v and paired_cutaway_mode and exploded_prompt:
                     candidate_exploded = ensure_confined(
                         WORK_DIR / f"scene_{scene_counter:02d}_exploded.jpg",
                         WORK_DIR,
@@ -2035,13 +2357,18 @@ def main() -> int:
 
                 tail_pad = XFADE_DURATION if scene_counter < total_scenes else 0.0
                 intro_title = title if scene_counter == 1 else None
+                render_mode_label = (
+                    " (HF image-to-video clip)"
+                    if used_i2v
+                    else (" (paired cutaway dissolve)" if exploded_image_path else "")
+                )
                 print(
                     f"[{scene_counter}/{total_scenes}] Animating {VIDEO_WIDTH}x{VIDEO_HEIGHT} "
                     f"{VIDEO_FPS}fps {scene['camera_motion']}"
-                    f"{' (paired cutaway dissolve)' if exploded_image_path else ''} ({duration:.1f}s)..."
+                    f"{render_mode_label} ({duration:.1f}s)..."
                 )
                 render_scene(
-                    image_path,
+                    raw_clip_for_render,
                     audio_path,
                     rendered_path,
                     duration,
@@ -2049,7 +2376,7 @@ def main() -> int:
                     tail_pad_sec=tail_pad,
                     sfx_path=sfx_path,
                     intro_title=intro_title,
-                    secondary_image=exploded_image_path,
+                    secondary_image=None if used_i2v else exploded_image_path,
                 )
 
                 scene_mp4_files.append(rendered_path)
