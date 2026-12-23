@@ -2127,6 +2127,77 @@ def build_description_with_chapters(
     return f"{base_description.strip()}\n\nChapters:\n" + "\n".join(chapter_lines)
 
 
+def _refresh_youtube_credentials(creds: Credentials) -> None:
+    """Refresh YouTube OAuth credentials with clear diagnostics without exposing secrets."""
+    client_prefix = (creds.client_id or "")[:10]
+    if not creds.refresh_token:
+        raise RuntimeError("YouTube credentials are invalid and missing refresh_token.")
+    print(f"Refreshing YouTube OAuth token for client_id={client_prefix}...")
+    try:
+        creds.refresh(Request())
+    except Exception as exc:
+        if "invalid_client" in str(exc).lower():
+            print(
+                f"ERROR: Google rejected OAuth client_id={client_prefix}... as 'invalid_client' "
+                "(not found or deleted). Check that: "
+                "(1) GitHub Secret YOUTUBE_TOKEN_JSON matches your latest flat token.json, and "
+                "(2) that Desktop app OAuth client is still active in Google Cloud Console "
+                "(APIs & Services -> Credentials). If deleted, create a new Desktop app client, "
+                "regenerate token.json once, and update YOUTUBE_TOKEN_JSON."
+            )
+        raise
+    print("YouTube OAuth token refreshed successfully.")
+
+
+def load_youtube_credentials() -> Credentials:
+    """Load YouTube OAuth Credentials directly from YOUTUBE_TOKEN_JSON env var with no fallback overrides."""
+    raw_token_json = os.environ.get("YOUTUBE_TOKEN_JSON", "").strip()
+    if not raw_token_json:
+        raise RuntimeError(
+            "YOUTUBE_TOKEN_JSON environment variable is missing. "
+            "Set YOUTUBE_TOKEN_JSON in GitHub Actions Secrets."
+        )
+
+    try:
+        token_info = json.loads(raw_token_json)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"YOUTUBE_TOKEN_JSON is not valid JSON: {exc}") from exc
+
+    if not isinstance(token_info, dict):
+        raise ValueError("YOUTUBE_TOKEN_JSON must be a JSON object.")
+
+    if "installed" in token_info or "web" in token_info:
+        raise ValueError(
+            "YOUTUBE_TOKEN_JSON contains a nested client_secret ('installed'/'web') file instead of "
+            "a flat authorized-user token.json with refresh_token."
+        )
+
+    # Clean accidental leading/trailing whitespace copied from mobile without altering credentials
+    for field in ("token", "refresh_token", "token_uri", "client_id", "client_secret"):
+        if field in token_info and isinstance(token_info[field], str):
+            token_info[field] = token_info[field].strip()
+
+    required_fields = ("refresh_token", "token_uri", "client_id", "client_secret")
+    missing = [field for field in required_fields if not token_info.get(field)]
+    if missing:
+        raise ValueError(
+            f"YOUTUBE_TOKEN_JSON is missing required OAuth refresh field(s): {', '.join(missing)}"
+        )
+
+    creds = Credentials.from_authorized_user_info(token_info, scopes=YOUTUBE_SCOPES)
+    client_prefix = (creds.client_id or "")[:10]
+    print(
+        f"YouTube OAuth loaded from YOUTUBE_TOKEN_JSON: "
+        f"client_id={client_prefix}..., has_refresh_token={bool(creds.refresh_token)}, "
+        f"valid={creds.valid}, expired={creds.expired}"
+    )
+
+    if not creds.valid:
+        _refresh_youtube_credentials(creds)
+
+    return creds
+
+
 def upload_to_youtube(
     video_path: Path,
     title: str,
@@ -2135,17 +2206,12 @@ def upload_to_youtube(
     privacy_status: str,
     thumbnail_path: Path | None = None,
     notify_subscribers: bool = False,
+    creds: Credentials | None = None,
 ) -> str:
-    if not TOKEN_FILE.exists():
-        raise FileNotFoundError("token.json is missing. Provide YOUTUBE_TOKEN_JSON secret.")
-
-    creds = Credentials.from_authorized_user_file(str(TOKEN_FILE), scopes=YOUTUBE_SCOPES)
-    if not creds.valid:
-        if creds.expired and creds.refresh_token:
-            creds.refresh(Request())
-        else:
-            raise RuntimeError("YouTube credentials in token.json are invalid or expired.")
-
+    if creds is None:
+        creds = load_youtube_credentials()
+    elif not creds.valid:
+        _refresh_youtube_credentials(creds)
     safe_privacy = privacy_status if privacy_status in ALLOWED_PRIVACY else "private"
     youtube = build("youtube", "v3", credentials=creds)
     body = {
@@ -2248,6 +2314,9 @@ def main() -> int:
         print(f"Hugging Face I2V skipped ({reason}); using FFmpeg 30fps zoompan.")
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("ffmpeg and ffprobe must be installed and available on PATH.")
+
+    print("Preflight check: verifying YouTube OAuth credentials before rendering...")
+    yt_creds = load_youtube_credentials()
 
     past_titles = read_history(HISTORY_FILE)
     voice = resolve_video_narrator_voice(configured_voice, len(past_titles))
@@ -2509,6 +2578,7 @@ def main() -> int:
             privacy_status=privacy_status,
             thumbnail_path=THUMBNAIL_FILE,
             notify_subscribers=notify_subscribers,
+            creds=yt_creds,
         )
         print(f"Uploaded video ({privacy_status}): https://www.youtube.com/watch?v={video_id}")
 
