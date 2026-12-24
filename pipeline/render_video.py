@@ -734,10 +734,233 @@ def write_srt_file(cues: list[tuple[float, float, str]], out_srt: Path) -> None:
     out_srt.write_text("\n".join(lines), encoding="utf-8")
 
 
-def select_background_music(music_dir: Path, music_direction: dict[str, Any], work_dir: Path) -> Path | None:
-    mood = str((music_direction or {}).get("mood") or "warm atmospheric").lower()
+def _infer_music_mood(music_hint: str, title: str) -> str:
+    combined = f"{music_hint} {title}".lower()
+    if any(w in combined for w in ("terrif", "scary", "haunt", "dark", "horror", "eerie", "tense", "ominous", "mystery", "suspense", "ghost", "creepy")):
+        return "dark ambient suspense"
+    if any(w in combined for w in ("beauty", "beautiful", "korea", "japan", "nature", "island", "travel", "warm", "serene", "peaceful", "wondrous")):
+        return "warm serene ambient"
+    if any(w in combined for w in ("history", "ancient", "empire", "civilization", "war", "king", "queen", "cinematic", "epic")):
+        return "cinematic orchestral ambient"
+    return "calm documentary ambient"
+
+
+def _download_music_if_valid(url: str, dest: Path, headers: dict[str, str] | None = None) -> bool:
+    if is_valid_media_file(dest, "audio") if dest.suffix.lower() in AUDIO_EXTENSIONS else False:
+        return True
+    if dest.is_file() and dest.stat().st_size > 20_000:
+        return True
+    return download_to_local(url, dest, headers=headers, media_type="audio")
+
+
+def _try_freesound_music(
+    mood: str,
+    freesound_key: str,
+    cache: ApiCache,
+    music_cache_dir: Path,
+) -> tuple[Path, dict[str, str]] | None:
+    if not freesound_key or _freesound_circuit_open:
+        return None
+    query = f"{mood} instrumental background music"
+    data = _cached_get_json(
+        cache,
+        f"freesound_music:{query.lower()}",
+        "https://freesound.org/apiv2/search/text/",
+        params={
+            "query": query,
+            "fields": "id,name,username,license,url,previews,duration",
+            "filter": "duration:[30 TO 420]",
+            "sort": "rating_desc",
+            "page_size": 5,
+            "token": freesound_key,
+        },
+        provider="freesound",
+    )
+    if not data:
+        return None
+    for item in data.get("results") or []:
+        fid = str(item.get("id") or "")
+        previews = item.get("previews") or {}
+        url = str(previews.get("preview-hq-mp3") or previews.get("preview-lq-mp3") or "")
+        if not fid or not url:
+            continue
+        dest = ensure_confined(music_cache_dir / f"freesound_bgm_{fid}.mp3", music_cache_dir)
+        if _download_music_if_valid(url, dest):
+            credit = {
+                "title": str(item.get("name") or f"Freesound track {fid}").strip()[:100],
+                "author": str(item.get("username") or "Freesound artist").strip()[:80],
+                "license": str(item.get("license") or "Creative Commons").strip()[:80],
+                "url": str(item.get("url") or f"https://freesound.org/s/{fid}/"),
+                "source": "Freesound",
+            }
+            log(f"Fetched free background music from Freesound: {dest.name} ({credit['title']})")
+            return dest, credit
+    return None
+
+
+def _try_wikimedia_music(
+    mood: str,
+    cache: ApiCache,
+    music_cache_dir: Path,
+) -> tuple[Path, dict[str, str]] | None:
+    search_terms = [
+        f"{mood} instrumental",
+        "ambient instrumental music",
+        "cinematic background music",
+    ]
+    for query in search_terms:
+        data = _cached_get_json(
+            cache,
+            f"wikimedia_music:{query.lower()}",
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrnamespace": "6",
+                "gsrsearch": f"{query} filetype:audio",
+                "gsrlimit": "6",
+                "prop": "imageinfo",
+                "iiprop": "url|size|extmetadata|mime",
+                "format": "json",
+            },
+            headers={"User-Agent": WIKIMEDIA_USER_AGENT},
+            provider="wikimedia",
+        )
+        if not data:
+            continue
+        pages = (data.get("query") or {}).get("pages") or {}
+        if not isinstance(pages, dict):
+            continue
+        for page in pages.values():
+            if not isinstance(page, dict):
+                continue
+            title = str(page.get("title") or "").strip()
+            infos = page.get("imageinfo") or []
+            if not title or not infos or not isinstance(infos[0], dict):
+                continue
+            info = infos[0]
+            url = str(info.get("url") or "")
+            ext = Path(urlparse(url).path).suffix.lower()
+            size = int(info.get("size") or 0)
+            if ext not in (".mp3", ".ogg", ".wav") or size < 150_000 or size > 25_000_000:
+                continue
+            extmeta = info.get("extmetadata") or {}
+            author = strip_html_tags((extmeta.get("Artist") or {}).get("value") or "Wikimedia Commons")
+            lic = strip_html_tags(
+                (extmeta.get("LicenseShortName") or {}).get("value")
+                or (extmeta.get("UsageTerms") or {}).get("value")
+                or "CC / Public Domain"
+            )
+            desc_url = str(info.get("descriptionurl") or f"https://commons.wikimedia.org/wiki/{title.replace(' ', '_')}")
+            digest = hashlib.sha1(title.encode("utf-8")).hexdigest()[:12]
+            dest = ensure_confined(music_cache_dir / f"wiki_bgm_{digest}{ext}", music_cache_dir)
+            if _download_music_if_valid(url, dest, headers={"User-Agent": WIKIMEDIA_USER_AGENT}):
+                credit = {
+                    "title": title[:100],
+                    "author": author[:80],
+                    "license": lic[:80],
+                    "url": desc_url,
+                    "source": "Wikimedia Commons",
+                }
+                log(f"Fetched free background music from Wikimedia Commons: {dest.name} ({lic})")
+                return dest, credit
+    return None
+
+
+def _try_internet_archive_music(
+    mood: str,
+    cache: ApiCache,
+    music_cache_dir: Path,
+) -> tuple[Path, dict[str, str]] | None:
+    search_q = (
+        f"({mood} OR ambient OR cinematic) AND instrumental "
+        "AND mediatype:audio AND (licenseurl:*publicdomain* OR licenseurl:*creativecommons*)"
+    )
+    data = _cached_get_json(
+        cache,
+        f"archive_music:{mood.lower()}",
+        "https://archive.org/advancedsearch.php",
+        params={
+            "q": search_q,
+            "fl[]": ["identifier", "title", "creator", "licenseurl"],
+            "rows": "5",
+            "page": "1",
+            "output": "json",
+            "sort[]": "downloads desc",
+        },
+        provider="internet_archive",
+    )
+    if not data:
+        return None
+    docs = ((data.get("response") or {}).get("docs")) or []
+    for doc in docs:
+        if not isinstance(doc, dict):
+            continue
+        ident = str(doc.get("identifier") or "").strip()
+        if not ident:
+            continue
+        meta = _cached_get_json(
+            cache,
+            f"archive_meta:{ident}",
+            f"https://archive.org/metadata/{ident}",
+            provider="internet_archive",
+        )
+        if not meta:
+            continue
+        for fobj in meta.get("files") or []:
+            if not isinstance(fobj, dict):
+                continue
+            fname = str(fobj.get("name") or "")
+            if not fname.lower().endswith(".mp3"):
+                continue
+            try:
+                fsize = int(fobj.get("size") or 0)
+            except (TypeError, ValueError):
+                fsize = 0
+            if fsize < 300_000 or fsize > 25_000_000:
+                continue
+            dl_url = f"https://archive.org/download/{ident}/{fname.replace(' ', '%20')}"
+            digest = hashlib.sha1(f"{ident}/{fname}".encode("utf-8")).hexdigest()[:12]
+            dest = ensure_confined(music_cache_dir / f"ia_bgm_{digest}.mp3", music_cache_dir)
+            if _download_music_if_valid(dl_url, dest):
+                creator_raw = doc.get("creator")
+                author = ", ".join(creator_raw) if isinstance(creator_raw, list) else str(creator_raw or "Internet Archive")
+                lic = str(doc.get("licenseurl") or "Public Domain / Creative Commons")
+                credit = {
+                    "title": str(doc.get("title") or ident).strip()[:100],
+                    "author": author.strip()[:80],
+                    "license": lic.strip()[:80],
+                    "url": f"https://archive.org/details/{ident}",
+                    "source": "Internet Archive",
+                }
+                log(f"Fetched free background music from Internet Archive: {dest.name} ({credit['title']})")
+                return dest, credit
+    return None
+
+
+def select_background_music(
+    music_dir: Path,
+    music_hint: str,
+    title: str,
+    work_dir: Path,
+    assets_dir: Path | None = None,
+    cache: ApiCache | None = None,
+    freesound_key: str = "",
+) -> tuple[Path | None, dict[str, str] | None]:
+    """
+    Zero-Gemini free background music chain:
+      1. Local ./assets/music/ (mood-matched filename)
+      2. Freesound APIv2 (optional, when FREESOUND_API_KEY is set)
+      3. Wikimedia Commons Audio Search (no API key, CC/Public Domain)
+      4. Internet Archive Audio Search (no API key, CC/Public Domain)
+      5. Built-in FFmpeg ambient instrumental bed (offline fallback)
+    """
+    mood = _infer_music_mood(music_hint, title)
     if music_dir.exists() and music_dir.is_dir():
-        tracks = [p for p in music_dir.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS and p.stat().st_size > 4096]
+        tracks = [
+            p for p in music_dir.iterdir()
+            if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS and p.stat().st_size > 4096
+        ]
         if tracks:
             mood_tokens = set(re.findall(r"[a-z]+", mood))
             scored = []
@@ -747,15 +970,33 @@ def select_background_music(music_dir: Path, music_direction: dict[str, Any], wo
                 scored.append((overlap, track.name, track))
             scored.sort(key=lambda t: (-t[0], t[1]))
             chosen = scored[0][2]
-            print(f"Selected mood-matched music loop: {chosen}")
-            return chosen
+            log(f"Selected local music loop: {chosen.name}")
+            return chosen, {
+                "title": chosen.name,
+                "author": "Local library",
+                "license": "User-supplied",
+                "url": "",
+                "source": "assets/music",
+            }
 
-    # Synthesize a gentle, copyright-free mood-matched ambient bed when ./assets/music/ is empty
+    if assets_dir is not None and cache is not None:
+        music_cache_dir = ensure_confined(assets_dir / "music", assets_dir)
+        music_cache_dir.mkdir(parents=True, exist_ok=True)
+        for finder in (
+            lambda: _try_freesound_music(mood, freesound_key, cache, music_cache_dir),
+            lambda: _try_wikimedia_music(mood, cache, music_cache_dir),
+            lambda: _try_internet_archive_music(mood, cache, music_cache_dir),
+        ):
+            hit = finder()
+            if hit is not None:
+                return hit
+
+    # Built-in offline fallback: gentle ambient instrumental bed via FFmpeg
     out_mp3 = ensure_confined(work_dir / "ambient_mood_bed.mp3", work_dir)
-    if any(w in mood for w in ("eerie", "dark", "tense", "ominous", "mysterious", "suspense")):
+    if any(w in mood for w in ("dark", "suspense", "eerie")):
         expr = "0.22*(0.65*sin(2*PI*65.41*t)+0.35*sin(2*PI*98.0*t))*(0.8+0.2*sin(2*PI*0.11*t))+0.14*sin(2*PI*130.81*t)*exp(-2.8*mod(t,2.5))"
         lpf = 950
-    elif any(w in mood for w in ("warm", "serene", "peaceful", "happy", "wondrous")):
+    elif any(w in mood for w in ("warm", "serene", "peaceful")):
         expr = "0.22*(0.6*sin(2*PI*146.83*t)+0.4*sin(2*PI*220.0*t))*(0.8+0.2*sin(2*PI*0.14*t))+0.18*sin(2*PI*(293.66*eq(mod(floor(t*0.8),4),0)+329.63*eq(mod(floor(t*0.8),4),1)+392.0*eq(mod(floor(t*0.8),4),2)+440.0*eq(mod(floor(t*0.8),4),3))*t)*exp(-3.5*mod(t*0.8,1))"
         lpf = 1600
     else:
@@ -779,11 +1020,17 @@ def select_background_music(music_dir: Path, music_direction: dict[str, Any], wo
             check=True,
         )
         if out_mp3.is_file() and out_mp3.stat().st_size > 10_000:
-            print(f"Synthesized mood-matched instrumental bed ({mood}): {out_mp3.name}")
-            return out_mp3
+            log(f"Synthesized built-in ambient music bed ({mood}): {out_mp3.name}")
+            return out_mp3, {
+                "title": f"Procedural ambient bed ({mood})",
+                "author": "Built-in FFmpeg synth",
+                "license": "CC0 / Original",
+                "url": "",
+                "source": "ffmpeg",
+            }
     except Exception as exc:
-        print(f"Warning: mood music synthesis failed ({exc}).")
-    return None
+        log(f"Warning: mood music synthesis failed ({exc}).")
+    return None, None
 
 
 # ---------------------------------------------------------------------------
@@ -1143,7 +1390,7 @@ def write_credits_file(
     credits_path: Path,
     title: str,
     hook: str,
-    music_direction: dict[str, Any],
+    music_credit: dict[str, str] | None,
     chapter_timestamps: list[dict[str, Any]],
     wikimedia_credits: list[dict[str, str]],
 ) -> None:
@@ -1159,17 +1406,17 @@ def write_credits_file(
         lbl = f"{ch['chapter_label']} - " if ch.get("chapter_label") else ""
         lines.append(f"{ch['timestamp']} {lbl}{ch['chapter_title']}")
 
-    lines.extend([
-        "",
-        "MUSIC DIRECTION (LYRIA PROMPT):",
-        f"Mood: {music_direction.get('mood', '')}",
-        f"BPM: {music_direction.get('bpm', '')}",
-        f"Intensity: {music_direction.get('intensity', '')}",
-        f"Prompt: {music_direction.get('lyria_prompt', '')}",
-        f"Negative Prompt: {music_direction.get('negative_prompt', '')}",
-        "",
-        "WIKIMEDIA COMMONS ATTRIBUTIONS (paste into YouTube description):",
-    ])
+    lines.extend(["", "BACKGROUND MUSIC CREDIT:"])
+    if music_credit:
+        url_part = f" — {music_credit['url']}" if music_credit.get("url") else ""
+        lines.append(
+            f"- {music_credit.get('title', 'Background track')} by {music_credit.get('author', 'Unknown')} "
+            f"({music_credit.get('license', 'Free / CC')}) [{music_credit.get('source', 'free')}]{url_part}"
+        )
+    else:
+        lines.append("- None used.")
+
+    lines.extend(["", "WIKIMEDIA COMMONS ATTRIBUTIONS (paste into YouTube description):"])
     if wikimedia_credits:
         seen: set[str] = set()
         for item in wikimedia_credits:
@@ -1189,24 +1436,37 @@ def write_credits_file(
 # Optional private YouTube upload (OAuth via env vars only)
 # ---------------------------------------------------------------------------
 
-def upload_to_youtube_private(
-    video_path: Path,
-    title: str,
-    description: str,
-    tags: list[str],
-    category_id: str,
-) -> dict[str, Any]:
+def _load_youtube_credentials():
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
-    from googleapiclient.discovery import build
-    from googleapiclient.http import MediaFileUpload
+
+    scopes = ["https://www.googleapis.com/auth/youtube.upload"]
+    raw_token_json = os.getenv("YOUTUBE_TOKEN_JSON", "").strip()
+    if raw_token_json:
+        info = json.loads(raw_token_json)
+        if not isinstance(info, dict):
+            raise RuntimeError("YOUTUBE_TOKEN_JSON must be a JSON object.")
+        if info.get("refresh_token") and info.get("client_id") and info.get("client_secret"):
+            creds = Credentials.from_authorized_user_info(info, scopes=scopes)
+        else:
+            creds = Credentials(
+                token=info.get("token"),
+                refresh_token=info.get("refresh_token"),
+                token_uri=info.get("token_uri") or "https://oauth2.googleapis.com/token",
+                client_id=info.get("client_id"),
+                client_secret=info.get("client_secret"),
+                scopes=scopes,
+            )
+        if not creds.valid and creds.refresh_token:
+            creds.refresh(Request())
+        return creds
 
     client_id = os.getenv("YOUTUBE_CLIENT_ID", "").strip()
     client_secret = os.getenv("YOUTUBE_CLIENT_SECRET", "").strip()
     refresh_token = os.getenv("YOUTUBE_REFRESH_TOKEN", "").strip()
     if not (client_id and client_secret and refresh_token):
         raise RuntimeError(
-            "YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET, and YOUTUBE_REFRESH_TOKEN are required for upload."
+            "Provide YOUTUBE_TOKEN_JSON or YOUTUBE_CLIENT_ID + YOUTUBE_CLIENT_SECRET + YOUTUBE_REFRESH_TOKEN for upload."
         )
 
     credentials = Credentials(
@@ -1215,9 +1475,27 @@ def upload_to_youtube_private(
         token_uri="https://oauth2.googleapis.com/token",
         client_id=client_id,
         client_secret=client_secret,
-        scopes=["https://www.googleapis.com/auth/youtube.upload"],
+        scopes=scopes,
     )
     credentials.refresh(Request())
+    return credentials
+
+
+def upload_to_youtube_private(
+    video_path: Path,
+    title: str,
+    description: str,
+    tags: list[str],
+    category_id: str,
+    privacy_status: str = "private",
+    notify_subscribers: bool = False,
+) -> dict[str, Any]:
+    from googleapiclient.discovery import build
+    from googleapiclient.http import MediaFileUpload
+
+    allowed_privacy = {"private", "unlisted", "public"}
+    privacy = privacy_status if privacy_status in allowed_privacy else "private"
+    credentials = _load_youtube_credentials()
 
     youtube = build("youtube", "v3", credentials=credentials)
     body = {
@@ -1228,19 +1506,24 @@ def upload_to_youtube_private(
             "categoryId": category_id,
         },
         "status": {
-            "privacyStatus": "private",
+            "privacyStatus": privacy,
             "selfDeclaredMadeForKids": False,
         },
     }
     media = MediaFileUpload(str(video_path), mimetype="video/mp4", resumable=True, chunksize=8 * 1024 * 1024)
-    request = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
+    request = youtube.videos().insert(
+        part="snippet,status",
+        body=body,
+        media_body=media,
+        notifySubscribers=bool(notify_subscribers),
+    )
     response = None
     while response is None:
         _, response = request.next_chunk()
     vid_id = response.get("id")
     return {
         "videoId": vid_id,
-        "privacyStatus": response.get("status", {}).get("privacyStatus", "private"),
+        "privacyStatus": response.get("status", {}).get("privacyStatus", privacy),
         "watchUrl": f"https://www.youtube.com/watch?v={vid_id}" if vid_id else None,
     }
 
@@ -1278,7 +1561,9 @@ def main() -> int:
     parser.add_argument("--test-render", action="store_true", help="Fast smoke-test render on first 3 scenes")
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate output/work temp files for debugging")
     parser.add_argument("--category-id", default=os.getenv("YOUTUBE_CATEGORY_ID", "27"))
-    parser.add_argument("--upload", action="store_true", help="Upload output video.mp4 to YouTube as private")
+    parser.add_argument("--privacy-status", default=os.getenv("YOUTUBE_PRIVACY_STATUS", "private"))
+    parser.add_argument("--notify-subscribers", action="store_true", help="Notify subscribers on YouTube upload")
+    parser.add_argument("--upload", action="store_true", help="Upload output video.mp4 to YouTube")
     parser.add_argument("--dry-run", action="store_true", help="Validate script & environment without rendering")
     args = parser.parse_args()
 
@@ -1295,7 +1580,9 @@ def main() -> int:
     script = json.loads(Path(args.script).resolve().read_text(encoding="utf-8"))
     title = str(script.get("title") or script.get("video_title") or "Documentary").strip()
     hook = str(script.get("hook") or "").strip()
-    music_direction = script.get("music_direction") or {}
+    music_hint = str(script.get("music_mood") or "").strip()
+    if not music_hint and isinstance(script.get("music_direction"), dict):
+        music_hint = str(script["music_direction"].get("mood") or "").strip()
     chapters, scenes = flatten_script_scenes(script)
     if not scenes:
         raise ValueError("Script JSON contains no scenes.")
@@ -1331,7 +1618,7 @@ def main() -> int:
                 })
             words = len(str(sc.get("narration") or "").split())
             cursor += max(4.0, words / 2.6)
-        write_credits_file(out_dir / "credits.txt", title, hook, music_direction, est_chapters, [])
+        write_credits_file(out_dir / "credits.txt", title, hook, None, est_chapters, [])
         report = {
             "mode": "dry-run",
             "title": title,
@@ -1488,9 +1775,17 @@ def main() -> int:
         print(f"Stitching {len(rendered_files)} normalized scenes ({width}x{height}@{FPS}fps)...")
         stitch_all_scenes(rendered_files, rendered_transitions, work_dir, stitched_path, fade_sec=args.xfade)
 
-        bgm_path = select_background_music(music_dir, music_direction, work_dir)
+        bgm_path, music_credit = select_background_music(
+            music_dir=music_dir,
+            music_hint=music_hint,
+            title=title,
+            work_dir=work_dir,
+            assets_dir=assets_dir,
+            cache=cache,
+            freesound_key=freesound_key,
+        )
         final_video = ensure_confined(out_dir / "video.mp4", out_dir)
-        print(f"Burning subtitles ({sub_to_burn.name}) & mastering audio (loudnorm=-14 LUFS) -> {final_video.name}...")
+        log(f"Burning subtitles ({sub_to_burn.name}) & mastering audio (loudnorm=-14 LUFS) -> {final_video.name}...")
         finalize_with_subtitles_and_ducked_bgm(
             stitched_mp4=stitched_path,
             srt_path=sub_to_burn,
@@ -1500,7 +1795,7 @@ def main() -> int:
         )
 
         credits_path = ensure_confined(out_dir / "credits.txt", out_dir)
-        write_credits_file(credits_path, title, hook, music_direction, chapter_timestamps, wikimedia_credits)
+        write_credits_file(credits_path, title, hook, music_credit, chapter_timestamps, wikimedia_credits)
         (out_dir / "chapters.json").write_text(json.dumps(chapter_timestamps, indent=2), encoding="utf-8")
     finally:
         if not args.keep_temp:
@@ -1531,13 +1826,15 @@ def main() -> int:
     }
 
     if args.upload:
-        print("Uploading video.mp4 to YouTube Data API v3 (private)...")
+        log(f"Uploading video.mp4 to YouTube Data API v3 (privacy='{args.privacy_status}')...")
         result_payload["upload"] = upload_to_youtube_private(
             video_path=final_video,
             title=title,
             description=full_description,
             tags=list(script.get("tags") or []),
             category_id=args.category_id,
+            privacy_status=args.privacy_status,
+            notify_subscribers=bool(args.notify_subscribers),
         )
 
     (out_dir / "result.json").write_text(json.dumps(result_payload, indent=2), encoding="utf-8")

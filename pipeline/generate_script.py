@@ -96,9 +96,7 @@ STRICT RETENTION & ALIGNMENT RULES:
 5. Pacing & Pattern Interrupts:
    - Include a `pattern_interrupt` cue every 3-4 beats ("cut_to_close_up", "brief_silence_before_reveal", "onscreen_stat_callout", "chapter_card", or "none").
    - End on a crisp payoff/reflection that resolves the opening hook—no dragged-out goodbye.
-6. Music Direction (Lyria Rules):
-   - Include a `music_direction` object with `mood` (2-3 adjectives), `bpm` (60-120), `intensity` ("1/10" to "5/10"), `lyria_prompt` (instrumental only, no vocals/lyrics/chanting, smooth bed for narration), and `negative_prompt`.
-7. Title Constraint:
+6. Title Constraint:
    - High-curiosity, clickable YouTube title, strictly 65 characters or fewer.
 
 Output valid JSON ONLY (no markdown fences, no commentary) with this exact structure:
@@ -106,13 +104,6 @@ Output valid JSON ONLY (no markdown fences, no commentary) with this exact struc
   "title": "Clickable YouTube title (max 65 chars)",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
   "tags": ["documentary", "mystery", "history"],
-  "music_direction": {
-    "mood": "tense, eerie, atmospheric",
-    "bpm": 82,
-    "intensity": "3/10",
-    "lyria_prompt": "Tense, eerie, atmospheric instrumental background score. Low bowed strings, soft ambient pad, subtle distant pulse. 82 BPM with a steady restrained feel. Warm room reverb, spacious mix, soft dynamics. Smooth, consistent background bed designed for spoken narration. Instrumental only, no vocals, no lyrics, no chanting.",
-    "negative_prompt": "vocals, singing, lyrics, loud sudden drops, harsh drums, distorted bass"
-  },
   "hook_beats": [
     {
       "narration": "Eight-to-fifteen word concrete opening sentence confirming the title promise.",
@@ -473,7 +464,15 @@ def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
     if not chapters:
         chapters = [{"chapter_number": 1, "chapter_label": "", "chapter_title": title, "open_loop_bridge": ""}]
 
-    music_direction = validate_music_direction(raw.get("music_direction"), topic)
+    topic_l = f"{title} {topic}".lower()
+    if any(w in topic_l for w in ("terrif", "scary", "haunt", "dark", "horror", "ghost", "creepy", "mystery", "curse")):
+        music_mood = "dark ambient suspense"
+    elif any(w in topic_l for w in ("beauty", "beautiful", "korea", "japan", "nature", "island", "paradise", "travel")):
+        music_mood = "warm serene ambient"
+    elif any(w in topic_l for w in ("history", "ancient", "empire", "civilization", "war", "king", "queen")):
+        music_mood = "cinematic orchestral ambient"
+    else:
+        music_mood = "calm documentary ambient"
 
     description = scrub_banned_fillers(str(raw.get("youtube_description") or "").strip())
     if not description:
@@ -489,7 +488,7 @@ def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
         "youtube_description": description,
         "tags": tags,
         "chapters": chapters,
-        "music_direction": music_direction,
+        "music_mood": music_mood,
         "beats": normalized_beats,
         "scenes": combined_scenes,  # render_video.py backward compatibility (hook_beats + beats)
     }
@@ -641,8 +640,7 @@ def main() -> int:
     print(
         f"Saved script '{script['title']}' "
         f"({len(script['hook_beats'])} hook beats, {len(script['chapters'])} chapters, "
-        f"{len(script['beats'])} body beats, mood='{script['music_direction']['mood']}', "
-        f"bpm={script['music_direction']['bpm']}) to {out_path}"
+        f"{len(script['beats'])} body beats, music_mood='{script['music_mood']}') to {out_path}"
     )
     return 0
 

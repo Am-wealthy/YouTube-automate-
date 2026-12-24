@@ -1,12 +1,12 @@
 {
-  "niche": "Business, Technology & Wealth Psychology",
+  "niche": "World Travel, Hidden History & Mysteries",
   "videosPerDay": 1,
   "autoScheduleEnabled": false,
   "dailyRunUtcHour": 4,
   "voice": "en-US-AndrewMultilingualNeural",
-  "bgmVolume": 0.08,
-  "xfadeDurationSec": 0.75,
+  "bgmVolume": 0.17,
+  "xfadeDurationSec": 0.45,
   "privacyStatus": "private",
   "categoryId": "27",
-  "updatedAt": "2026-12-22T07:53:00.000Z"
+  "updatedAt": "2026-12-24T11:48:00.000Z"
 }
