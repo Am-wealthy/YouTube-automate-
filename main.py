@@ -891,7 +891,13 @@ def generate_documentary_script(
     paired_cutaway_mode: bool = False,
 ) -> dict[str, Any]:
     """Automatically generate a fresh 55-scene long-form story script via Gemini."""
-    client = genai.Client(api_key=api_key)
+    try:
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=120_000),
+        )
+    except Exception:
+        client = genai.Client(api_key=api_key)
     style_suffix = resolve_style_suffix(niche=niche, visual_style=visual_style)
     style_label = style_suffix.lstrip(", ").strip()
     topic = (
@@ -1181,8 +1187,10 @@ LYRIA_NEGATIVE_PROMPT = (
 )
 AI_HORDE_API_BASE = "https://aihorde.net/api/v2"
 _gemini_img_circuit_open = False
+_gemini_img_consecutive_failures = 0
 _lyria_music_circuit_open = False
 _cf_ai_circuit_open = False
+_cf_ai_consecutive_failures = 0
 _pollinations_circuit_open = False
 
 
@@ -1245,7 +1253,7 @@ def call_gemini_image(
     max_attempts: int = 2,
 ) -> bytes | None:
     """Generate an image via Google GenAI Interactions API using GEMINI_API_KEY and GEMINI_IMAGE_MODEL."""
-    global _gemini_img_circuit_open
+    global _gemini_img_circuit_open, _gemini_img_consecutive_failures
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
     if (
         _gemini_img_circuit_open
@@ -1262,7 +1270,7 @@ def call_gemini_image(
     try:
         client = genai.Client(
             api_key=gemini_key,
-            http_options=types.HttpOptions(timeout=120_000),
+            http_options=types.HttpOptions(timeout=60_000),
         )
     except Exception:
         client = genai.Client(api_key=gemini_key)
@@ -1311,6 +1319,7 @@ def call_gemini_image(
                     b64_data = b64_data.split(",", 1)[1]
                 raw_bytes = base64.b64decode(b64_data)
                 if is_valid_image_bytes(raw_bytes):
+                    _gemini_img_consecutive_failures = 0
                     return raw_bytes
             print(f"Gemini image ({model_name}) attempt {attempt}/{max_attempts} returned no image bytes.")
         except Exception as exc:
@@ -1340,6 +1349,14 @@ def call_gemini_image(
             print(f"Gemini image ({model_name}) attempt {attempt}/{max_attempts} failed: {err_str[:180]}")
             if attempt < max_attempts:
                 time.sleep(4 * attempt)
+
+    _gemini_img_consecutive_failures += 1
+    if _gemini_img_consecutive_failures >= 2:
+        print(
+            f"Gemini image ({model_name}) failed {_gemini_img_consecutive_failures} consecutive calls; "
+            "switching to Cloudflare FLUX.2-dev fallback for rest of run."
+        )
+        _gemini_img_circuit_open = True
     return None
 
 
@@ -1465,10 +1482,10 @@ def call_cloudflare_flux2_dev(
     height: int = VIDEO_HEIGHT,
     steps: int = CLOUDFLARE_FLUX_STEPS,
     reference_image_png: bytes | None = None,
-    max_attempts: int = 4,
+    max_attempts: int = 3,
 ) -> bytes | None:
     """Invoke Cloudflare Workers AI @cf/black-forest-labs/flux-2-dev via strict multipart/form-data."""
-    global _cf_ai_circuit_open
+    global _cf_ai_circuit_open, _cf_ai_consecutive_failures
     account_id, api_token = get_cloudflare_credentials()
     if _cf_ai_circuit_open or not account_id or not api_token:
         return None
@@ -1490,7 +1507,7 @@ def call_cloudflare_flux2_dev(
                 ("input_image_0", ("master_hero.png", reference_image_png, "image/png"))
             )
         try:
-            resp = requests.post(url, headers=headers, files=multipart_fields, timeout=120)
+            resp = requests.post(url, headers=headers, files=multipart_fields, timeout=60)
             if resp.status_code in (401, 402, 403):
                 print(
                     f"Cloudflare Workers AI returned HTTP {resp.status_code}; "
@@ -1516,17 +1533,26 @@ def call_cloudflare_flux2_dev(
                     f"HTTP {resp.status_code} ({resp.text[:180]})."
                 )
                 if attempt < max_attempts:
-                    time.sleep(min(30, 4 * attempt))
+                    time.sleep(min(20, 4 * attempt))
                 continue
 
             raw_bytes = _parse_cloudflare_image_response(resp)
             if raw_bytes:
+                _cf_ai_consecutive_failures = 0
                 return raw_bytes
             print(f"Cloudflare FLUX.2-dev attempt {attempt}/{max_attempts} returned unexpected payload.")
         except Exception as exc:
             print(f"Cloudflare FLUX.2-dev attempt {attempt}/{max_attempts} failed: {exc}")
             if attempt < max_attempts:
-                time.sleep(min(30, 4 * attempt))
+                time.sleep(min(20, 4 * attempt))
+
+    _cf_ai_consecutive_failures += 1
+    if _cf_ai_consecutive_failures >= 3:
+        print(
+            f"Cloudflare FLUX.2-dev failed {_cf_ai_consecutive_failures} consecutive scenes; "
+            "disabling Cloudflare provider for rest of run."
+        )
+        _cf_ai_circuit_open = True
     return None
 
 
@@ -2008,7 +2034,13 @@ def generate_lyria_music_cue(
         cue = fallback_cue
     else:
         try:
-            client = genai.Client(api_key=gemini_key)
+            try:
+                client = genai.Client(
+                    api_key=gemini_key,
+                    http_options=types.HttpOptions(timeout=60_000),
+                )
+            except Exception:
+                client = genai.Client(api_key=gemini_key)
             composer_input = (
                 f"Story title: {title}\n"
                 f"Opening narration excerpt: {narration_sample or title}\n"
@@ -2867,6 +2899,13 @@ def upload_to_youtube(
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(line_buffering=True)
+            except Exception:
+                pass
+    print(f"Starting daily automated video pipeline at {datetime.now(timezone.utc).isoformat()}...", flush=True)
     state = load_dashboard_state(STATE_FILE)
     videos_per_day = state["videos_per_day"]
     niche = state["niche"]
@@ -2988,12 +3027,15 @@ def main() -> int:
                     f"{', reverb=on' if profile['reverb'] else ''})..."
                 )
                 scene_srt = asyncio.run(
-                    synthesize_audio_with_subtitles(
-                        scene["narration"],
-                        profile["voice"],
-                        raw_audio_path,
-                        rate=profile["rate"],
-                        pitch=profile["pitch"],
+                    asyncio.wait_for(
+                        synthesize_audio_with_subtitles(
+                            scene["narration"],
+                            profile["voice"],
+                            raw_audio_path,
+                            rate=profile["rate"],
+                            pitch=profile["pitch"],
+                        ),
+                        timeout=120,
                     )
                 )
                 if profile["reverb"]:

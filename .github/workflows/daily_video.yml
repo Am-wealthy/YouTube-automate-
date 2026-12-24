@@ -49,6 +49,7 @@ jobs:
 
       - name: Run daily video pipeline
         env:
+          PYTHONUNBUFFERED: "1"
           YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
@@ -66,7 +67,7 @@ jobs:
           GITHUB_SCHEDULE_CRON: ${{ github.event.schedule }}
           TOPIC_OVERRIDE: ${{ inputs.topic_override }}
           NOTIFY_SUBSCRIBERS_OVERRIDE: ${{ inputs.notify_subscribers }}
-        run: python main.py
+        run: python -u main.py
 
       - name: Commit and push updated history.json and dashboard_state.json
         run: |
