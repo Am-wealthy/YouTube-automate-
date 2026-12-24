@@ -55,7 +55,7 @@ jobs:
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GEMINI_IMAGE_MODEL: ${{ vars.GEMINI_IMAGE_MODEL }}
           GEMINI_MUSIC_MODEL: ${{ vars.GEMINI_MUSIC_MODEL }}
-          GEMINI_IMAGES_ENABLED: ${{ vars.GEMINI_IMAGES_ENABLED }}
+          GEMINI_IMAGES_ENABLED: "false"
           LYRIA_MUSIC_ENABLED: ${{ vars.LYRIA_MUSIC_ENABLED }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}

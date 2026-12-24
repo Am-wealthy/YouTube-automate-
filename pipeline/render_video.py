@@ -32,6 +32,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -48,8 +49,20 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".ogg"}
 WIKIMEDIA_USER_AGENT = "AutoDocVideoPipeline/1.0 (educational-youtube-automation; contact=local)"
+HTTP_TIMEOUT: tuple[int, int] = (10, 30)
 FPS = 30
 XFADE_BATCH_SIZE = 12
+SFX_VOLUME = 0.22
+
+_pexels_circuit_open = False
+_pixabay_circuit_open = False
+_freesound_circuit_open = False
+
+
+def log(msg: str) -> None:
+    """Emit an unbuffered UTC-timestamped progress line."""
+    ts = datetime.now(timezone.utc).strftime("%H:%M:%S")
+    print(f"[{ts}] {msg}", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -216,28 +229,33 @@ def download_to_local(url: str, dest: Path, headers: dict[str, str] | None = Non
     import requests
 
     if not is_safe_https_url(url):
-        print(f"  [skip] Unsafe non-HTTPS or disallowed URL: {url[:100]}")
+        log(f"  [skip] Unsafe non-HTTPS or disallowed URL: {url[:100]}")
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = dest.with_suffix(dest.suffix + ".part")
     try:
-        with requests.get(url, headers=headers or {}, stream=True, timeout=60) as resp:
+        with requests.get(url, headers=headers or {}, stream=True, timeout=HTTP_TIMEOUT) as resp:
             if resp.status_code != 200:
-                print(f"  [download HTTP {resp.status_code}] {url[:90]} ({resp.text[:120]})")
+                log(f"  [download HTTP {resp.status_code}] {url[:90]} ({resp.text[:120]})")
                 return False
             with tmp_path.open("wb") as fh:
                 for chunk in resp.iter_content(chunk_size=1024 * 256):
                     if chunk:
                         fh.write(chunk)
-        if not is_valid_media_file(tmp_path, media_type):
+        if media_type == "audio":
+            if not (tmp_path.is_file() and tmp_path.stat().st_size > 2048):
+                tmp_path.unlink(missing_ok=True)
+                log(f"  [download invalid audio] {url[:90]}")
+                return False
+        elif not is_valid_media_file(tmp_path, media_type):
             tmp_path.unlink(missing_ok=True)
-            print(f"  [download invalid {media_type}] {url[:90]}")
+            log(f"  [download invalid {media_type}] {url[:90]}")
             return False
         tmp_path.replace(dest)
         return True
     except Exception as exc:
         tmp_path.unlink(missing_ok=True)
-        print(f"  [download error] {url[:90]}: {exc}")
+        log(f"  [download error] {url[:90]}: {exc}")
         return False
 
 
@@ -247,23 +265,35 @@ def _cached_get_json(
     url: str,
     params: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
+    provider: str = "",
 ) -> dict[str, Any] | None:
     import requests
+
+    global _pexels_circuit_open, _pixabay_circuit_open, _freesound_circuit_open
 
     hit = cache.get(cache_key)
     if isinstance(hit, dict):
         return hit
     try:
-        resp = requests.get(url, params=params, headers=headers, timeout=30)
+        resp = requests.get(url, params=params, headers=headers, timeout=HTTP_TIMEOUT)
+        if resp.status_code in (401, 403):
+            log(f"  [{provider or 'API'} HTTP {resp.status_code}] Auth rejected — skipping {provider or url} for rest of run.")
+            if provider == "pexels":
+                _pexels_circuit_open = True
+            elif provider == "pixabay":
+                _pixabay_circuit_open = True
+            elif provider == "freesound":
+                _freesound_circuit_open = True
+            return None
         if resp.status_code != 200:
-            print(f"  [API HTTP {resp.status_code}] {url}: {resp.text[:180]}")
+            log(f"  [API HTTP {resp.status_code}] {url}: {resp.text[:180]}")
             return None
         payload = resp.json()
         if isinstance(payload, dict):
             cache.set(cache_key, payload)
             return payload
     except Exception as exc:
-        print(f"  [API error] {url}: {exc}")
+        log(f"  [API error] {url}: {exc}")
     return None
 
 
@@ -275,7 +305,7 @@ def _try_pexels_video(
     used_keys: set[str],
     target_width: int,
 ) -> dict[str, Any] | None:
-    if not api_key:
+    if not api_key or _pexels_circuit_open:
         return None
     ck = f"pexels_vid:{query.lower()}"
     data = _cached_get_json(
@@ -284,6 +314,7 @@ def _try_pexels_video(
         "https://api.pexels.com/videos/search",
         params={"query": query, "orientation": "landscape", "per_page": 5},
         headers={"Authorization": api_key},
+        provider="pexels",
     )
     if not data:
         return None
@@ -318,7 +349,7 @@ def _try_pexels_photo(
     assets_dir: Path,
     used_keys: set[str],
 ) -> dict[str, Any] | None:
-    if not api_key:
+    if not api_key or _pexels_circuit_open:
         return None
     ck = f"pexels_img:{query.lower()}"
     data = _cached_get_json(
@@ -327,6 +358,7 @@ def _try_pexels_photo(
         "https://api.pexels.com/v1/search",
         params={"query": query, "orientation": "landscape", "per_page": 5},
         headers={"Authorization": api_key},
+        provider="pexels",
     )
     if not data:
         return None
@@ -356,7 +388,7 @@ def _try_pixabay_video(
     assets_dir: Path,
     used_keys: set[str],
 ) -> dict[str, Any] | None:
-    if not api_key:
+    if not api_key or _pixabay_circuit_open:
         return None
     ck = f"pixabay_vid:{query.lower()}"
     data = _cached_get_json(
@@ -364,6 +396,7 @@ def _try_pixabay_video(
         ck,
         "https://pixabay.com/api/videos/",
         params={"key": api_key, "q": query, "per_page": 5, "safesearch": "true"},
+        provider="pixabay",
     )
     if not data:
         return None
@@ -397,7 +430,7 @@ def _try_pixabay_photo(
     assets_dir: Path,
     used_keys: set[str],
 ) -> dict[str, Any] | None:
-    if not api_key:
+    if not api_key or _pixabay_circuit_open:
         return None
     ck = f"pixabay_img:{query.lower()}"
     data = _cached_get_json(
@@ -412,6 +445,7 @@ def _try_pixabay_photo(
             "per_page": 5,
             "safesearch": "true",
         },
+        provider="pixabay",
     )
     if not data:
         return None
@@ -522,47 +556,45 @@ def fetch_scene_media(
     used_keys: set[str],
     target_width: int,
     establishing_fallback: dict[str, Any] | None = None,
+    visual_mode: str = "video_preferred",
 ) -> dict[str, Any] | None:
     """
-    3-Tier copyright-safe media chain (always prefers moving VIDEO over static PHOTO):
-      1. Pexels Video (exact -> broad)
-      2. Pixabay Video (exact -> broad)
-      3. Pexels Photo (exact -> broad)
-      4. Pixabay Photo (exact -> broad)
-      5. Wikimedia Commons Photo (exact -> broad, no API key required)
-      6. Reuse valid establishing clip if every tier returned no result (never crashes pipeline).
+    3-Tier copyright-safe media chain (Pexels -> Pixabay -> Wikimedia Commons):
+      - video_preferred (default): Pexels Video -> Pixabay Video -> Pexels Photo -> Pixabay Photo -> Wikimedia Photo
+      - photo_motion: Pexels Photo -> Wikimedia Photo -> Pixabay Photo -> Pexels Video -> Pixabay Video
+      - Falls back to a valid establishing clip if every tier returns no result.
     """
     queries: list[str] = []
     for q in (exact_query.strip(), broad_query.strip()):
         if q and q.lower() not in {x.lower() for x in queries}:
             queries.append(q)
 
-    # Prefer moving VIDEO first across Tier 1 & Tier 2
-    for q in queries:
-        hit = _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width)
-        if hit:
-            return hit
-    for q in queries:
-        hit = _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys)
-        if hit:
-            return hit
+    mode = str(visual_mode or "video_preferred").strip().lower()
+    if mode == "photo_motion":
+        tier_plan = (
+            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys),
+            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys),
+            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys),
+            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width),
+            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys),
+        )
+    else:
+        tier_plan = (
+            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width),
+            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys),
+            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys),
+            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys),
+            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys),
+        )
 
-    # Fall back to high-res landscape PHOTO across Tier 1, Tier 2, and Tier 3 (Wikimedia)
-    for q in queries:
-        hit = _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys)
-        if hit:
-            return hit
-    for q in queries:
-        hit = _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys)
-        if hit:
-            return hit
-    for q in queries:
-        hit = _try_wikimedia_photo(q, cache, assets_dir, used_keys)
-        if hit:
-            return hit
+    for finder in tier_plan:
+        for q in queries:
+            hit = finder(q)
+            if hit:
+                return hit
 
     if establishing_fallback is not None:
-        print(f"  [fallback] Reusing valid establishing clip '{establishing_fallback['path'].name}' for '{exact_query}'.")
+        log(f"  [fallback] Reusing valid establishing clip '{establishing_fallback['path'].name}' for '{exact_query}'.")
         return {
             "path": establishing_fallback["path"],
             "media_type": establishing_fallback["media_type"],
@@ -570,6 +602,52 @@ def fetch_scene_media(
             "query": exact_query,
             "credit": None,
         }
+    return None
+
+
+def resolve_sfx_cue(
+    sfx_tag: str,
+    sfx_dir: Path,
+    freesound_key: str,
+    cache: ApiCache,
+) -> Path | None:
+    """Resolve an SFX cue from local ./assets/sfx/ or optional Freesound APIv2 fallback."""
+    tag = re.sub(r"[^a-z0-9_]+", "_", str(sfx_tag or "none").strip().lower()).strip("_")
+    if not tag or tag == "none":
+        return None
+    if sfx_dir.is_dir():
+        for ext in (".mp3", ".wav", ".ogg", ".m4a"):
+            cand = sfx_dir / f"{tag}{ext}"
+            if cand.is_file() and cand.stat().st_size > 1024:
+                return cand
+    if not freesound_key or _freesound_circuit_open:
+        return None
+
+    search_q = tag.replace("_", " ")
+    data = _cached_get_json(
+        cache,
+        f"freesound:{search_q}",
+        "https://freesound.org/apiv2/search/text/",
+        params={
+            "query": search_q,
+            "fields": "id,name,previews,duration",
+            "filter": "duration:[0.2 TO 4.0]",
+            "page_size": 3,
+            "token": freesound_key,
+        },
+        provider="freesound",
+    )
+    if not data:
+        return None
+    for item in data.get("results") or []:
+        previews = item.get("previews") or {}
+        preview_url = str(previews.get("preview-hq-mp3") or previews.get("preview-lq-mp3") or "")
+        if not preview_url:
+            continue
+        dest = ensure_confined(sfx_dir / f"{tag}.mp3", sfx_dir)
+        if download_to_local(preview_url, dest, media_type="audio"):
+            log(f"  [sfx] Cached Freesound cue '{tag}' -> {dest.name}")
+            return dest
     return None
 
 
@@ -713,7 +791,7 @@ def select_background_music(music_dir: Path, music_direction: dict[str, Any], wo
 # ---------------------------------------------------------------------------
 
 def build_photo_zoompan_filter(motion: str, duration_sec: float, width: int, height: int) -> str:
-    """Anti-jitter Ken Burns motion: upscale >=2x with Lanczos before zoompan, gentle smoothstep ease, dark vignette."""
+    """Anti-jitter Ken Burns motion: upscale >=2x with Lanczos before zoompan, subtle 1-2% smoothstep ease, vignette."""
     frames = max(FPS, int(round(duration_sec * FPS)))
     denom = max(1, frames - 1)
     sw, sh = max(3840, width * 2), max(2160, height * 2)
@@ -723,25 +801,25 @@ def build_photo_zoompan_filter(motion: str, duration_sec: float, width: int, hei
 
     if motion == "zoom_out":
         zp = (
-            f"zoompan=z='1.08-0.08*{ease}':"
+            f"zoompan=z='1.02-0.02*{ease}':"
             "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
     elif motion == "pan_left":
         zp = (
-            f"zoompan=z='1.06':"
+            "zoompan=z='1.02':"
             f"x='(iw-iw/zoom)*(1-{ease})':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
     elif motion == "pan_right":
         zp = (
-            f"zoompan=z='1.06':"
+            "zoompan=z='1.02':"
             f"x='(iw-iw/zoom)*{ease}':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
-    else:  # zoom_in (smooth 0% -> 8% push)
+    else:  # zoom_in (subtle 0% -> 2% documentary push)
         zp = (
-            f"zoompan=z='1.0+0.08*{ease}':"
+            f"zoompan=z='1.0+0.02*{ease}':"
             "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
@@ -796,6 +874,7 @@ def render_scene_segment(
     chapter_title: str,
     show_full_card: bool,
     font_path: str | None,
+    sfx_path: Path | None = None,
 ) -> None:
     """Normalize every scene to exact H.264/yuv420p/30fps/1920x1080 + 48kHz stereo AAC before stitching."""
     total_dur = max(0.8, duration_sec + tail_pad_sec)
@@ -812,24 +891,47 @@ def render_scene_segment(
         input_args = ["-loop", "1", "-framerate", str(FPS), "-i", str(media_path)]
 
     vf = f"{base_vf},{card_vf}" if card_vf else base_vf
-    # Keep voiceover clean & level-consistent before final mix/sidechain/loudnorm=-14 pass
-    af = f"highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS"
+    has_sfx = sfx_path is not None and sfx_path.is_file() and sfx_path.stat().st_size > 1024
 
-    cmd = [
-        "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-        *input_args,
-        "-i", str(voice_mp3),
-        "-t", f"{total_dur:.3f}",
-        "-vf", vf,
-        "-af", af,
-        # Strictly exclude input 0 source audio (mutes noisy stock clips)
-        "-map", "0:v:0",
-        "-map", "1:a:0",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
-        "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-        str(out_mp4),
-    ]
+    if has_sfx:
+        fc = (
+            f"[0:v]{vf}[vout];"
+            f"[1:a]highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[vo];"
+            f"[2:a]volume={SFX_VOLUME:.2f},atrim=0:{min(total_dur, 4.0):.3f},asetpts=PTS-STARTPTS[sfx];"
+            f"[vo][sfx]amix=inputs=2:duration=first:dropout_transition=1:normalize=0[aout]"
+        )
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            *input_args,
+            "-i", str(voice_mp3),
+            "-i", str(sfx_path),
+            "-t", f"{total_dur:.3f}",
+            "-filter_complex", fc,
+            "-map", "[vout]",
+            "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            str(out_mp4),
+        ]
+    else:
+        # Keep voiceover clean & level-consistent before final mix/sidechain/loudnorm=-14 pass
+        af = f"highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS"
+        cmd = [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            *input_args,
+            "-i", str(voice_mp3),
+            "-t", f"{total_dur:.3f}",
+            "-vf", vf,
+            "-af", af,
+            # Strictly exclude input 0 source audio (mutes noisy stock clips)
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            str(out_mp4),
+        ]
     run_ffmpeg(cmd, context=f"render_scene({out_mp4.name})")
 
 
@@ -1001,6 +1103,16 @@ def flatten_script_scenes(script: dict[str, Any]) -> tuple[list[dict[str, Any]],
     if isinstance(script.get("scenes"), list) and script["scenes"]:
         scenes = [s for s in script["scenes"] if isinstance(s, dict)]
         return chapters, scenes
+    hook_beats = [b for b in (script.get("hook_beats") or []) if isinstance(b, dict)]
+    body_beats = [b for b in (script.get("beats") or []) if isinstance(b, dict)]
+    if hook_beats or body_beats:
+        combined: list[dict[str, Any]] = []
+        for idx, b in enumerate([*hook_beats, *body_beats], start=1):
+            item = dict(b)
+            item.setdefault("scene_number", idx)
+            item.setdefault("chapter_number", 0 if idx <= len(hook_beats) else 1)
+            combined.append(item)
+        return chapters, combined
     # Legacy chapters[].scenes[] support
     flat: list[dict[str, Any]] = []
     ch_headers: list[dict[str, Any]] = []
@@ -1141,6 +1253,13 @@ def parse_resolution(res_str: str) -> tuple[int, int]:
 
 
 def main() -> int:
+    global _pexels_circuit_open, _pixabay_circuit_open
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(line_buffering=True)
+            except Exception:
+                pass
     load_dotenv()
     parser = argparse.ArgumentParser(
         description="Render a monetization-safe faceless long-form YouTube video with 3-tier stock media."
@@ -1149,6 +1268,7 @@ def main() -> int:
     parser.add_argument("--output-dir", default="output", help="Output directory (default: output)")
     parser.add_argument("--assets-dir", default="build_assets", help="Local media cache directory (default: build_assets)")
     parser.add_argument("--music-dir", default="assets/music", help="Folder containing instrumental loops")
+    parser.add_argument("--sfx-dir", default="assets/sfx", help="Folder containing local SFX cues (optional Freesound APIv2 fallback)")
     parser.add_argument("--subtitles", default="", help="Optional external .srt or .ass subtitle file override")
     parser.add_argument("--voice", default=os.getenv("EDGE_TTS_VOICE", "en-US-AndrewMultilingualNeural"))
     parser.add_argument("--bgm-volume", type=float, default=float(os.getenv("BGM_VOLUME", "0.17")))
@@ -1166,6 +1286,7 @@ def main() -> int:
     out_dir = Path(args.output_dir).resolve()
     assets_dir = Path(args.assets_dir).resolve()
     music_dir = Path(args.music_dir).resolve()
+    sfx_dir = Path(args.sfx_dir).resolve()
     work_dir = out_dir / "work"
     out_dir.mkdir(parents=True, exist_ok=True)
     assets_dir.mkdir(parents=True, exist_ok=True)
@@ -1185,6 +1306,13 @@ def main() -> int:
 
     pexels_key = os.getenv("PEXELS_API_KEY", "").strip()
     pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip()
+    freesound_key = os.getenv("FREESOUND_API_KEY", "").strip()
+    if not pexels_key:
+        _pexels_circuit_open = True
+        log("PEXELS_API_KEY not set — skipping Pexels tier cleanly (Pixabay -> Wikimedia Commons active).")
+    if not pixabay_key:
+        _pixabay_circuit_open = True
+        log("PIXABAY_API_KEY not set — skipping Pixabay tier cleanly (Wikimedia Commons active).")
     font_path = find_system_font()
 
     if args.dry_run:
@@ -1261,8 +1389,10 @@ def main() -> int:
             vo_path = ensure_confined(work_dir / f"vo_{idx:03d}.mp3", out_dir)
             seg_path = ensure_confined(work_dir / f"seg_{idx:03d}.mp4", out_dir)
 
-            print(f"[{idx}/{total}] Voiceover ({len(narration.split())} words)...")
-            scene_cues = asyncio.run(synthesize_voiceover_with_cues(narration, args.voice, vo_path))
+            log(f"[{idx}/{total}] Voiceover ({len(narration.split())} words)...")
+            scene_cues = asyncio.run(
+                asyncio.wait_for(synthesize_voiceover_with_cues(narration, args.voice, vo_path), timeout=90)
+            )
             dur = probe_duration(vo_path)
 
             if scene_cues:
@@ -1271,7 +1401,8 @@ def main() -> int:
             else:
                 all_cues.extend(split_caption_lines(narration, dur, elapsed_sec))
 
-            print(f"[{idx}/{total}] Media lookup: exact='{exact_q}' | broad='{broad_q}'...")
+            visual_mode = str(sc.get("visual_mode") or "video_preferred").strip().lower()
+            log(f"[{idx}/{total}] Media lookup ({visual_mode}): exact='{exact_q}' | broad='{broad_q}'...")
             media = fetch_scene_media(
                 exact_query=exact_q,
                 broad_query=broad_q,
@@ -1282,9 +1413,10 @@ def main() -> int:
                 used_keys=used_keys,
                 target_width=width,
                 establishing_fallback=establishing_fallback,
+                visual_mode=visual_mode,
             )
             if media is None:
-                print(f"  [skip] No media found anywhere for scene {idx} and no establishing clip yet; skipping beat.")
+                log(f"  [skip] No media found anywhere for scene {idx} and no establishing clip yet; skipping beat.")
                 continue
 
             if establishing_fallback is None:
@@ -1294,15 +1426,27 @@ def main() -> int:
 
             src_key = f"{media['source']}:{media['media_type']}"
             source_stats[src_key] = source_stats.get(src_key, 0) + 1
-            print(f"[{idx}/{total}] Using {src_key} -> {media['path'].name} ({dur:.1f}s)")
+            log(f"[{idx}/{total}] Using {src_key} -> {media['path'].name} ({dur:.1f}s)")
 
+            sfx_tag = str(sc.get("sfx_tag") or sc.get("sfx") or "none").strip()
+            sfx_path = resolve_sfx_cue(sfx_tag, sfx_dir, freesound_key, cache)
+            if sfx_path:
+                log(f"[{idx}/{total}] Mixing SFX cue '{sfx_tag}' -> {sfx_path.name}")
+
+            pattern_interrupt = str(sc.get("pattern_interrupt") or "none").strip().lower()
             next_trans = (
                 str(scenes[idx].get("transition") or "fade").lower()
                 if idx < total
                 else "cut"
             )
-            tail_pad = 0.0 if next_trans == "cut" else args.xfade
-            motion = str(sc.get("camera_motion") or ALLOWED_MOTIONS[(idx - 1) % len(ALLOWED_MOTIONS)])
+            silence_pad = 0.35 if pattern_interrupt == "brief_silence_before_reveal" else 0.0
+            tail_pad = (0.0 if next_trans == "cut" else args.xfade) + silence_pad
+            motion = (
+                "zoom_in"
+                if pattern_interrupt == "cut_to_close_up"
+                else str(sc.get("camera_motion") or ALLOWED_MOTIONS[(idx - 1) % len(ALLOWED_MOTIONS)])
+            )
+            show_card = (is_new_chapter and ch_num >= 1) or pattern_interrupt == "chapter_card"
             render_scene_segment(
                 media_path=media["path"],
                 media_type=media["media_type"],
@@ -1315,11 +1459,17 @@ def main() -> int:
                 height=height,
                 chapter_label=ch_label,
                 chapter_title=ch_title,
-                show_full_card=is_new_chapter,
+                show_full_card=show_card,
                 font_path=font_path,
+                sfx_path=sfx_path,
             )
             rendered_files.append(seg_path)
-            rendered_transitions.append(str(sc.get("transition") or "fade").lower())
+            seg_trans = (
+                "cut"
+                if pattern_interrupt in ("cut_to_close_up", "hard_cut", "brief_silence_before_reveal")
+                else str(sc.get("transition") or "fade").lower()
+            )
+            rendered_transitions.append(seg_trans)
             actual_seg_dur = probe_duration(seg_path)
             elapsed_sec += max(0.1, actual_seg_dur - tail_pad)
 
@@ -1371,7 +1521,7 @@ def main() -> int:
         "title": title,
         "videoPath": str(final_video),
         "creditsPath": str(credits_path),
-        "captionsPath": str(srt_path),
+        "captionsPath": str(sub_to_burn),
         "resolution": f"{width}x{height}",
         "durationSec": round(elapsed_sec, 2),
         "sceneCount": len(rendered_files),

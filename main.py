@@ -1258,7 +1258,7 @@ def call_gemini_image(
     if (
         _gemini_img_circuit_open
         or not gemini_key
-        or not _is_env_enabled("GEMINI_IMAGES_ENABLED", default=True)
+        or not _is_env_enabled("GEMINI_IMAGES_ENABLED", default=False)
     ):
         return None
 
@@ -1561,7 +1561,7 @@ def generate_master_character_image(
     work_dir: Path,
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
 ) -> tuple[Path, bytes] | tuple[None, None]:
-    """Step 1: Generate 1024x1024 front-view master_hero.png via Gemini Image or Cloudflare FLUX.2-dev."""
+    """Step 1: Generate 1024x1024 front-view master_hero.png via Cloudflare FLUX.2-dev (Gemini images disabled)."""
     main_char = select_main_character(script)
     if main_char is None:
         return None, None
@@ -1571,41 +1571,21 @@ def generate_master_character_image(
 
     raw_bytes: bytes | None = None
     provider_label = ""
-    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if (
-        gemini_key
-        and not _gemini_img_circuit_open
-        and _is_env_enabled("GEMINI_IMAGES_ENABLED", default=True)
-    ):
-        g_model = os.getenv("GEMINI_IMAGE_MODEL", "").strip() or GEMINI_IMAGE_MODEL_DEFAULT
+    account_id, api_token = get_cloudflare_credentials()
+    if not _cf_ai_circuit_open and account_id and api_token:
         print(
-            f"Step 1 (Master Character): Generating 1:1 front-view portrait for '{char_name}' "
-            f"via Gemini ({g_model})..."
+            f"Step 1 (Master Character): Generating {CLOUDFLARE_MASTER_SIZE}x{CLOUDFLARE_MASTER_SIZE} "
+            f"front-view portrait for '{char_name}' via {CLOUDFLARE_FLUX_MODEL} (steps={CLOUDFLARE_FLUX_STEPS})..."
         )
-        raw_bytes = call_gemini_image(
+        raw_bytes = call_cloudflare_flux2_dev(
             prompt=portrait_prompt,
-            aspect_ratio="1:1",
+            width=CLOUDFLARE_MASTER_SIZE,
+            height=CLOUDFLARE_MASTER_SIZE,
+            steps=CLOUDFLARE_FLUX_STEPS,
             reference_image_png=None,
         )
         if raw_bytes:
-            provider_label = f"gemini:{g_model}"
-
-    if not raw_bytes:
-        account_id, api_token = get_cloudflare_credentials()
-        if not _cf_ai_circuit_open and account_id and api_token:
-            print(
-                f"Step 1 (Master Character): Generating {CLOUDFLARE_MASTER_SIZE}x{CLOUDFLARE_MASTER_SIZE} "
-                f"front-view portrait for '{char_name}' via {CLOUDFLARE_FLUX_MODEL} (steps={CLOUDFLARE_FLUX_STEPS})..."
-            )
-            raw_bytes = call_cloudflare_flux2_dev(
-                prompt=portrait_prompt,
-                width=CLOUDFLARE_MASTER_SIZE,
-                height=CLOUDFLARE_MASTER_SIZE,
-                steps=CLOUDFLARE_FLUX_STEPS,
-                reference_image_png=None,
-            )
-            if raw_bytes:
-                provider_label = f"cloudflare:{CLOUDFLARE_FLUX_MODEL}"
+            provider_label = f"cloudflare:{CLOUDFLARE_FLUX_MODEL}"
 
     if not raw_bytes:
         print("Warning: Master character portrait unavailable; proceeding without reference image.")
@@ -1813,18 +1793,7 @@ def generate_scene_image(
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
     reference_image_png: bytes | None = None,
 ) -> str:
-    """AI-generated 1280x720 scene image: Gemini Image -> Cloudflare FLUX.2-dev -> Pollinations -> AI Horde."""
-    gemini_raw = call_gemini_image(
-        prompt=prompt,
-        aspect_ratio="16:9",
-        reference_image_png=reference_image_png,
-    )
-    if gemini_raw:
-        save_normalized_scene_image(gemini_raw, out_jpg)
-        g_model = os.getenv("GEMINI_IMAGE_MODEL", "").strip() or GEMINI_IMAGE_MODEL_DEFAULT
-        suffix = "+master_hero" if reference_image_png else ""
-        return f"gemini:{g_model}{suffix}"
-
+    """AI-generated 1280x720 scene image: Cloudflare FLUX.2-dev -> Pollinations -> AI Horde (Gemini images disabled)."""
     if generate_image_cloudflare_flux(
         prompt=prompt,
         out_jpg=out_jpg,
@@ -1851,8 +1820,8 @@ def generate_scene_image(
         return "ai_horde"
 
     raise RuntimeError(
-        "Failed to AI-generate scene image via Gemini Image, Cloudflare FLUX.2-dev, Pollinations, "
-        "and AI Horde (stock photos disabled). Verify GEMINI_API_KEY or CF_ACCOUNT_ID + CF_API_TOKEN "
+        "Failed to AI-generate scene image via Cloudflare FLUX.2-dev, Pollinations, "
+        "and AI Horde (Gemini images and stock photos disabled). Verify CF_ACCOUNT_ID + CF_API_TOKEN "
         "in GitHub Secrets."
     )
 
@@ -2944,8 +2913,8 @@ def main() -> int:
             "(or provide an optional story.json file)."
         )
     print(
-        "AI pipeline active: Gemini story + Gemini Image / Cloudflare FLUX.2-dev (master_hero reference) / "
-        "Pollinations / AI Horde images + Google Lyria / African pentatonic score + procedural SFX + smooth 30fps motion."
+        "AI pipeline active: Gemini story + Cloudflare FLUX.2-dev (master_hero reference) / "
+        "Pollinations / AI Horde images (Gemini images disabled) + Google Lyria / African score + procedural SFX + smooth 30fps motion."
     )
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("ffmpeg and ffprobe must be installed and available on PATH.")

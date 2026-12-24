@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-Topic-agnostic high-retention YouTube script generator (8-12 minutes, 5-8s visual beats).
+Topic-agnostic high-retention YouTube documentary script generator.
 
 Uses the Gemini API (read strictly from GEMINI_API_KEY) to output strict JSON with:
 - title (<= 65 chars)
-- hook (10-15s cold open — never "Welcome back" or "Hey guys")
-- chapters (numbered list with chapter_title and optional rank/label e.g. "#5")
-- music_direction (Lyria-compatible mood, bpm 60-120, intensity 1/10-5/10, lyria_prompt, negative_prompt)
-- scenes (flat 5-8s visual beats with chapter_label, narration, exact_query, broad_query)
+- hook_beats (0:00-0:15 cold-open beats confirming the title promise immediately)
+- chapters (numbered list with chapter_label, chapter_title, and open_loop_bridge)
+- beats (4-7s visual beats containing: narration, exact_query, broad_query,
+  visual_alignment_note, pattern_interrupt, sfx_tag)
+- Plus backward-compatible keys: hook, music_direction, youtube_description, tags, scenes
 """
 
 from __future__ import annotations
@@ -34,56 +35,115 @@ PRIMARY_MODEL = "gemini-helium"
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
 ALLOWED_MOTIONS = ["zoom_in", "zoom_out", "pan_left", "pan_right"]
 ALLOWED_TRANSITIONS = ["fade", "dissolve", "wipeleft", "smoothup"]
+ALLOWED_PATTERN_INTERRUPTS = {
+    "none",
+    "cut_to_close_up",
+    "brief_silence_before_reveal",
+    "onscreen_stat_callout",
+    "chapter_card",
+    "hard_cut",
+}
+ALLOWED_SFX_TAGS = {
+    "none",
+    "whoosh",
+    "boom",
+    "heartbeat",
+    "riser",
+    "ambient_wind",
+    "water",
+    "thunder",
+    "stat_ping",
+    "camera_click",
+}
 LOCKED_NEGATIVE_PROMPT = "vocals, singing, lyrics, loud sudden drops, harsh drums, distorted bass"
 
-SYSTEM_INSTRUCTION = """You are an elite YouTube documentary writer, retention strategist, and film composer producing monetization-safe, faceless long-form videos (8 to 12 minutes) on ANY topic (top-5 lists, travel, terrifying places, history, mysteries, science, culture).
+BANNED_OPENER_PATTERNS = (
+    r"^\s*(?:hey guys|welcome back|in this video|today we will|today we're going to|"
+    r"have you ever wondered|hello everyone|hi everyone|what's up guys)[^.!?]*[.!?]\s*",
+)
 
-STRICT RETENTION & PACING RULES:
-1. TITLE: High-curiosity, clickable YouTube title, strictly 65 characters or fewer.
-2. HOOK: Punchy 10-15 second cold open. NEVER start with "Welcome back", "Hey guys", "Hello everyone", or channel intros. Open immediately with a vivid visual mystery, paradox, or high-stakes fact.
-3. LENGTH & FAST BEATS: Write 1,250 to 1,650 total narration words broken into 65 to 90 short scene beats (target 5 to 8 seconds of spoken narration per scene, roughly 13 to 22 words each) so the visuals constantly change and never feel static.
-4. CHAPTERS: Organize into clear numbered chapters (e.g., "#5" down to "#1" for top-5 lists, or logical story chapters "CHAPTER 1", "CHAPTER 2", etc.) with concise `chapter_title` labels suitable for clean on-screen title cards.
-5. SEARCHABLE VISUAL QUERIES (EVERY SCENE):
-   - `exact_query`: specific real-world place, landmark, artifact, or concrete subject name (e.g., "Gyeongbokgung Palace Seoul", "Catacombs of Paris skulls", "Jeju Island waterfall").
-   - `broad_query`: 2-3 word generic landscape visual fallback (e.g., "Korean temple", "dark foggy forest", "ancient stone ruin").
-6. PLAIN ORAL STORYTELLING: Write 1-2 crisp, engaging, conversational sentences per scene. No dense jargon walls, no filler, strong curiosity transitions.
-7. MUSIC DIRECTION (LYRIA RULES):
-   - `mood`: 2-3 emotional adjectives (e.g., "mysterious, eerie, atmospheric" or "warm, serene, wondrous").
-   - `bpm`: integer between 60 and 120 matching pacing.
-   - `intensity`: rating from "1/10" (very quiet) to "5/10" (moderate climax).
-   - `lyria_prompt`: single descriptive prompt matching:
-     "[Mood] instrumental background score tailored to the topic. [Core instruments and playing style]. [Tempo in BPM and gentle rhythmic feel]. [Production feel: warm room reverb / spacious / soft dynamics]. Smooth, consistent background bed designed for spoken narration. Instrumental only, no vocals, no lyrics, no chanting."
-   - `negative_prompt`: "vocals, singing, lyrics, loud sudden drops, harsh drums, distorted bass"
+BANNED_FILLER_REPLACEMENTS: tuple[tuple[str, str], ...] = (
+    (r"\bit is important to note that\s*", ""),
+    (r"\bit's important to note that\s*", ""),
+    (r"\bin today's world,?\s*", ""),
+    (r"\bbasically,?\s*", ""),
+    (r"\bdelve into\b", "examine"),
+    (r"\bdelve\b", "dig"),
+    (r"\bnestled in\b", "built in"),
+    (r"\bnestled\b", "hidden"),
+    (r"\ba testament to\b", "proof of"),
+    (r"\btestament\b", "proof"),
+    (r"\bfascinating\b", "unsettling"),
+    (r"\btapestry\b", "mix"),
+)
 
-OUTPUT ONLY VALID JSON matching this exact structure (no markdown fences, no extra text):
+SYSTEM_INSTRUCTION = """You are an elite YouTube documentary scriptwriter and retention director. Write a script designed to keep viewers watching to the very last second—NOT an encyclopedia essay.
+
+STRICT RETENTION & ALIGNMENT RULES:
+1. Promise Confirmation & Cold Open (0:00-0:15):
+   - The FIRST sentence must immediately confirm the title's promise with a striking, concrete detail or tension.
+   - BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
+2. Conversational, Anti-AI Voice:
+   - Write short, punchy sentences meant to be spoken aloud (8-15 words each).
+   - Prefer concrete numbers, sensory details, and cause->effect over vague adjectives.
+   - BANNED filler words: "basically", "it is important to note", "delve", "nestled", "testament", "fascinating", "tapestry", "in today's world".
+3. Open Loops (No Exit Points):
+   - Every section must end with a natural transition bridge that teases the next item or raises a new question so viewers don't leave between chapters.
+4. Strict Visual-to-Audio Alignment:
+   - Break the narration into short 4-7 second beats.
+   - Every single beat MUST pair directly with its own exact visual search query (`exact_query` + `broad_query`) showing the exact noun/action being spoken at that moment. Never reuse one visual concept across unrelated sentences.
+   - Set `visual_mode` to `"video_preferred"` for atmosphere/movement or `"photo_motion"` for historical/landmark detail (alternate naturally for documentary pacing).
+5. Pacing & Pattern Interrupts:
+   - Include a `pattern_interrupt` cue every 3-4 beats ("cut_to_close_up", "brief_silence_before_reveal", "onscreen_stat_callout", "chapter_card", or "none").
+   - End on a crisp payoff/reflection that resolves the opening hook—no dragged-out goodbye.
+6. Music Direction (Lyria Rules):
+   - Include a `music_direction` object with `mood` (2-3 adjectives), `bpm` (60-120), `intensity` ("1/10" to "5/10"), `lyria_prompt` (instrumental only, no vocals/lyrics/chanting, smooth bed for narration), and `negative_prompt`.
+7. Title Constraint:
+   - High-curiosity, clickable YouTube title, strictly 65 characters or fewer.
+
+Output valid JSON ONLY (no markdown fences, no commentary) with this exact structure:
 {
   "title": "Clickable YouTube title (max 65 chars)",
-  "hook": "10-15 second cold open sentence(s) matching the opening scenes",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
-  "tags": ["documentary", "top 5", "travel", "history"],
+  "tags": ["documentary", "mystery", "history"],
+  "music_direction": {
+    "mood": "tense, eerie, atmospheric",
+    "bpm": 82,
+    "intensity": "3/10",
+    "lyria_prompt": "Tense, eerie, atmospheric instrumental background score. Low bowed strings, soft ambient pad, subtle distant pulse. 82 BPM with a steady restrained feel. Warm room reverb, spacious mix, soft dynamics. Smooth, consistent background bed designed for spoken narration. Instrumental only, no vocals, no lyrics, no chanting.",
+    "negative_prompt": "vocals, singing, lyrics, loud sudden drops, harsh drums, distorted bass"
+  },
+  "hook_beats": [
+    {
+      "narration": "Eight-to-fifteen word concrete opening sentence confirming the title promise.",
+      "exact_query": "specific landmark or subject noun",
+      "broad_query": "generic 2-3 word fallback",
+      "visual_alignment_note": "Matches exact spoken noun/action on screen.",
+      "pattern_interrupt": "cut_to_close_up",
+      "sfx_tag": "boom"
+    }
+  ],
   "chapters": [
     {
       "chapter_number": 1,
       "chapter_label": "#5",
-      "chapter_title": "Concise Landmark or Chapter Name"
+      "chapter_title": "Concise Chapter Title",
+      "open_loop_bridge": "Short teasing bridge line leading into the next chapter."
     }
   ],
-  "music_direction": {
-    "mood": "warm, nostalgic, mysterious",
-    "bpm": 84,
-    "intensity": "2/10",
-    "lyria_prompt": "Warm, nostalgic, mysterious instrumental background score. Soft ambient pads, gentle plucked strings, light pulse. 84 BPM with a gentle steady feel. Warm room reverb, spacious mix, soft dynamics. Smooth, consistent background bed designed for spoken narration. Instrumental only, no vocals, no lyrics, no chanting.",
-    "negative_prompt": "vocals, singing, lyrics, loud sudden drops, harsh drums, distorted bass"
-  },
-  "scenes": [
+  "beats": [
     {
-      "scene_number": 1,
+      "beat_number": 1,
       "chapter_number": 1,
       "chapter_label": "#5",
-      "chapter_title": "Concise Landmark or Chapter Name",
-      "narration": "1-2 plain-language, engaging sentences for a 5-8 second beat.",
-      "exact_query": "Gyeongbokgung Palace Seoul",
-      "broad_query": "Korean temple"
+      "chapter_title": "Concise Chapter Title",
+      "narration": "Short punchy spoken line (8-15 words, 4-7 seconds).",
+      "exact_query": "specific real-world landmark or action",
+      "broad_query": "generic 2-3 word fallback",
+      "visual_mode": "video_preferred",
+      "visual_alignment_note": "Explains why this visual matches the spoken noun/action.",
+      "pattern_interrupt": "chapter_card",
+      "sfx_tag": "whoosh"
     }
   ]
 }"""
@@ -107,13 +167,53 @@ def clean_query(raw: str, max_words: int = 6, fallback: str = "scenic landscape"
 
 def strip_banned_intro(text: str) -> str:
     cleaned = str(text or "").strip()
-    cleaned = re.sub(
-        r"^(?:welcome back|hey guys|hello everyone|hi everyone|what's up guys)[^.!?]*[.!?]\s*",
-        "",
-        cleaned,
-        flags=re.IGNORECASE,
-    ).strip()
+    for pattern in BANNED_OPENER_PATTERNS:
+        cleaned = re.sub(pattern, "", cleaned, flags=re.IGNORECASE).strip()
     return cleaned
+
+
+def scrub_banned_fillers(text: str) -> str:
+    cleaned = str(text or "").strip()
+    for pattern, repl in BANNED_FILLER_REPLACEMENTS:
+        cleaned = re.sub(pattern, repl, cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    if cleaned and cleaned[0].islower():
+        cleaned = cleaned[0].upper() + cleaned[1:]
+    return cleaned
+
+
+def normalize_pattern_interrupt(raw_cue: Any) -> str:
+    cue = re.sub(r"[\s-]+", "_", str(raw_cue or "none").strip().lower())
+    if cue in ALLOWED_PATTERN_INTERRUPTS:
+        return cue
+    if "close" in cue:
+        return "cut_to_close_up"
+    if "silence" in cue or "pause" in cue:
+        return "brief_silence_before_reveal"
+    if "stat" in cue or "number" in cue or "callout" in cue:
+        return "onscreen_stat_callout"
+    if "chapter" in cue or "card" in cue:
+        return "chapter_card"
+    if "cut" in cue:
+        return "hard_cut"
+    return "none"
+
+
+def normalize_sfx_tag(raw_sfx: Any) -> str:
+    tag = re.sub(r"[\s-]+", "_", str(raw_sfx or "none").strip().lower())
+    if tag in ALLOWED_SFX_TAGS:
+        return tag
+    if "wind" in tag:
+        return "ambient_wind"
+    if "click" in tag or "shutter" in tag:
+        return "camera_click"
+    if "stat" in tag or "ping" in tag or "chime" in tag:
+        return "stat_ping"
+    if "boom" in tag or "hit" in tag or "impact" in tag:
+        return "boom"
+    if "whoosh" in tag or "swoosh" in tag:
+        return "whoosh"
+    return "none"
 
 
 def validate_music_direction(raw: Any, topic: str) -> dict[str, Any]:
@@ -176,34 +276,105 @@ def validate_music_direction(raw: Any, topic: str) -> dict[str, Any]:
     }
 
 
+def _normalize_single_beat(
+    raw_beat: dict[str, Any],
+    idx: int,
+    topic: str,
+    chapter_map: dict[int, dict[str, Any]],
+    is_opening: bool = False,
+    is_hook: bool = False,
+) -> dict[str, Any] | None:
+    narration = str(raw_beat.get("narration") or raw_beat.get("narration_text") or "").strip()
+    if is_opening:
+        narration = strip_banned_intro(narration)
+    narration = scrub_banned_fillers(narration)
+    if not narration:
+        return None
+
+    ch_num = 0 if is_hook else int(raw_beat.get("chapter_number") or 1)
+    ch_meta = chapter_map.get(ch_num, {})
+    ch_label = "" if is_hook else str(raw_beat.get("chapter_label") or ch_meta.get("chapter_label") or "").strip()[:18]
+    ch_title = "Cold Open" if is_hook else str(raw_beat.get("chapter_title") or ch_meta.get("chapter_title") or "").strip()[:70]
+
+    if not is_hook and ch_num not in chapter_map and (ch_label or ch_title):
+        chapter_map[ch_num] = {
+            "chapter_number": ch_num,
+            "chapter_label": ch_label or f"CH {ch_num}",
+            "chapter_title": ch_title or f"Chapter {ch_num}",
+            "open_loop_bridge": "",
+        }
+
+    fallback_kw = clean_query(raw_beat.get("visual_keyword") or topic, max_words=3, fallback="scenic landscape")
+    exact_q = clean_query(raw_beat.get("exact_query") or fallback_kw, max_words=6, fallback=fallback_kw)
+    broad_q = clean_query(raw_beat.get("broad_query") or exact_q, max_words=3, fallback="scenic landscape")
+    align_note = scrub_banned_fillers(
+        str(raw_beat.get("visual_alignment_note") or f"Visual directly matches spoken subject: {exact_q}.")
+    )[:180]
+    interrupt = normalize_pattern_interrupt(raw_beat.get("pattern_interrupt"))
+    sfx_tag = normalize_sfx_tag(raw_beat.get("sfx_tag"))
+
+    camera_motion = "zoom_in" if interrupt == "cut_to_close_up" else ALLOWED_MOTIONS[(idx - 1) % len(ALLOWED_MOTIONS)]
+    transition = (
+        "cut"
+        if interrupt in ("cut_to_close_up", "hard_cut", "brief_silence_before_reveal")
+        else ALLOWED_TRANSITIONS[(idx - 1) % len(ALLOWED_TRANSITIONS)]
+    )
+
+    raw_mode = str(raw_beat.get("visual_mode") or "").strip().lower()
+    if raw_mode in ("video_preferred", "photo_motion"):
+        visual_mode = raw_mode
+    elif "photo" in raw_mode or "still" in raw_mode or "landmark" in align_note.lower():
+        visual_mode = "photo_motion"
+    else:
+        visual_mode = "photo_motion" if idx % 4 == 0 else "video_preferred"
+
+    return {
+        "beat_number": idx,
+        "scene_number": idx,
+        "chapter_number": ch_num,
+        "chapter_label": ch_label,
+        "chapter_title": ch_title,
+        "narration": narration,
+        "exact_query": exact_q,
+        "broad_query": broad_q,
+        "visual_mode": visual_mode,
+        "visual_alignment_note": align_note,
+        "pattern_interrupt": interrupt,
+        "sfx_tag": sfx_tag,
+        "camera_motion": camera_motion,
+        "transition": transition,
+    }
+
+
+def _enforce_interrupt_cadence(beats: list[dict[str, Any]]) -> None:
+    """Guarantee a pattern_interrupt cue at least every 4 beats for retention pacing."""
+    since_last = 0
+    fallback_cycle = ("cut_to_close_up", "onscreen_stat_callout", "brief_silence_before_reveal")
+    cycle_idx = 0
+    for idx, beat in enumerate(beats):
+        if beat["pattern_interrupt"] != "none":
+            since_last = 0
+            continue
+        since_last += 1
+        if since_last >= 4:
+            cue = fallback_cycle[cycle_idx % len(fallback_cycle)]
+            cycle_idx += 1
+            beat["pattern_interrupt"] = cue
+            if cue == "cut_to_close_up":
+                beat["camera_motion"] = "zoom_in"
+                beat["transition"] = "cut"
+            elif cue == "brief_silence_before_reveal":
+                beat["transition"] = "cut"
+            since_last = 0
+
+
 def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
-    title = str(raw.get("title") or raw.get("video_title") or topic).strip()
+    title = scrub_banned_fillers(str(raw.get("title") or raw.get("video_title") or topic).strip())
     if len(title) > 65:
         title = title[:65].rsplit(" ", 1)[0].rstrip(" ,:-")
     if not title:
         title = topic[:65]
 
-    scenes_raw: list[dict[str, Any]] = []
-    if isinstance(raw.get("scenes"), list) and raw["scenes"]:
-        scenes_raw = [s for s in raw["scenes"] if isinstance(s, dict)]
-    elif isinstance(raw.get("chapters"), list):
-        for ci, ch in enumerate(raw["chapters"], start=1):
-            if not isinstance(ch, dict):
-                continue
-            ch_label = str(ch.get("chapter_label") or f"CH {ci}").strip()
-            ch_title = str(ch.get("chapter_title") or f"Chapter {ci}").strip()
-            for sc in ch.get("scenes") or []:
-                if isinstance(sc, dict):
-                    merged = dict(sc)
-                    merged.setdefault("chapter_number", ch.get("chapter_number", ci))
-                    merged.setdefault("chapter_label", ch_label)
-                    merged.setdefault("chapter_title", ch_title)
-                    scenes_raw.append(merged)
-
-    if not scenes_raw:
-        raise ValueError("Gemini output did not contain any valid scenes.")
-
-    normalized_scenes: list[dict[str, Any]] = []
     chapter_map: dict[int, dict[str, Any]] = {}
     if isinstance(raw.get("chapters"), list):
         for idx, ch in enumerate(raw["chapters"], start=1):
@@ -213,61 +384,100 @@ def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
             chapter_map[ch_num] = {
                 "chapter_number": ch_num,
                 "chapter_label": str(ch.get("chapter_label") or f"CH {ch_num}").strip()[:18],
-                "chapter_title": str(ch.get("chapter_title") or f"Chapter {ch_num}").strip()[:70],
+                "chapter_title": scrub_banned_fillers(str(ch.get("chapter_title") or f"Chapter {ch_num}").strip())[:70],
+                "open_loop_bridge": scrub_banned_fillers(str(ch.get("open_loop_bridge") or "").strip())[:180],
             }
 
-    for idx, sc in enumerate(scenes_raw, start=1):
-        narration = str(sc.get("narration") or sc.get("narration_text") or "").strip()
-        if idx == 1:
-            narration = strip_banned_intro(narration)
-        if not narration:
-            continue
-
-        ch_num = int(sc.get("chapter_number") or 1)
-        ch_meta = chapter_map.get(ch_num, {})
-        ch_label = str(sc.get("chapter_label") or ch_meta.get("chapter_label") or "").strip()[:18]
-        ch_title = str(sc.get("chapter_title") or ch_meta.get("chapter_title") or "").strip()[:70]
-        if ch_num not in chapter_map and (ch_label or ch_title):
-            chapter_map[ch_num] = {
-                "chapter_number": ch_num,
-                "chapter_label": ch_label or f"CH {ch_num}",
-                "chapter_title": ch_title or f"Chapter {ch_num}",
-            }
-
-        fallback_kw = clean_query(sc.get("visual_keyword") or topic, max_words=3, fallback="scenic landscape")
-        exact_q = clean_query(sc.get("exact_query") or fallback_kw, max_words=6, fallback=fallback_kw)
-        broad_q = clean_query(sc.get("broad_query") or exact_q, max_words=3, fallback="scenic landscape")
-
-        normalized_scenes.append(
-            {
-                "scene_number": len(normalized_scenes) + 1,
-                "chapter_number": ch_num,
-                "chapter_label": ch_label,
-                "chapter_title": ch_title,
-                "narration": narration,
-                "exact_query": exact_q,
-                "broad_query": broad_q,
-                "camera_motion": ALLOWED_MOTIONS[(idx - 1) % len(ALLOWED_MOTIONS)],
-                "transition": ALLOWED_TRANSITIONS[(idx - 1) % len(ALLOWED_TRANSITIONS)],
-            }
+    # Parse hook_beats (new schema) or synthesize from `hook`
+    raw_hook_beats = [b for b in (raw.get("hook_beats") or []) if isinstance(b, dict)]
+    hook_beats: list[dict[str, Any]] = []
+    for hb_idx, hb in enumerate(raw_hook_beats, start=1):
+        norm = _normalize_single_beat(
+            hb,
+            idx=hb_idx,
+            topic=topic,
+            chapter_map=chapter_map,
+            is_opening=(hb_idx == 1),
+            is_hook=True,
         )
+        if norm:
+            hook_beats.append(norm)
 
-    if len(normalized_scenes) < 5:
-        raise ValueError(f"Expected at least 5 usable scenes, received {len(normalized_scenes)}.")
+    # Parse body beats (`beats`, fallback to `scenes`, or legacy `chapters[].scenes[]`)
+    raw_body: list[dict[str, Any]] = []
+    if isinstance(raw.get("beats"), list) and raw["beats"]:
+        raw_body = [b for b in raw["beats"] if isinstance(b, dict)]
+    elif isinstance(raw.get("scenes"), list) and raw["scenes"]:
+        raw_body = [s for s in raw["scenes"] if isinstance(s, dict)]
+    elif isinstance(raw.get("chapters"), list):
+        for ci, ch in enumerate(raw["chapters"], start=1):
+            if not isinstance(ch, dict):
+                continue
+            ch_label = str(ch.get("chapter_label") or f"CH {ci}").strip()
+            ch_title = str(ch.get("chapter_title") or f"Chapter {ci}").strip()
+            for sc in ch.get("beats") or ch.get("scenes") or []:
+                if isinstance(sc, dict):
+                    merged = dict(sc)
+                    merged.setdefault("chapter_number", ch.get("chapter_number", ci))
+                    merged.setdefault("chapter_label", ch_label)
+                    merged.setdefault("chapter_title", ch_title)
+                    raw_body.append(merged)
 
-    hook = strip_banned_intro(str(raw.get("hook") or ""))
+    if not raw_body and not hook_beats:
+        raise ValueError("Gemini output did not contain any valid beats or scenes.")
+
+    normalized_beats: list[dict[str, Any]] = []
+    for idx, rb in enumerate(raw_body, start=1):
+        norm = _normalize_single_beat(
+            rb,
+            idx=len(normalized_beats) + 1,
+            topic=topic,
+            chapter_map=chapter_map,
+            is_opening=(not hook_beats and idx == 1),
+            is_hook=False,
+        )
+        if norm:
+            normalized_beats.append(norm)
+
+    if not hook_beats and normalized_beats:
+        hook_beats = [dict(normalized_beats[0], chapter_number=0, chapter_label="", chapter_title="Cold Open")]
+    elif hook_beats:
+        # Ensure hook_beats appear cleanly at the front of the full `scenes` render timeline
+        # without duplicating if the model already repeated them in `beats[0]`.
+        first_body_text = normalized_beats[0]["narration"].lower() if normalized_beats else ""
+        first_hook_text = hook_beats[0]["narration"].lower()
+        if first_body_text and first_body_text == first_hook_text:
+            # Keep model's beats list non-duplicated; mirror hook_beats cleanly from front
+            hook_texts = {b["narration"].lower() for b in hook_beats}
+            normalized_beats = [b for b in normalized_beats if b["narration"].lower() not in hook_texts]
+
+    _enforce_interrupt_cadence(normalized_beats)
+
+    total_count = len(hook_beats) + len(normalized_beats)
+    if total_count < 5:
+        raise ValueError(f"Expected at least 5 usable beats, received {total_count}.")
+
+    # Build combined render-ready sequence (`scenes`) starting with hook_beats then body beats
+    combined_scenes: list[dict[str, Any]] = []
+    for seq_idx, beat in enumerate([*hook_beats, *normalized_beats], start=1):
+        item = dict(beat)
+        item["beat_number"] = seq_idx
+        item["scene_number"] = seq_idx
+        combined_scenes.append(item)
+
+    hook = " ".join(hb["narration"] for hb in hook_beats[:3]).strip()
     if not hook:
-        hook = " ".join(s["narration"] for s in normalized_scenes[:2]).strip()
+        hook = strip_banned_intro(scrub_banned_fillers(str(raw.get("hook") or "")))
 
-    chapters = [chapter_map[k] for k in sorted(chapter_map.keys())]
+    chapters = [chapter_map[k] for k in sorted(chapter_map.keys()) if k >= 1]
     if not chapters:
-        chapters = [{"chapter_number": 1, "chapter_label": "", "chapter_title": title}]
+        chapters = [{"chapter_number": 1, "chapter_label": "", "chapter_title": title, "open_loop_bridge": ""}]
 
     music_direction = validate_music_direction(raw.get("music_direction"), topic)
 
-    description = str(raw.get("youtube_description") or "").strip()
+    description = scrub_banned_fillers(str(raw.get("youtube_description") or "").strip())
     if not description:
-        description = f"{hook}\n\nExplore {title} in this visual journey."
+        description = f"{hook}\n\nWatch {title} until the final twist."
 
     tags = [str(t).strip() for t in (raw.get("tags") or []) if str(t).strip()][:20]
 
@@ -275,11 +485,13 @@ def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
         "title": title,
         "video_title": title,  # backward compatibility
         "hook": hook,
+        "hook_beats": hook_beats,
         "youtube_description": description,
         "tags": tags,
         "chapters": chapters,
         "music_direction": music_direction,
-        "scenes": normalized_scenes,
+        "beats": normalized_beats,
+        "scenes": combined_scenes,  # render_video.py backward compatibility (hook_beats + beats)
     }
 
 
@@ -356,23 +568,30 @@ def generate_script(
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY environment variable is required.")
 
-    client = genai.Client(api_key=api_key)
+    try:
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=120_000),
+        )
+    except Exception:
+        client = genai.Client(api_key=api_key)
+
     titles = past_titles or []
     past_titles_list = (
         "\n".join(f"{idx}. {t}" for idx, t in enumerate(titles[-30:], start=1))
         if titles
         else "None yet."
     )
-    target_scenes = max(40, min(95, target_minutes * 8))
-    target_words = max(900, min(1800, target_minutes * 145))
+    target_beats = max(45, min(110, target_minutes * 10))
+    target_words = max(850, min(1700, target_minutes * 145))
 
     prompt = (
         f"Topic / Niche: {topic_or_niche}\n"
-        f"Target duration: {target_minutes} minutes (~{target_words} narration words across {target_scenes} short 5-8 second scene beats).\n"
-        "If the input is a broad niche, invent a fresh, high-curiosity specific title (e.g., top-5 list, mystery, history, or travel guide). "
-        "If the input is already a specific topic, write directly about that topic.\n"
-        "Start immediately with a riveting cold-open hook (NO 'Welcome back' or 'Hey guys').\n"
-        "Every scene must pair natural spoken narration with a specific `exact_query` (landmark/subject) and a 2-3 word `broad_query` fallback.\n"
+        f"Target duration: {target_minutes} minutes (~{target_words} spoken words across 2-3 `hook_beats` + ~{target_beats} short 4-7 second `beats`).\n"
+        "Every sentence must be punchy (8-15 words), spoken-aloud rhythm, zero AI filler words, concrete numbers and sensory details.\n"
+        "Every chapter must end with a natural open-loop bridge into the next chapter.\n"
+        "Every single beat MUST include its own unique `exact_query`, `broad_query`, `visual_alignment_note`, `pattern_interrupt`, and `sfx_tag`.\n"
+        "Place a `pattern_interrupt` every 3-4 beats and end with a crisp payoff resolving the opening hook.\n"
         f"Do NOT repeat or overlap with these previously published titles:\n{past_titles_list}\n"
         "Return ONLY the valid JSON object."
     )
@@ -386,7 +605,7 @@ def generate_script(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Generate a topic-agnostic, high-retention 8-12 minute YouTube script JSON via Gemini API."
+        description="Generate a high-retention YouTube documentary script JSON via Gemini API."
     )
     parser.add_argument("--topic", default="", help="Specific video topic (e.g. '5 Terrifying Places in the World')")
     parser.add_argument("--config", default="config/channel_config.json", help="Optional path to channel_config.json")
@@ -421,8 +640,9 @@ def main() -> int:
 
     print(
         f"Saved script '{script['title']}' "
-        f"({len(script['chapters'])} chapters, {len(script['scenes'])} fast beats, "
-        f"mood='{script['music_direction']['mood']}', bpm={script['music_direction']['bpm']}) to {out_path}"
+        f"({len(script['hook_beats'])} hook beats, {len(script['chapters'])} chapters, "
+        f"{len(script['beats'])} body beats, mood='{script['music_direction']['mood']}', "
+        f"bpm={script['music_direction']['bpm']}) to {out_path}"
     )
     return 0
 
