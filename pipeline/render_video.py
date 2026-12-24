@@ -51,7 +51,7 @@ AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".ogg"}
 WIKIMEDIA_USER_AGENT = "AutoDocVideoPipeline/1.0 (educational-youtube-automation; contact=local)"
 HTTP_TIMEOUT: tuple[int, int] = (10, 30)
 FPS = 30
-XFADE_BATCH_SIZE = 12
+XFADE_BATCH_SIZE = 6
 SFX_VOLUME = 0.22
 
 _pexels_circuit_open = False
@@ -162,14 +162,18 @@ def run_ffmpeg(cmd: list[str], context: str = "ffmpeg") -> None:
     """Execute FFmpeg and log the exact stderr output on failure."""
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        stderr_tail = (result.stderr or "").strip()[-2500:]
+        stderr_raw = (result.stderr or "").strip()
+        if len(stderr_raw) > 2500:
+            stderr_msg = f"{stderr_raw[:1200]}\n... [truncated] ...\n{stderr_raw[-1200:]}"
+        else:
+            stderr_msg = stderr_raw
         print(
             f"[FFmpeg ERROR in {context}] exit={result.returncode}\n"
             f"Command: {' '.join(cmd[:12])} ...\n"
-            f"Stderr:\n{stderr_tail}",
+            f"Stderr:\n{stderr_msg}",
             file=sys.stderr,
         )
-        raise RuntimeError(f"FFmpeg failed during {context} (exit {result.returncode}): {stderr_tail[-500:]}")
+        raise RuntimeError(f"FFmpeg failed during {context} (exit {result.returncode}): {stderr_msg[:800]}")
 
 
 def find_system_font() -> str | None:
@@ -1335,13 +1339,30 @@ def render_scene_segment(
     run_ffmpeg(cmd, context=f"render_scene({out_mp4.name})")
 
 
+def _concat_demuxer_copy(files: list[Path], out_mp4: Path, work_dir: Path) -> None:
+    """Lossless fallback stitcher for already-normalized 1080p@30fps/48kHz-stereo segments."""
+    concat_txt = ensure_confined(work_dir / f"{out_mp4.stem}_concat.txt", work_dir)
+    concat_txt.write_text(
+        "\n".join(f"file '{p.resolve().as_posix()}'" for p in files),
+        encoding="utf-8",
+    )
+    run_ffmpeg(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "concat", "-safe", "0", "-i", str(concat_txt),
+            "-c", "copy", str(out_mp4),
+        ],
+        context=f"concat_copy({out_mp4.name})",
+    )
+
+
 def stitch_batch_xfade(
     scene_files: list[Path],
     transitions: list[str],
     out_mp4: Path,
     fade_sec: float,
 ) -> None:
-    """Join normalized scenes using short xfade dissolves or hard concat cuts on impact transitions."""
+    """Join normalized scenes using timebase-locked xfade dissolves or hard concat cuts."""
     if len(scene_files) == 1:
         shutil.copyfile(scene_files[0], out_mp4)
         return
@@ -1350,25 +1371,32 @@ def stitch_batch_xfade(
     for p in scene_files:
         inputs.extend(["-i", str(p)])
 
+    # Critical for FFmpeg 6/7: lock BOTH video timebase/fps/pix_fmt AND audio format/layout on EVERY input and AFTER every concat/xfade.
+    v_norm = f"fps={FPS},format=yuv420p,setsar=1,settb=AVTB"
     a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
-    parts: list[str] = [f"[{i}:a]{a_norm},asetpts=PTS-STARTPTS[in_a{i}]" for i in range(len(scene_files))]
-    cur_v = "[0:v]"
+    parts: list[str] = []
+    for i in range(len(scene_files)):
+        parts.append(f"[{i}:v]{v_norm},setpts=PTS-STARTPTS[in_v{i}]")
+        parts.append(f"[{i}:a]{a_norm},asetpts=PTS-STARTPTS[in_a{i}]")
+
+    cur_v = "[in_v0]"
     cur_a = "[in_a0]"
     cumulative = durs[0]
     for idx in range(1, len(scene_files)):
         nv = f"[v{idx}]"
         na = f"[a{idx}]"
         trans = str(transitions[idx] if idx < len(transitions) else "fade").lower()
-        if trans == "cut" or fade_sec <= 0.0:
-            parts.append(f"{cur_v}[{idx}:v]concat=n=2:v=1:a=0{nv}")
+        safe_fade = min(fade_sec, max(0.0, min(cumulative, durs[idx]) * 0.35))
+        if trans == "cut" or safe_fade < 0.08:
+            parts.append(f"{cur_v}[in_v{idx}]concat=n=2:v=1:a=0,{v_norm}{nv}")
             parts.append(f"{cur_a}[in_a{idx}]concat=n=2:v=0:a=1,{a_norm},asetpts=PTS-STARTPTS{na}")
             cumulative += durs[idx]
         else:
             xf = trans if trans in ("fade", "dissolve", "wipeleft", "smoothup") else "fade"
-            offset = max(0.1, cumulative - fade_sec)
-            parts.append(f"{cur_v}[{idx}:v]xfade=transition={xf}:duration={fade_sec:.2f}:offset={offset:.3f}{nv}")
-            parts.append(f"{cur_a}[in_a{idx}]acrossfade=d={fade_sec:.2f},{a_norm},asetpts=PTS-STARTPTS{na}")
-            cumulative += max(0.1, durs[idx] - fade_sec)
+            offset = max(0.05, cumulative - safe_fade)
+            parts.append(f"{cur_v}[in_v{idx}]xfade=transition={xf}:duration={safe_fade:.2f}:offset={offset:.3f},{v_norm}{nv}")
+            parts.append(f"{cur_a}[in_a{idx}]acrossfade=d={safe_fade:.2f},{a_norm},asetpts=PTS-STARTPTS{na}")
+            cumulative += max(0.1, durs[idx] - safe_fade)
         cur_v, cur_a = nv, na
 
     run_ffmpeg(
@@ -1394,7 +1422,11 @@ def stitch_all_scenes(
     fade_sec: float,
 ) -> None:
     if len(scene_files) <= XFADE_BATCH_SIZE:
-        stitch_batch_xfade(scene_files, transitions, out_mp4, fade_sec)
+        try:
+            stitch_batch_xfade(scene_files, transitions, out_mp4, fade_sec)
+        except Exception as exc:
+            log(f"  [stitch fallback] xfade batch failed ({str(exc)[:180]}); falling back to lossless concat...")
+            _concat_demuxer_copy(scene_files, out_mp4, work_dir)
         return
 
     chunks: list[Path] = []
@@ -1402,7 +1434,11 @@ def stitch_all_scenes(
         batch = scene_files[i:i + XFADE_BATCH_SIZE]
         batch_tr = transitions[i:i + XFADE_BATCH_SIZE]
         chunk_out = ensure_confined(work_dir / f"chunk_{i // XFADE_BATCH_SIZE:02d}.mp4", work_dir)
-        stitch_batch_xfade(batch, batch_tr, chunk_out, fade_sec)
+        try:
+            stitch_batch_xfade(batch, batch_tr, chunk_out, fade_sec)
+        except Exception as exc:
+            log(f"  [stitch fallback] {chunk_out.name} xfade failed ({str(exc)[:180]}); using lossless concat for chunk...")
+            _concat_demuxer_copy(batch, chunk_out, work_dir)
         chunks.append(chunk_out)
 
     concat_txt = ensure_confined(work_dir / "concat_list.txt", work_dir)
