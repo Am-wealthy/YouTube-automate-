@@ -159,24 +159,6 @@ DEFAULT_STYLE_SUFFIX = (
 )
 CAMERA_MOTION_CYCLE = ("zoom_in", "zoom_out", "pan_left", "pan_right")
 
-DEFAULT_HF_I2V_MODEL = "Wan-AI/Wan2.2-I2V-A14B"
-DEFAULT_HF_I2V_SPACES: tuple[str, ...] = (
-    "zerogpu-aoti/wan2-2-fp8da-aoti-faster",
-    "Lightricks/LTX-Video-Fast",
-    "multimodalart/wan2-2-fp8da-aoti-faster",
-)
-HF_I2V_TIMEOUT_SEC = 180.0
-HF_I2V_MOTION_PROMPTS: dict[str, str] = {
-    "zoom_in": "Slow dolly zoom in, wind gently blowing through trees and clothing, flickering ambient light, subtle head turn, 24fps",
-    "zoom_out": "Slow dolly pull-back, subtle drifting dust particles and gentle breeze in fabric, calm natural motion, 24fps",
-    "pan_left": "Slow stabilized pan left, dappled shadows shifting softly, wind moving through foliage and worn cloth, 24fps",
-    "pan_right": "Slow stabilized pan right, warm firelight gently flickering, subtle breathing and natural atmospheric motion, 24fps",
-}
-_hf_token_cursor = 0
-_hf_circuit_open = False
-_hf_space_dead: set[str] = set()
-_hf_api_cache: dict[str, tuple[str, dict[str, Any]]] = {}
-
 ROTATING_NARRATOR_VOICES: tuple[str, ...] = (
     "en-US-AndrewMultilingualNeural",
     "en-GB-RyanNeural",
@@ -205,7 +187,6 @@ DEFAULT_DASHBOARD_STATE: dict[str, Any] = {
     "privacy_status": "private",
     "notify_subscribers": False,
     "paired_cutaway_mode": False,
-    "enable_image_to_video": True,
     "topic_queue": [],
 }
 
@@ -269,10 +250,9 @@ PART 3: LIVE-ACTION REALISM RULES (LOOKS LIKE A REAL MOVIE)
 - Strictly Forbidden Words: NEVER use "photorealistic", "hyperrealistic", "hyper-realistic", "8k", "masterpiece", "digital art", "CGI", "render", "illustration", "painting", "cartoon", or "anime".
 - Zero Text in Images: Never ask for words, letters, labels, signs, or captions inside any image prompt.
 
-PART 4: SMART TOKEN BUDGETING (55 TOTAL SCENES)
+PART 4: SCENE BREAKDOWN (55 ALIGNED AI IMAGES)
 Break the story into 55 scenes (1 scene every 10-12 seconds) that align 100% with what the narrator is saying at that exact moment:
-- 30 Scenes tagged `"media_type": "VIDEO"`: Choose the 30 most powerful, emotional, or action-filled moments (hook scenes, a young girl running or crying, warriors marching, fire crackling, elders speaking). Provide both `image_prompt` and a subtle, realistic 24fps `video_motion_prompt`.
-- 25 Scenes tagged `"media_type": "IMAGE"`: Choose calmer storytelling moments for still photos (animated later with slow camera zooms/pans). Set `"video_motion_prompt": null`.
+- Every scene uses a rich, live-action `image_prompt` animated later with smooth slow 30fps camera zooms/pans.
 - Optionally tag `speaker` as "narrator", "god", or "character", and `sfx` as "thunder", "water", "battle", "war_drums", "wind", "heartbeat", "sword_clash", "whoosh", or "none".
 - Do NOT repeat or overlap with any of these previously published titles:
 {past_titles_block}
@@ -300,22 +280,18 @@ Return ONLY valid JSON matching this exact structure:
     {{
       "scene_number": 1,
       "chapter_title": "The Warning at Dusk",
-      "media_type": "VIDEO",
       "speaker": "narrator",
       "sfx": "war_drums",
       "narration_text": "Exact voiceover lines for this 10-second moment...",
-      "image_prompt": "Live-action 35mm cinema still matching the narration, using fixed character description, natural African setting, lighting, and raw textures, {visual_style}, no text",
-      "video_motion_prompt": "Slow cinematic camera push-in, subtle realistic actor movement, wind blowing fabric and dust, 24fps film motion."
+      "image_prompt": "Live-action 35mm cinema still matching the narration, using fixed character description, natural African setting, lighting, and raw textures, {visual_style}, no text"
     }},
     {{
       "scene_number": 2,
       "chapter_title": "The Warning at Dusk",
-      "media_type": "IMAGE",
       "speaker": "narrator",
       "sfx": "none",
       "narration_text": "Next voiceover lines...",
-      "image_prompt": "Live-action 35mm cinema still matching the narration, {visual_style}, no text",
-      "video_motion_prompt": null
+      "image_prompt": "Live-action 35mm cinema still matching the narration, {visual_style}, no text"
     }}
   ]
 }}"""
@@ -338,7 +314,6 @@ def load_dashboard_state(state_path: Path) -> dict[str, Any]:
         "privacy_status": DEFAULT_DASHBOARD_STATE["privacy_status"],
         "notify_subscribers": DEFAULT_DASHBOARD_STATE["notify_subscribers"],
         "paired_cutaway_mode": DEFAULT_DASHBOARD_STATE["paired_cutaway_mode"],
-        "enable_image_to_video": DEFAULT_DASHBOARD_STATE["enable_image_to_video"],
         "topic_queue": [],
     }
     if not state_path.exists():
@@ -384,9 +359,6 @@ def load_dashboard_state(state_path: Path) -> dict[str, Any]:
 
     if "paired_cutaway_mode" in raw:
         state["paired_cutaway_mode"] = bool(raw.get("paired_cutaway_mode"))
-
-    if "enable_image_to_video" in raw:
-        state["enable_image_to_video"] = bool(raw.get("enable_image_to_video"))
 
     queue_raw = raw.get("topic_queue")
     if isinstance(queue_raw, list):
@@ -667,14 +639,6 @@ def normalize_callout_points(raw_points: Any) -> list[tuple[float, float]]:
     return points
 
 
-def normalize_media_type(raw_media_type: Any, motion_prompt: str) -> str:
-    """Normalize scene media_type to 'VIDEO' or 'IMAGE' (defaulting based on video_motion_prompt)."""
-    cleaned = str(raw_media_type or "").strip().upper()
-    if cleaned in {"VIDEO", "IMAGE"}:
-        return cleaned
-    return "VIDEO" if motion_prompt.strip() else "IMAGE"
-
-
 def normalize_script(
     raw: dict[str, Any],
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
@@ -693,7 +657,7 @@ def normalize_script(
         or raw.get("characters")
     )
 
-    # Accept flat `scenes` list (hybrid VIDEO/IMAGE schema) OR legacy `chapters` structure
+    # Accept flat `scenes` list OR legacy `chapters` structure
     chapters: list[dict[str, Any]] = []
     global_idx = 0
     raw_scenes_flat = raw.get("scenes")
@@ -720,9 +684,6 @@ def normalize_script(
                 narration=narration,
                 style_suffix=style_suffix,
             )
-            raw_motion = strip_forbidden_prompt_words(str(sc.get("video_motion_prompt") or ""))
-            media_type = normalize_media_type(sc.get("media_type"), raw_motion)
-            video_motion_prompt: str | None = raw_motion or None if media_type == "VIDEO" else None
             exploded_raw = str(sc.get("exploded_prompt") or "").strip()
             locked_exploded = (
                 enforce_character_lock(
@@ -740,14 +701,12 @@ def normalize_script(
                     "scene_number": s_idx,
                     "chapter_title": str(sc.get("chapter_title") or "").strip(),
                     "scene_description": str(sc.get("scene_description") or "").strip(),
-                    "media_type": media_type,
                     "speaker": normalize_speaker(sc.get("speaker")),
                     "sfx": normalize_sfx(sc.get("sfx_cue") or sc.get("sfx")),
                     "narration": narration,
                     "narration_text": narration,
                     "characters_in_scene": chars_in_scene,
                     "image_prompt": locked_prompt,
-                    "video_motion_prompt": video_motion_prompt,
                     "exploded_prompt": locked_exploded,
                     "callout_points": normalize_callout_points(sc.get("callout_points")),
                     "visual_keyword": normalize_keyword(
@@ -798,21 +757,16 @@ def normalize_script(
                     narration=narration,
                     style_suffix=style_suffix,
                 )
-                raw_motion = strip_forbidden_prompt_words(str(sc.get("video_motion_prompt") or ""))
-                media_type = normalize_media_type(sc.get("media_type"), raw_motion)
-                video_motion_prompt = raw_motion or None if media_type == "VIDEO" else None
                 scenes.append(
                     {
                         "scene_number": s_idx,
                         "scene_description": str(sc.get("scene_description") or "").strip(),
-                        "media_type": media_type,
                         "speaker": normalize_speaker(sc.get("speaker")),
                         "sfx": normalize_sfx(sc.get("sfx")),
                         "narration": narration,
                         "narration_text": narration,
                         "characters_in_scene": chars_in_scene,
                         "image_prompt": locked_prompt,
-                        "video_motion_prompt": video_motion_prompt,
                         "visual_keyword": normalize_keyword(
                             str(sc.get("visual_keyword") or sc.get("image_prompt") or "")
                         ),
@@ -1228,122 +1182,28 @@ def build_pollinations_url(
     )
 
 
-HF_IMAGE_MODELS: tuple[str, ...] = (
-    "black-forest-labs/FLUX.1-schnell",
-    "stabilityai/stable-diffusion-xl-base-1.0",
-)
-DEFAULT_HF_T2I_SPACE = "black-forest-labs/FLUX.1-schnell"
-
-
-def _extract_gradio_image_path(result: Any) -> Path | None:
-    """Extract a local image path from common Gradio text-to-image Space return shapes."""
-    if isinstance(result, str) and result.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
-        p = Path(result)
-        return p if p.exists() else None
-    if isinstance(result, dict):
-        for key in ("path", "url", "image"):
-            val = result.get(key)
-            if isinstance(val, str):
-                p = Path(val)
-                if p.exists():
-                    return p
-    if isinstance(result, (list, tuple)):
-        for item in result:
-            found = _extract_gradio_image_path(item)
-            if found is not None:
-                return found
-    return None
-
-
-def generate_image_hf_ai(
-    prompt: str,
-    out_jpg: Path,
-    tokens: list[str],
-    seed: int = BASE_IMAGE_SEED,
-) -> str | None:
-    """AI-only backup image generator using Hugging Face FLUX (ZeroGPU Space or InferenceClient)."""
-    if not tokens:
-        return None
-    from io import BytesIO
-
-    from PIL import ImageOps
-
-    clean_prompt = strip_forbidden_prompt_words(prompt)[:1000]
-    if not clean_prompt:
-        return None
-
-    # 1. Try free Hugging Face FLUX ZeroGPU Space across rotating tokens
-    try:
-        from gradio_client import Client
-    except ImportError:
-        Client = None  # type: ignore[assignment]
-
-    if Client is not None:
-        space_id = os.getenv("HF_T2I_SPACE", "").strip() or DEFAULT_HF_T2I_SPACE
-        for idx, token in enumerate(tokens):
-            try:
-                client = _init_gradio_client(Client, space_id, token)
-                result = client.predict(
-                    prompt=clean_prompt,
-                    seed=int(seed),
-                    randomize_seed=False,
-                    width=VIDEO_WIDTH,
-                    height=VIDEO_HEIGHT,
-                    num_inference_steps=4,
-                    api_name="/infer",
-                )
-                src_img = _extract_gradio_image_path(result)
-                if src_img is not None:
-                    img = Image.open(src_img).convert("RGB")
-                    fitted = ImageOps.fit(img, (VIDEO_WIDTH, VIDEO_HEIGHT), method=Image.Resampling.LANCZOS)
-                    fitted.save(out_jpg, format="JPEG", quality=93)
-                    return f"hf_space:{space_id}"
-            except Exception as exc:
-                safe_err = _redact_tokens(str(exc), tokens)
-                print(f"HF FLUX Space token #{idx + 1}/{len(tokens)} failed ({safe_err[:140]}); rotating...")
-
-    # 2. Fallback to Hugging Face InferenceClient text_to_image
-    try:
-        from huggingface_hub import InferenceClient
-    except ImportError:
-        return None
-
-    for model_id in HF_IMAGE_MODELS:
-        for idx, token in enumerate(tokens):
-            try:
-                client = InferenceClient(provider="auto", api_key=token, timeout=90.0)
-                pil_img = client.text_to_image(
-                    prompt=clean_prompt,
-                    model=model_id,
-                    width=VIDEO_WIDTH,
-                    height=VIDEO_HEIGHT,
-                )
-                if isinstance(pil_img, Image.Image):
-                    rgb = pil_img.convert("RGB")
-                elif isinstance(pil_img, (bytes, bytearray)):
-                    rgb = Image.open(BytesIO(pil_img)).convert("RGB")
-                else:
-                    continue
-                fitted = ImageOps.fit(rgb, (VIDEO_WIDTH, VIDEO_HEIGHT), method=Image.Resampling.LANCZOS)
-                fitted.save(out_jpg, format="JPEG", quality=93)
-                return f"hf_ai:{model_id.split('/')[-1]}"
-            except Exception as exc:
-                safe_err = _redact_tokens(str(exc), tokens)
-                print(f"HF AI image ({model_id}) token #{idx + 1}/{len(tokens)} failed ({safe_err[:140]}); rotating...")
-    return None
-
-
 def generate_scene_image(
     prompt: str,
     out_jpg: Path,
     seed: int = BASE_IMAGE_SEED,
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
-    hf_tokens: list[str] | None = None,
 ) -> str:
-    """100% AI-generated 1280x720 scene image (Pollinations FLUX/Turbo -> Hugging Face FLUX backup; zero stock photos)."""
-    models_to_try = (POLLINATIONS_MODEL, POLLINATIONS_MODEL, POLLINATIONS_FALLBACK_MODEL, POLLINATIONS_FALLBACK_MODEL)
-    for attempt, model_name in enumerate(models_to_try, start=1):
-        url = build_pollinations_url(prompt, seed=seed, style_suffix=style_suffix, model=model_name)
+    """100% free AI-generated 1280x720 scene image via Pollinations.ai (flux -> turbo, enhance=false; zero stock photos, zero paid keys)."""
+    attempts = (
+        (POLLINATIONS_MODEL, seed),
+        (POLLINATIONS_MODEL, seed),
+        (POLLINATIONS_MODEL, seed + 100),
+        (POLLINATIONS_FALLBACK_MODEL, seed),
+        (POLLINATIONS_FALLBACK_MODEL, seed + 100),
+        (POLLINATIONS_FALLBACK_MODEL, seed + 200),
+    )
+    for attempt_idx, (model_name, attempt_seed) in enumerate(attempts, start=1):
+        url = build_pollinations_url(
+            prompt,
+            seed=attempt_seed,
+            style_suffix=style_suffix,
+            model=model_name,
+        )
         try:
             resp = requests.get(url, timeout=90)
             content_type = (resp.headers.get("Content-Type") or "").lower()
@@ -1355,333 +1215,17 @@ def generate_scene_image(
                 save_normalized_scene_image(resp.content, out_jpg)
                 return f"pollinations:{model_name}"
             print(
-                f"Pollinations ({model_name}) attempt {attempt}/{len(models_to_try)} returned "
+                f"Pollinations ({model_name}) attempt {attempt_idx}/{len(attempts)} returned "
                 f"status={resp.status_code}, bytes={len(resp.content)}."
             )
         except Exception as exc:
-            print(f"Pollinations ({model_name}) attempt {attempt}/{len(models_to_try)} failed: {exc}")
-        if attempt < len(models_to_try):
-            time.sleep(4 * attempt)
-
-    if hf_tokens:
-        print("Pollinations busy — switching to Hugging Face FLUX AI image generator...")
-        hf_source = generate_image_hf_ai(prompt=prompt, out_jpg=out_jpg, tokens=hf_tokens, seed=seed)
-        if hf_source:
-            return hf_source
+            print(f"Pollinations ({model_name}) attempt {attempt_idx}/{len(attempts)} failed: {exc}")
+        if attempt_idx < len(attempts):
+            time.sleep(min(20, 4 * attempt_idx))
 
     raise RuntimeError(
-        "Failed to AI-generate scene image via Pollinations.ai or Hugging Face FLUX (stock photo fallbacks disabled)."
+        "Failed to AI-generate scene image via Pollinations.ai after 6 retries (stock photos and paid APIs disabled)."
     )
-
-
-def load_hf_tokens() -> list[str]:
-    """Load up to N Hugging Face tokens from HF_TOKENS and HF_TOKEN_1..5 without logging them."""
-    raw_values: list[str] = []
-    bulk = os.getenv("HF_TOKENS", "")
-    if bulk:
-        raw_values.extend(re.split(r"[,;\s]+", bulk))
-    for var_name in ("HF_TOKEN", "HF_TOKEN_1", "HF_TOKEN_2", "HF_TOKEN_3", "HF_TOKEN_4", "HF_TOKEN_5"):
-        val = os.getenv(var_name, "").strip()
-        if val:
-            raw_values.append(val)
-
-    tokens: list[str] = []
-    seen: set[str] = set()
-    for item in raw_values:
-        clean = item.strip().strip('"').strip("'")
-        if not clean or clean.startswith("MY_") or clean.lower() in {"none", "null"}:
-            continue
-        if clean not in seen:
-            seen.add(clean)
-            tokens.append(clean)
-    return tokens
-
-
-def is_hf_i2v_enabled(state: dict[str, Any]) -> bool:
-    """Return whether Hugging Face Image-to-Video is enabled via env override or dashboard state."""
-    env_flag = os.getenv("HF_I2V_ENABLED", "").strip().lower()
-    if env_flag in {"false", "0", "no", "off"}:
-        return False
-    if env_flag in {"true", "1", "yes", "on"}:
-        return True
-    return bool(state.get("enable_image_to_video", True))
-
-
-def is_valid_mp4_bytes(data: bytes) -> bool:
-    """Check minimum size and ISO BMFF ftyp box header for returned MP4 bytes."""
-    return isinstance(data, (bytes, bytearray)) and len(data) >= 4096 and b"ftyp" in data[4:24]
-
-
-def _redact_tokens(message: str, tokens: list[str]) -> str:
-    redacted = message
-    for tok in tokens:
-        if tok and tok in redacted:
-            redacted = redacted.replace(tok, "[REDACTED]")
-    return redacted
-
-
-def build_i2v_motion_prompt(
-    scene_prompt: str,
-    camera_motion: str,
-    custom_motion_prompt: str = "",
-) -> str:
-    """Build a subtle live-action 24fps motion prompt, preferring Gemini's video_motion_prompt."""
-    clean_custom = strip_forbidden_prompt_words(" ".join((custom_motion_prompt or "").split()))
-    if clean_custom:
-        if "fps" not in clean_custom.lower():
-            clean_custom = f"{clean_custom}, 24fps"
-        return clean_custom
-    base_motion = HF_I2V_MOTION_PROMPTS.get(
-        camera_motion,
-        "Slow dolly zoom in, wind gently blowing through trees and clothing, subtle natural motion, 24fps",
-    )
-    compact_scene = strip_forbidden_prompt_words(" ".join((scene_prompt or "").split())[:200])
-    if compact_scene:
-        return f"{base_motion}. Preserve exact actors, woven textures, and natural lighting: {compact_scene}"
-    return base_motion
-
-
-def _extract_gradio_video_path(result: Any) -> Path | None:
-    """Extract a local MP4 path from common Gradio ZeroGPU Space return shapes."""
-    if isinstance(result, str) and result.lower().endswith((".mp4", ".webm", ".mov")):
-        p = Path(result)
-        return p if p.exists() else None
-    if isinstance(result, dict):
-        for key in ("video", "path", "url"):
-            val = result.get(key)
-            if isinstance(val, str):
-                p = Path(val)
-                if p.exists():
-                    return p
-    if isinstance(result, (list, tuple)):
-        for item in result:
-            found = _extract_gradio_video_path(item)
-            if found is not None:
-                return found
-    return None
-
-
-def _get_hf_i2v_space_candidates() -> list[str]:
-    """Return ordered list of free public ZeroGPU I2V Spaces (user HF_I2V_SPACE override first)."""
-    override = os.getenv("HF_I2V_SPACE", "").strip()
-    raw = [override, *DEFAULT_HF_I2V_SPACES] if override else list(DEFAULT_HF_I2V_SPACES)
-    ordered: list[str] = []
-    for space in raw:
-        clean = space.strip()
-        if clean and clean not in ordered and clean not in _hf_space_dead:
-            ordered.append(clean)
-    return ordered
-
-
-def _init_gradio_client(Client: Any, space_id: str, token: str) -> Any:
-    """Instantiate gradio_client.Client handling both `token=` (new) and `hf_token=` (legacy)."""
-    params = inspect.signature(Client.__init__).parameters
-    if "token" in params:
-        return Client(space_id, token=token)
-    return Client(space_id, hf_token=token)
-
-
-def _discover_gradio_i2v_endpoint(client: Any, space_id: str) -> tuple[str, dict[str, Any]]:
-    """Inspect a Gradio Space API schema to locate the image-to-video endpoint and input names."""
-    if space_id in _hf_api_cache:
-        return _hf_api_cache[space_id]
-
-    api_info = client.view_api(return_format="dict")
-    named = api_info.get("named_endpoints") or {}
-    preferred_names = ("/generate_video", "/image_to_video", "/i2v", "/generate", "/predict")
-    chosen_name = ""
-    chosen_meta: dict[str, Any] = {}
-
-    for pref in preferred_names:
-        if pref in named:
-            chosen_name = pref
-            chosen_meta = named[pref]
-            break
-
-    if not chosen_name:
-        for ep_name, meta in named.items():
-            params = meta.get("parameters") or []
-            param_text = " ".join(
-                f"{p.get('parameter_name', '')} {p.get('label', '')}".lower() for p in params
-            )
-            if "image" in param_text and "prompt" in param_text:
-                chosen_name = ep_name
-                chosen_meta = meta
-                break
-
-    if not chosen_name and named:
-        chosen_name, chosen_meta = next(iter(named.items()))
-
-    if chosen_name:
-        _hf_api_cache[space_id] = (chosen_name, chosen_meta)
-    return chosen_name, chosen_meta
-
-
-def _call_gradio_i2v_space(
-    client: Any,
-    handle_file: Any,
-    space_id: str,
-    image_path: Path,
-    motion_prompt: str,
-    duration_sec: float = 4.0,
-) -> Any:
-    """Call a ZeroGPU Image-to-Video Space using auto-discovered endpoint name & parameters."""
-    api_name, meta = _discover_gradio_i2v_endpoint(client, space_id)
-    params = meta.get("parameters") or []
-    kwargs: dict[str, Any] = {}
-    safe_duration = max(2.0, min(5.0, float(duration_sec)))
-    negative_default = (
-        "blurry, distorted face, extra limbs, static frozen image, cartoon, anime, "
-        "text, watermark, subtitle, low quality, flickering"
-    )
-
-    for p in params:
-        pname = str(p.get("parameter_name") or "").strip()
-        if not pname:
-            continue
-        lower = pname.lower()
-        label = str(p.get("label") or "").lower()
-        has_default = bool(p.get("parameter_has_default", False))
-        if lower in {"image", "input_image", "img", "first_frame", "start_image"} or (
-            "image" in lower and "end" not in lower and "last" not in lower and "mask" not in lower
-        ):
-            kwargs[pname] = handle_file(str(image_path))
-        elif lower in {"prompt", "text_prompt", "motion_prompt"} or ("prompt" in lower and "negative" not in lower):
-            kwargs[pname] = motion_prompt
-        elif "negative" in lower and "prompt" in lower:
-            kwargs[pname] = negative_default
-        elif lower in {"duration", "duration_seconds", "duration_s", "video_length"} or (
-            "duration" in label and not has_default
-        ):
-            kwargs[pname] = safe_duration
-        elif lower in {"steps", "num_inference_steps", "inference_steps"} and not has_default:
-            kwargs[pname] = 6
-        elif lower == "guidance_scale" and not has_default:
-            kwargs[pname] = 4.0
-        elif lower == "randomize_seed" and not has_default:
-            kwargs[pname] = True
-        elif not has_default and "end" not in lower and "last" not in lower:
-            # Best-effort handle for required positional/unlabelled image or prompt inputs
-            if "image" in label:
-                kwargs[pname] = handle_file(str(image_path))
-            elif "prompt" in label:
-                kwargs[pname] = motion_prompt
-
-    if api_name and kwargs:
-        return client.predict(**kwargs, api_name=api_name)
-    return client.predict(
-        image=handle_file(str(image_path)),
-        prompt=motion_prompt,
-        api_name=api_name or "/generate_video",
-    )
-
-
-def animate_image_to_video_hf(
-    image_path: Path,
-    motion_prompt: str,
-    out_mp4: Path,
-    tokens: list[str],
-    model_id: str = DEFAULT_HF_I2V_MODEL,
-    timeout_sec: float = HF_I2V_TIMEOUT_SEC,
-    duration_sec: float = 4.0,
-) -> bool:
-    """Animate a scene image into an MP4 clip via free HF ZeroGPU Spaces (preferred) or InferenceClient."""
-    global _hf_token_cursor, _hf_circuit_open
-    if _hf_circuit_open or not tokens or not image_path.exists():
-        return False
-
-    total_tokens = len(tokens)
-    start_idx = _hf_token_cursor % total_tokens
-    active_model = (model_id or DEFAULT_HF_I2V_MODEL).strip() or DEFAULT_HF_I2V_MODEL
-    spaces = _get_hf_i2v_space_candidates()
-
-    # 1. Try FREE public ZeroGPU Gradio Spaces across rotating Hugging Face accounts first
-    if spaces:
-        try:
-            from gradio_client import Client, handle_file
-        except ImportError:
-            print("gradio_client not installed; skipping free ZeroGPU Spaces.")
-            spaces = []
-
-        for space_id in list(spaces):
-            space_not_found = False
-            for offset in range(total_tokens):
-                idx = (start_idx + offset) % total_tokens
-                token = tokens[idx]
-                _hf_token_cursor = (idx + 1) % total_tokens
-                token_label = f"token #{idx + 1}/{total_tokens}"
-                try:
-                    client = _init_gradio_client(Client, space_id, token)
-                    result = _call_gradio_i2v_space(
-                        client=client,
-                        handle_file=handle_file,
-                        space_id=space_id,
-                        image_path=image_path,
-                        motion_prompt=motion_prompt,
-                        duration_sec=duration_sec,
-                    )
-                    src_video = _extract_gradio_video_path(result)
-                    if src_video is not None:
-                        data = src_video.read_bytes()
-                        if is_valid_mp4_bytes(data):
-                            out_mp4.write_bytes(data)
-                            print(
-                                f"HF ZeroGPU I2V succeeded with {token_label} "
-                                f"({len(data)} bytes, space={space_id})."
-                            )
-                            return True
-                    print(f"HF ZeroGPU Space {space_id} ({token_label}) returned no valid MP4; rotating...")
-                except Exception as exc:
-                    safe_err = _redact_tokens(str(exc), tokens)
-                    lower_err = safe_err.lower()
-                    if any(k in lower_err for k in ("404", "not found", "does not exist", "space not found", "sleeping")):
-                        print(f"HF ZeroGPU Space {space_id} unavailable ({safe_err[:140]}); trying next Space...")
-                        _hf_space_dead.add(space_id)
-                        space_not_found = True
-                        break
-                    print(f"HF ZeroGPU Space {space_id} ({token_label}) failed ({safe_err[:180]}); rotating...")
-            if space_not_found:
-                continue
-
-    # 2. Optional fallback: Serverless Inference API (works if any token has paid credits)
-    try:
-        from huggingface_hub import InferenceClient
-    except ImportError:
-        return False
-
-    fatal_billing_or_auth = 0
-    for offset in range(total_tokens):
-        idx = (start_idx + offset) % total_tokens
-        token = tokens[idx]
-        token_label = f"token #{idx + 1}/{total_tokens}"
-        try:
-            client = InferenceClient(provider="auto", api_key=token, timeout=timeout_sec)
-            video_bytes = client.image_to_video(
-                image=str(image_path),
-                model=active_model,
-                prompt=motion_prompt,
-            )
-            if is_valid_mp4_bytes(video_bytes):
-                out_mp4.write_bytes(bytes(video_bytes))
-                print(f"HF Inference I2V succeeded with {token_label} ({len(video_bytes)} bytes, model={active_model}).")
-                return True
-        except Exception as exc:
-            safe_err = _redact_tokens(str(exc), tokens)
-            lower_err = safe_err.lower()
-            if any(k in lower_err for k in ("401", "402", "403", "payment required", "unauthorized")):
-                fatal_billing_or_auth += 1
-            print(f"HF Inference I2V {token_label} failed ({safe_err[:160]}); rotating...")
-
-    # Only disable the whole loop if NO free ZeroGPU Spaces remain AND all serverless tokens failed auth/billing
-    if not _get_hf_i2v_space_candidates() and fatal_billing_or_auth >= total_tokens:
-        _hf_circuit_open = True
-        print(
-            "HF I2V circuit breaker tripped: no reachable ZeroGPU Space and serverless tokens returned 401/402/403. "
-            "Continuing with smooth FFmpeg 30fps Ken Burns motion for remaining scenes."
-        )
-    else:
-        print("HF I2V hit temporary quota on this scene; using smooth FFmpeg 30fps motion and retrying next VIDEO scene.")
-    return False
 
 
 def pick_local_music_track(music_dir: Path) -> Path | None:
@@ -1796,25 +1340,6 @@ def build_zoompan_filter(
         f"x='{x_expr}':y='{y_expr}':"
         f"d={d_val}:s={VIDEO_WIDTH}x{VIDEO_HEIGHT}:fps={VIDEO_FPS},"
         f"trim=duration={duration_sec:.3f},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p"
-    )
-
-
-def build_video_clip_filter(
-    raw_clip_duration: float,
-    target_duration: float,
-) -> str:
-    """Scale and align an AI-generated MP4 video cleanly without destructive zoompan double-cropping."""
-    stretch_factor = 1.0
-    if raw_clip_duration > 0.4 and target_duration > raw_clip_duration:
-        # Gently slow down up to 1.8x for cinematic smoothness before looping kicks in
-        stretch_factor = min(1.8, target_duration / raw_clip_duration)
-    pts_part = f"setpts={stretch_factor:.3f}*(PTS-STARTPTS)," if stretch_factor > 1.03 else "setpts=PTS-STARTPTS,"
-    return (
-        f"{pts_part}"
-        f"scale={VIDEO_WIDTH}:{VIDEO_HEIGHT}:force_original_aspect_ratio=increase,"
-        f"crop={VIDEO_WIDTH}:{VIDEO_HEIGHT}:(iw-{VIDEO_WIDTH})/2:(ih-{VIDEO_HEIGHT})*0.35,"
-        f"fps={VIDEO_FPS},"
-        f"trim=duration={target_duration:.3f},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p"
     )
 
 
@@ -1953,13 +1478,8 @@ def render_scene(
         subprocess.run(cmd, cwd=cwd_arg, check=True)
         return
 
-    if is_image:
-        vf = build_zoompan_filter(camera_motion, total_sec, is_image=True)
-        input_args = ["-i", str(raw_clip)]
-    else:
-        raw_dur = probe_duration(raw_clip)
-        vf = build_video_clip_filter(raw_clip_duration=raw_dur, target_duration=total_sec)
-        input_args = ["-stream_loop", "-1", "-i", str(raw_clip)]
+    vf = build_zoompan_filter(camera_motion, total_sec, is_image=True)
+    input_args = ["-i", str(raw_clip)]
     vf = f"{vf},{FILM_LOOK_FILTER}{title_filter}"
 
     vo_norm = f"highpass=f=75,loudnorm=I=-16:TP=-1.5:LRA=11,aformat=sample_rates=48000:channel_layouts=stereo{apad_part},atrim=0:{total_sec:.3f},asetpts=PTS-STARTPTS"
@@ -2519,23 +2039,15 @@ def main() -> int:
         return 0
 
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
-    hf_tokens = load_hf_tokens()
-    hf_i2v_model = os.getenv("HF_I2V_MODEL", "").strip() or DEFAULT_HF_I2V_MODEL
-    i2v_enabled = is_hf_i2v_enabled(state) and bool(hf_tokens)
     if not STORY_FILE.exists() and not gemini_key:
         raise RuntimeError(
             "GEMINI_API_KEY secret is required for automatic daily story generation "
             "(or provide an optional story.json file)."
         )
-    print("100% AI-generated mode active: Pollinations FLUX/Turbo -> Hugging Face FLUX backup (no stock media).")
-    if i2v_enabled:
-        print(
-            f"Hugging Face I2V enabled: {len(hf_tokens)} rotating token(s) loaded "
-            f"(model={hf_i2v_model})."
-        )
-    else:
-        reason = "disabled by config" if hf_tokens else "no HF tokens configured"
-        print(f"Hugging Face I2V skipped ({reason}); using FFmpeg 30fps zoompan.")
+    print(
+        "100% free AI pipeline active: Gemini story + Pollinations FLUX/Turbo AI images + "
+        "smooth 30fps cinematic camera motion + African pentatonic score + procedural SFX (zero HF/Pixabay)."
+    )
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("ffmpeg and ffprobe must be installed and available on PATH.")
 
@@ -2575,13 +2087,8 @@ def main() -> int:
         )
     title = script["video_title"]
     total_scenes = sum(len(ch["scenes"]) for ch in script["chapters"])
-    video_scenes_count = sum(
-        1 for ch in script["chapters"] for s in ch["scenes"] if s.get("media_type") == "VIDEO"
-    )
-    image_scenes_count = total_scenes - video_scenes_count
     print(
-        f"Story ready: {title} ({total_scenes} scenes: "
-        f"{video_scenes_count} VIDEO / {image_scenes_count} IMAGE, "
+        f"Story ready: {title} ({total_scenes} AI image scenes, "
         f"{len(script['characters'])} locked character(s))"
     )
 
@@ -2592,7 +2099,6 @@ def main() -> int:
     all_cues: list[tuple[float, float, str]] = []
     elapsed_sec = 0.0
     scene_counter = 0
-    i2v_success_count = 0
     sfx_used_count = 0
 
     try:
@@ -2642,47 +2148,13 @@ def main() -> int:
                     out_jpg=image_path,
                     seed=scene_seed,
                     style_suffix=style_suffix,
-                    hf_tokens=hf_tokens,
                 )
                 print(f"[{scene_counter}/{total_scenes}] Image ready via {source}.")
 
                 raw_clip_for_render: Path = image_path
-                used_i2v = False
-                media_type = str(scene.get("media_type") or "IMAGE").upper()
-                if i2v_enabled and media_type == "VIDEO":
-                    candidate_i2v = ensure_confined(
-                        WORK_DIR / f"scene_{scene_counter:02d}_i2v.mp4",
-                        WORK_DIR,
-                    )
-                    motion_prompt = build_i2v_motion_prompt(
-                        scene["image_prompt"],
-                        scene["camera_motion"],
-                        custom_motion_prompt=str(scene.get("video_motion_prompt") or ""),
-                    )
-                    print(
-                        f"[{scene_counter}/{total_scenes}] media_type=VIDEO — converting scene image "
-                        f"to video via Hugging Face I2V ({len(hf_tokens)} rotating token(s))..."
-                    )
-                    if animate_image_to_video_hf(
-                        image_path=image_path,
-                        motion_prompt=motion_prompt,
-                        out_mp4=candidate_i2v,
-                        tokens=hf_tokens,
-                        model_id=hf_i2v_model,
-                        duration_sec=min(5.0, max(2.5, duration)),
-                    ):
-                        raw_clip_for_render = candidate_i2v
-                        used_i2v = True
-                        i2v_success_count += 1
-                elif media_type == "IMAGE":
-                    print(
-                        f"[{scene_counter}/{total_scenes}] media_type=IMAGE — using FFmpeg 30fps "
-                        f"{scene['camera_motion']} (saving HF I2V quota)."
-                    )
-
                 exploded_image_path: Path | None = None
                 exploded_prompt = str(scene.get("exploded_prompt") or "").strip()
-                if not used_i2v and paired_cutaway_mode and exploded_prompt:
+                if paired_cutaway_mode and exploded_prompt:
                     candidate_exploded = ensure_confined(
                         WORK_DIR / f"scene_{scene_counter:02d}_exploded.jpg",
                         WORK_DIR,
@@ -2693,7 +2165,6 @@ def main() -> int:
                             out_jpg=candidate_exploded,
                             seed=scene_seed,
                             style_suffix=style_suffix,
-                            hf_tokens=hf_tokens,
                         )
                         callout_pts = scene.get("callout_points") or []
                         if callout_pts:
@@ -2722,11 +2193,7 @@ def main() -> int:
 
                 tail_pad = XFADE_DURATION if scene_counter < total_scenes else 0.0
                 intro_title = title if scene_counter == 1 else None
-                render_mode_label = (
-                    " (HF image-to-video clip)"
-                    if used_i2v
-                    else (" (paired cutaway dissolve)" if exploded_image_path else "")
-                )
+                render_mode_label = " (paired cutaway dissolve)" if exploded_image_path else ""
                 print(
                     f"[{scene_counter}/{total_scenes}] Animating {VIDEO_WIDTH}x{VIDEO_HEIGHT} "
                     f"{VIDEO_FPS}fps {scene['camera_motion']}"
@@ -2741,7 +2208,7 @@ def main() -> int:
                     tail_pad_sec=tail_pad,
                     sfx_path=sfx_path,
                     intro_title=intro_title,
-                    secondary_image=None if used_i2v else exploded_image_path,
+                    secondary_image=exploded_image_path,
                 )
 
                 scene_mp4_files.append(rendered_path)
@@ -2765,7 +2232,6 @@ def main() -> int:
                     out_jpg=dedicated_thumb_path,
                     seed=BASE_IMAGE_SEED + 999,
                     style_suffix=style_suffix,
-                    hf_tokens=hf_tokens,
                 )
                 thumb_source = dedicated_thumb_path
                 print(f"Dedicated thumbnail frame ready via {thumb_origin}.")
@@ -2780,7 +2246,7 @@ def main() -> int:
 
         bgm_path = ensure_bg_music(MUSIC_DIR, BGM_FILE)
         print(
-            f"Production summary: {i2v_success_count}/{video_scenes_count} VIDEO scenes animated via HF AI I2V, "
+            f"Production summary: {len(scene_mp4_files)} AI-generated scenes animated at 30fps, "
             f"{sfx_used_count} SFX cues mixed, bgm={bgm_path.name if bgm_path else 'none'}."
         )
         print(
