@@ -37,7 +37,17 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from generate_short_script import load_motif_manifest, normalize_sfx, normalize_transition, resolve_motif_id
+from generate_short_script import (
+    extract_scene_data,
+    load_models_manifest,
+    load_motif_manifest,
+    normalize_camera_move,
+    normalize_layout,
+    normalize_sfx,
+    normalize_transition,
+    resolve_motif_id,
+    validate_model_id,
+)
 from render_video import (
     ApiCache,
     _is_valid_audio_file,
@@ -45,7 +55,6 @@ from render_video import (
     probe_duration,
     resolve_sfx_cue,
     run_ffmpeg,
-    select_background_music,
     split_caption_lines,
     synthesize_voiceover_with_cues,
     upload_to_youtube_private,
@@ -164,6 +173,117 @@ def _find_local_motif_asset(
         "loop_file": loop_file,
         "model_file": model_file,
     }
+
+
+def _is_safe_commercial_music_license(license_str: str) -> bool:
+    """Allow strictly CC0, Public Domain, commercial-safe CC-BY, or YouTube Audio Library.
+    Explicitly reject any NC (non-commercial) or ND licenses such as CC BY-NC-SA.
+    """
+    lic = re.sub(r"\s+", " ", str(license_str or "").strip().lower())
+    if not lic:
+        return False
+    blocked_markers = (
+        "by-nc",
+        "nc-sa",
+        "nc-nd",
+        "by-nd",
+        "non-commercial",
+        "noncommercial",
+        "-nc",
+        "-nd",
+        " nd",
+        "noderivs",
+        "no derivatives",
+    )
+    if any(b in lic for b in blocked_markers):
+        return False
+    allowed_markers = (
+        "cc0",
+        "public domain",
+        "youtube audio library",
+        "yt audio library",
+        "cc-by",
+        "cc by",
+    )
+    return any(a in lic for a in allowed_markers)
+
+
+def _select_safe_short_music(
+    music_dir: Path,
+    credits_manifest: dict[str, Any],
+    mood: str,
+    work_dir: Path,
+) -> tuple[Path | None, dict[str, str] | None, str | None]:
+    """Pull ONLY CC0 / CC-BY / YouTube Audio Library tracks from ./assets/music/ logged in credits_manifest.json.
+    Rejects CC BY-NC-SA and unverified tracks; falls back cleanly to built-in $0 FFmpeg ambient synth.
+    """
+    music_meta = credits_manifest.get("music") if isinstance(credits_manifest.get("music"), dict) else {}
+    mood_tokens = set(re.findall(r"[a-z]+", mood.lower()))
+    safe_candidates: list[tuple[int, str, Path, dict[str, Any]]] = []
+
+    if music_dir.is_dir():
+        for p in sorted(music_dir.iterdir()):
+            if not (p.is_file() and p.suffix.lower() in (".mp3", ".wav", ".ogg", ".m4a", ".flac")):
+                continue
+            entry = music_meta.get(p.name)
+            if not isinstance(entry, dict):
+                log(f"  [music] Skipping unlisted track '{p.name}' (add license to assets/credits_manifest.json to use).")
+                continue
+            lic = str(entry.get("license") or "")
+            if not _is_safe_commercial_music_license(lic):
+                log(f"  [music] Blocked non-commercial/unsupported license for '{p.name}' ({lic}).")
+                continue
+            if not _is_valid_audio_file(p, min_duration=1.0):
+                log(f"  [music] Skipping invalid audio file '{p.name}'.")
+                continue
+            name_tokens = set(re.findall(r"[a-z]+", f"{p.stem} {entry.get('mood', '')}".lower()))
+            safe_candidates.append((len(mood_tokens & name_tokens), p.name, p, entry))
+
+    if safe_candidates:
+        safe_candidates.sort(key=lambda t: (-t[0], t[1]))
+        _, fname, chosen, entry = safe_candidates[0]
+        log(f"Selected verified safe Short music: {fname} ({entry.get('license')})")
+        credit = {
+            "title": str(entry.get("title") or fname),
+            "author": str(entry.get("author") or "Verified Library"),
+            "license": str(entry.get("license") or "CC0-1.0"),
+            "source": str(entry.get("url") or "assets/music"),
+        }
+        return chosen, credit, fname
+
+    # Built-in $0 offline fallback: soft procedural ambient bed (zero third-party copyright risk)
+    out_mp3 = work_dir / "short_safe_ambient_bed.mp3"
+    if any(w in mood.lower() for w in ("tense", "dark", "suspense")):
+        expr = "0.20*(0.65*sin(2*PI*73.42*t)+0.35*sin(2*PI*110.0*t))*(0.82+0.18*sin(2*PI*0.14*t))+0.14*sin(2*PI*146.83*t)*exp(-3.0*mod(t,2.0))"
+        lpf = 1050
+    else:
+        expr = "0.20*(0.6*sin(2*PI*130.81*t)+0.4*sin(2*PI*196.0*t))*(0.80+0.20*sin(2*PI*0.16*t))+0.16*sin(2*PI*261.63*t)*exp(-3.6*mod(t,1.6))"
+        lpf = 1450
+    try:
+        run_ffmpeg(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", f"aevalsrc=exprs='{expr}':s=48000:d=24",
+                "-filter_complex",
+                f"[0:a]lowpass=f={lpf},highpass=f=50,aecho=0.75:0.7:140|260:0.25|0.18,"
+                "afade=t=in:st=0:d=1.0,afade=t=out:st=22.8:d=1.2,"
+                "loudnorm=I=-18:TP=-2.0:LRA=9,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[out]",
+                "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                str(out_mp3),
+            ],
+            context="synth_safe_short_bgm",
+        )
+        if _is_valid_audio_file(out_mp3, min_duration=1.0):
+            log("Using built-in safe procedural ambient bed (no safe local music track found).")
+            return out_mp3, {
+                "title": f"Procedural ambient bed ({mood})",
+                "author": "Built-in FFmpeg synth",
+                "license": "CC0-1.0 (Original)",
+                "source": "local",
+            }, None
+    except Exception as exc:
+        log(f"  [music] procedural ambient fallback skipped: {exc}")
+    return None, None, None
 
 
 def _load_credits_manifest(path: Path) -> dict[str, Any]:
@@ -369,8 +489,12 @@ def invoke_remotion_render(
     remotion_dir: Path,
     beats_json: Path,
     visual_out_mp4: Path,
+    use_swangle: bool = True,
 ) -> None:
-    """Invoke Remotion CLI via subprocess to render 1080x1920@30fps visual video."""
+    """Invoke Remotion CLI via subprocess to render 1080x1920@30fps visual video.
+    Uses CPU-safe Angle/SwiftShader WebGL (--gl=swangle) and gracefully retries with
+    webgl_enabled=false (pure 2D layered SVG/CSS templates) if WebGL fails on the runner.
+    """
     if not remotion_dir.is_dir():
         raise RuntimeError(f"Remotion project directory missing: {remotion_dir}")
     npx_bin = shutil.which("npx")
@@ -386,8 +510,29 @@ def invoke_remotion_render(
         "--codec=h264",
         "--pixel-format=yuv420p",
     ]
+    if use_swangle:
+        cmd.append("--gl=swangle")
+
     log(f"Running Remotion: {' '.join(cmd)}")
     proc = subprocess.run(cmd, cwd=str(remotion_dir), text=True)
+    if proc.returncode != 0 and use_swangle:
+        log("  [Remotion fallback] WebGL/swangle render failed; retrying with pure 2D SVG/CSS templates (webgl_enabled=false)...")
+        try:
+            payload = json.loads(beats_json.read_text(encoding="utf-8"))
+            payload["webgl_enabled"] = False
+            beats_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except Exception as exc:
+            log(f"  [Remotion fallback] Warning updating beats.json: {exc}")
+        fallback_cmd = [
+            npx_bin, "remotion", "render",
+            "ShortMain",
+            str(visual_out_mp4.resolve()),
+            f"--props={beats_json.resolve()}",
+            "--codec=h264",
+            "--pixel-format=yuv420p",
+        ]
+        log(f"Running Remotion (2D fallback): {' '.join(fallback_cmd)}")
+        proc = subprocess.run(fallback_cmd, cwd=str(remotion_dir), text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"Remotion render failed with exit code {proc.returncode}.")
     if not visual_out_mp4.is_file() or visual_out_mp4.stat().st_size < 1024:
@@ -414,7 +559,7 @@ def main() -> int:
     parser.add_argument("--sfx-dir", default="assets/sfx", help="Local transition SFX one-shots")
     parser.add_argument("--credits-manifest", default="assets/credits_manifest.json", help="Attribution manifest JSON")
     parser.add_argument("--remotion-dir", default="remotion_shorts", help="Path to Remotion project")
-    parser.add_argument("--voice", default=os.getenv("EDGE_TTS_VOICE", "en-US-AndrewMultilingualNeural"))
+    parser.add_argument("--voice", default=os.getenv("EDGE_TTS_VOICE", "en-US-AndrewNeural"))
     parser.add_argument("--bgm-volume", type=float, default=float(os.getenv("BGM_VOLUME", "0.14")))
     parser.add_argument("--max-beats", type=int, default=0, help="Limit render to first N beats (0 = all)")
     parser.add_argument("--test-render", action="store_true", help="Render first 3 beats only")
@@ -457,29 +602,50 @@ def main() -> int:
     if limit > 0:
         raw_beats = raw_beats[:limit]
 
-    # Pre-resolve local motifs & assets (zero stock-media API calls)
+    models_manifest = load_models_manifest(models_dir / "manifest.json")
+
+    # Pre-resolve local motifs, optional 3D models, layouts & assets (zero stock-media API calls)
     resolved_preview: list[dict[str, Any]] = []
     used_motifs: list[str] = []
     used_loops: list[str] = []
     used_models: list[str] = []
+    prev_layout = ""
     for idx, b in enumerate(raw_beats):
         narration = str(b.get("narration") or "").strip()
         if not narration:
             continue
         label = str(b.get("onscreen_label") or "").strip()
         mid = resolve_motif_id(str(b.get("motif_id") or ""), narration, label, motif_manifest)
+        model_id = validate_model_id(str(b.get("model_id") or ""), models_manifest)
+        layout = normalize_layout(b.get("layout"), narration, label, idx, prev_layout=prev_layout)
+        prev_layout = layout
+        camera_move = normalize_camera_move(b.get("camera_move"), layout, idx)
+        scene_data = extract_scene_data(b.get("scene_data"), layout, narration, label)
         tr = normalize_transition(b.get("transition"), idx)
         sfx = normalize_sfx(b.get("sfx_tag"), tr)
         asset_info = _find_local_motif_asset(mid, motif_manifest, motifs_dir, loops_dir, models_dir)
+        model_file: Path | None = None
+        if model_id:
+            cand_model = models_dir / model_id
+            if cand_model.is_file() and cand_model.stat().st_size > 0:
+                model_file = cand_model
+        elif asset_info["model_file"]:
+            model_file = asset_info["model_file"]
+            model_id = model_file.name
         used_motifs.append(mid)
         if asset_info["loop_file"]:
             used_loops.append(mid)
-        if asset_info["model_file"]:
-            used_models.append(mid)
+        if model_file is not None:
+            used_models.append(model_id or model_file.name)
         resolved_preview.append({
             "beat_number": len(resolved_preview) + 1,
             "narration": narration,
+            "model_id": model_id if model_file is not None else "",
+            "model_file": model_file,
             "motif_id": mid,
+            "layout": layout,
+            "camera_move": camera_move,
+            "scene_data": scene_data,
             "onscreen_label": label,
             "transition": tr,
             "sfx_tag": sfx,
@@ -506,7 +672,11 @@ def main() -> int:
             dry_beats.append({
                 "beat_number": item["beat_number"],
                 "narration": item["narration"],
+                "model_id": item["model_id"],
                 "motif_id": item["motif_id"],
+                "layout": item["layout"],
+                "camera_move": item["camera_move"],
+                "scene_data": item["scene_data"],
                 "asset_data_url": _file_to_data_url(item["asset_file"]) if item["asset_file"] else "",
                 "accent_color": item["accent_color"],
                 "onscreen_label": item["onscreen_label"],
@@ -527,6 +697,7 @@ def main() -> int:
             "width": SHORT_WIDTH,
             "height": SHORT_HEIGHT,
             "total_frames": cursor_f,
+            "webgl_enabled": True,
             "palette": motif_manifest.get("palette") or {},
             "beats": dry_beats,
         }
@@ -562,7 +733,9 @@ def main() -> int:
     cache = ApiCache(assets_cache_dir / "sfx_music_cache.json")
     freesound_key = os.getenv("FREESOUND_API_KEY", "").strip()
     remotion_public_loops = remotion_dir / "public" / "assets" / "loops"
+    remotion_public_models = remotion_dir / "public" / "assets" / "models"
     remotion_public_loops.mkdir(parents=True, exist_ok=True)
+    remotion_public_models.mkdir(parents=True, exist_ok=True)
 
     remotion_beats: list[dict[str, Any]] = []
     beat_audio: list[dict[str, Any]] = []
@@ -597,12 +770,23 @@ def main() -> int:
                 shutil.copyfile(item["loop_file"], dest_loop)
                 loop_rel_path = f"assets/loops/{item['loop_file'].name}"
 
+            model_rel_path = ""
+            if item["model_file"] is not None:
+                dest_model = remotion_public_models / item["model_file"].name
+                shutil.copyfile(item["model_file"], dest_model)
+                model_rel_path = f"assets/models/{item['model_file'].name}"
+
             data_url = _file_to_data_url(item["asset_file"]) if (item["asset_file"] and not loop_rel_path) else ""
 
             remotion_beats.append({
                 "beat_number": item["beat_number"],
                 "narration": item["narration"],
+                "model_id": item["model_id"],
+                "model_path": model_rel_path or None,
                 "motif_id": item["motif_id"],
+                "layout": item["layout"],
+                "camera_move": item["camera_move"],
+                "scene_data": item["scene_data"],
                 "asset_data_url": data_url,
                 "loop_path": loop_rel_path or None,
                 "accent_color": item["accent_color"],
@@ -631,6 +815,7 @@ def main() -> int:
             "width": SHORT_WIDTH,
             "height": SHORT_HEIGHT,
             "total_frames": cursor_frame,
+            "webgl_enabled": True,
             "palette": motif_manifest.get("palette") or {},
             "beats": remotion_beats,
         }
@@ -646,16 +831,12 @@ def main() -> int:
         log("Mixing voiceover + beat-aligned SFX cues (48kHz stereo)...")
         _assemble_short_voice_and_sfx(beat_audio, total_dur, voice_sfx_wav)
 
-        bgm_path, music_credit = select_background_music(
+        bgm_path, music_credit, music_filename = _select_safe_short_music(
             music_dir=music_dir,
-            music_hint=music_mood,
-            title=title,
+            credits_manifest=credits_manifest,
+            mood=music_mood,
             work_dir=work_dir,
-            assets_dir=assets_cache_dir,
-            cache=cache,
-            freesound_key=freesound_key,
         )
-        music_filename = bgm_path.name if (bgm_path and bgm_path.parent == music_dir) else None
 
         final_video = out_dir / "video.mp4"
         log(f"Mastering Short ({SHORT_WIDTH}x{SHORT_HEIGHT}@{SHORT_FPS}fps, sidechain duck + loudnorm=-14) -> {final_video.name}...")

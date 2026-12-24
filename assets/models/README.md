@@ -1,2 +1,17 @@
-# Optional CC0/CC-BY 3D Models
-Place optional local `.glb` / `.gltf` 3D models here (matching `<motif_id>.glb`) and log any CC-BY attribution in `../credits_manifest.json` under `"models"`.
+# Optional CC0/CC-BY Low-Poly 3D Models
+Place optional local `.glb` / `.gltf` models here and register them in `manifest.json` plus any CC-BY attribution in `../credits_manifest.json` under `"models"`:
+```json
+{
+  "models": [
+    {
+      "id": "planet.glb",
+      "file": "planet.glb",
+      "label": "Low-poly Earth globe",
+      "keywords": ["earth", "planet", "world", "gravity"],
+      "license": "CC0-1.0",
+      "author": "Artist Name"
+    }
+  ]
+}
+```
+If a model is missing or WebGL is unavailable on a CPU-only runner, Shorts automatically fall back to the 2D layered SVG/CSS scene templates.

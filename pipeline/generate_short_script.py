@@ -75,6 +75,8 @@ except ImportError:  # pragma: no cover
         return None
 
 ALLOWED_TRANSITIONS = ("pop_in", "zoom_in", "slide_up", "morph", "hard_cut")
+ALLOWED_LAYOUTS = ("hero_motion", "split_compare", "meter_stat", "diagram_callout")
+ALLOWED_CAMERA_MOVES = ("dolly_in", "pan", "shake", "float")
 ALLOWED_SFX = ("whoosh", "pop", "impact", "tick", "chime")
 
 
@@ -96,6 +98,52 @@ def load_motif_manifest(manifest_path: Path) -> dict[str, Any]:
             ],
         }
     return json.loads(manifest_path.read_text(encoding="utf-8"))
+
+
+def load_models_manifest(manifest_path: Path) -> list[dict[str, Any]]:
+    if not manifest_path.is_file():
+        return []
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        models = data.get("models") if isinstance(data, dict) else []
+        return [m for m in (models or []) if isinstance(m, dict) and (m.get("file") or m.get("id"))]
+    except Exception:
+        return []
+
+
+def validate_model_id(raw_model: str, models_manifest: list[dict[str, Any]]) -> str:
+    """Strictly allow only .glb/.gltf filenames listed in assets/models/manifest.json."""
+    if not models_manifest:
+        return ""
+    candidate = str(raw_model or "").strip()
+    if not candidate:
+        return ""
+    cand_l = candidate.lower()
+    for m in models_manifest:
+        mid = str(m.get("id") or m.get("file") or "").strip()
+        mfile = str(m.get("file") or mid).strip()
+        if cand_l in (mid.lower(), mfile.lower(), Path(mfile).stem.lower()):
+            return mfile
+    return ""
+
+
+def normalize_camera_move(raw: Any, layout: str, index: int) -> str:
+    cleaned = re.sub(r"[\s-]+", "_", str(raw or "").strip().lower())
+    if cleaned in ALLOWED_CAMERA_MOVES:
+        return cleaned
+    if "dolly" in cleaned or "zoom" in cleaned or "push" in cleaned:
+        return "dolly_in"
+    if "pan" in cleaned or "slide" in cleaned:
+        return "pan"
+    if "shake" in cleaned or "impact" in cleaned:
+        return "shake"
+    if "float" in cleaned or "drift" in cleaned:
+        return "float"
+    if layout == "hero_motion":
+        return "dolly_in"
+    if layout == "split_compare":
+        return "pan"
+    return ALLOWED_CAMERA_MOVES[index % len(ALLOWED_CAMERA_MOVES)]
 
 
 def resolve_motif_id(
@@ -179,6 +227,74 @@ def normalize_sfx(raw: Any, transition: str) -> str:
     return fallback_map.get(transition, "pop")
 
 
+def normalize_layout(
+    raw: Any,
+    narration: str,
+    onscreen_label: str,
+    index: int,
+    prev_layout: str = "",
+) -> str:
+    cleaned = re.sub(r"[\s-]+", "_", str(raw or "").strip().lower())
+    if cleaned in ALLOWED_LAYOUTS:
+        return cleaned
+    if any(k in cleaned for k in ("split", "compare", "vs", "before")):
+        return "split_compare"
+    if any(k in cleaned for k in ("meter", "stat", "gauge", "count", "bar", "number")):
+        return "meter_stat"
+    if any(k in cleaned for k in ("diagram", "callout", "arrow", "ring", "explain")):
+        return "diagram_callout"
+    if any(k in cleaned for k in ("hero", "motion", "zoom", "action")):
+        return "hero_motion"
+
+    text = f"{onscreen_label} {narration}".lower()
+    if re.search(r"\b\d[\d,]*(?:\.\d+)?\s*(?:%|mph|km/h|km|mi|sec|seconds?|ms|x|yrs?|years?|hrs?|hours?|min)?", text):
+        candidate = "meter_stat"
+    elif any(w in text for w in (" vs ", "versus", "before", "after", "instead", "while ", "difference", "faster than", "slower than")):
+        candidate = "split_compare"
+    elif any(w in text for w in ("because", "causes", "triggers", "forces", "inside", "mechanism", "pulls", "pushes", "turns into")):
+        candidate = "diagram_callout"
+    else:
+        candidate = ALLOWED_LAYOUTS[index % len(ALLOWED_LAYOUTS)]
+
+    if candidate == prev_layout:
+        candidate = ALLOWED_LAYOUTS[(ALLOWED_LAYOUTS.index(candidate) + 1) % len(ALLOWED_LAYOUTS)]
+    return candidate
+
+
+def extract_scene_data(
+    raw_data: Any,
+    layout: str,
+    narration: str,
+    onscreen_label: str,
+) -> dict[str, Any]:
+    data: dict[str, Any] = dict(raw_data) if isinstance(raw_data, dict) else {}
+    if layout == "meter_stat":
+        if not isinstance(data.get("stat_value"), (int, float)):
+            m = re.search(
+                r"([$€£]?)(\d[\d,]*(?:\.\d+)?)\s*(%|mph|km/h|km|mi|m|s|sec|seconds?|ms|x|yrs?|years?|hrs?|hours?|min|k|b)?",
+                f"{onscreen_label} {narration}",
+                flags=re.IGNORECASE,
+            )
+            if m:
+                try:
+                    val = float(m.group(2).replace(",", ""))
+                    data["stat_value"] = int(val) if val.is_integer() else round(val, 2)
+                    if m.group(1):
+                        data.setdefault("stat_prefix", m.group(1))
+                    if m.group(3):
+                        data.setdefault("stat_unit", m.group(3).upper())
+                except ValueError:
+                    pass
+    elif layout == "split_compare":
+        data.setdefault("compare_left_label", "BEFORE")
+        data.setdefault("compare_left_value", "NORMAL")
+        data.setdefault("compare_right_label", "AFTER")
+        data.setdefault("compare_right_value", onscreen_label or "SHIFT")
+    elif layout == "diagram_callout":
+        data.setdefault("callout_subtext", "CAUSE → EFFECT")
+    return data
+
+
 def clean_onscreen_label(raw: Any) -> str:
     text = re.sub(r"\s+", " ", str(raw or "").strip())
     if not text:
@@ -196,8 +312,13 @@ def infer_music_mood(topic: str, title: str) -> str:
     return "upbeat minimal explainer"
 
 
-def build_system_instruction(motif_ids: list[str]) -> str:
+def build_system_instruction(motif_ids: list[str], model_ids: list[str] | None = None) -> str:
     motif_list = ", ".join(motif_ids)
+    model_line = (
+        f"   - Optional `model_id` strictly from local 3D manifest: [{', '.join(model_ids)}] (or empty string \"\" if none fits)."
+        if model_ids
+        else '   - Leave `model_id` as "" (no local .glb models registered yet; 2D layered scene templates render cleanly).'
+    )
     return f"""You are an elite YouTube Shorts explainer writer specializing in tight 60-90 second animated thought experiments and cause-and-effect science stories.
 
 STRICT RULES:
@@ -211,9 +332,16 @@ STRICT RULES:
 3. Tight Structure (14-20 beats, 60-90 seconds total):
    - Every beat escalates the thought experiment or reveals the next domino.
    - End with a crisp `payoff_callback` beat that ties straight back to the opening hook's image or question.
-4. Motif Mapping (NO stock video queries):
+4. Visual Mapping (NO stock video queries, NO external video APIs):
    - Choose `motif_id` strictly from this local library: [{motif_list}]
+{model_line}
    - Keep `onscreen_label` optional, 2-4 crisp words (stats, numbers, key terms) — leave empty on roughly half the beats so visuals breathe.
+   - `layout` must be one of: "hero_motion", "split_compare", "meter_stat", "diagram_callout" (vary across consecutive beats).
+   - `camera_move` must be one of: "dolly_in", "pan", "shake", "float".
+   - Provide optional `scene_data`:
+     - For `meter_stat`: {{"stat_value": 1000, "stat_unit": "MPH"}}
+     - For `split_compare`: {{"compare_left_label": "BEFORE", "compare_left_value": "STILL", "compare_right_label": "AFTER", "compare_right_value": "1,000 MPH"}}
+     - For `diagram_callout`: {{"callout_subtext": "CAUSE -> EFFECT"}}
    - `transition` must be one of: "pop_in", "zoom_in", "slide_up", "morph", "hard_cut".
    - `sfx_tag` must be one of: "whoosh", "pop", "impact", "tick", "chime".
 5. Title Constraint:
@@ -229,8 +357,12 @@ Output valid JSON ONLY (no markdown fences, no commentary) with this exact struc
   "beats": [
     {{
       "narration": "If you froze time for one second, air would turn solid.",
+      "model_id": "",
       "motif_id": "clock",
+      "layout": "hero_motion",
+      "camera_move": "dolly_in",
       "onscreen_label": "1 SECOND",
+      "scene_data": {{}},
       "transition": "zoom_in",
       "sfx_tag": "impact"
     }}
@@ -238,12 +370,19 @@ Output valid JSON ONLY (no markdown fences, no commentary) with this exact struc
 }}"""
 
 
-def normalize_short_script(raw: dict[str, Any], topic: str, manifest: dict[str, Any]) -> dict[str, Any]:
+def normalize_short_script(
+    raw: dict[str, Any],
+    topic: str,
+    manifest: dict[str, Any],
+    models_manifest: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     title = scrub_banned_fillers(str(raw.get("title") or topic or "Explainer Short").strip())
     title = re.sub(r"\s*#\S+", "", title).strip()[:65] or "Explainer Short"
+    m_list = models_manifest if models_manifest is not None else []
 
     raw_beats = [b for b in (raw.get("beats") or []) if isinstance(b, dict)]
     beats: list[dict[str, Any]] = []
+    prev_layout = ""
     for idx, b in enumerate(raw_beats):
         narration = scrub_banned_fillers(str(b.get("narration") or "").strip())
         if idx == 0:
@@ -252,12 +391,21 @@ def normalize_short_script(raw: dict[str, Any], topic: str, manifest: dict[str, 
             continue
         label = clean_onscreen_label(b.get("onscreen_label"))
         motif_id = resolve_motif_id(str(b.get("motif_id") or ""), narration, label, manifest)
+        model_id = validate_model_id(str(b.get("model_id") or ""), m_list)
+        layout = normalize_layout(b.get("layout"), narration, label, idx, prev_layout=prev_layout)
+        prev_layout = layout
+        camera_move = normalize_camera_move(b.get("camera_move"), layout, idx)
+        scene_data = extract_scene_data(b.get("scene_data"), layout, narration, label)
         transition = normalize_transition(b.get("transition"), idx)
         sfx_tag = normalize_sfx(b.get("sfx_tag"), transition)
         beats.append({
             "beat_number": len(beats) + 1,
             "narration": narration,
+            "model_id": model_id,
             "motif_id": motif_id,
+            "layout": layout,
+            "camera_move": camera_move,
+            "scene_data": scene_data,
             "onscreen_label": label,
             "transition": transition,
             "sfx_tag": sfx_tag,
@@ -347,13 +495,16 @@ def _call_gemini_short(prompt: str, system_instruction: str, primary_model: str)
 def generate_short_script(
     topic: str,
     manifest_path: Path,
+    models_manifest_path: Path | None = None,
     model: str = PRIMARY_MODEL,
     past_titles: list[str] | None = None,
 ) -> dict[str, Any]:
     load_dotenv()
     manifest = load_motif_manifest(manifest_path)
+    models_manifest = load_models_manifest(models_manifest_path) if models_manifest_path else []
     motif_ids = [str(m["id"]) for m in (manifest.get("motifs") or []) if isinstance(m, dict) and m.get("id")]
-    system_instruction = build_system_instruction(motif_ids)
+    model_ids = [str(m.get("file") or m.get("id")) for m in models_manifest]
+    system_instruction = build_system_instruction(motif_ids, model_ids=model_ids)
     titles = past_titles or []
     past_list = "\n".join(f"{i}. {t}" for i, t in enumerate(titles[-30:], start=1)) if titles else "None yet."
 
@@ -361,7 +512,7 @@ def generate_short_script(
         f"Topic / Thought Experiment: {topic}\n"
         "Target duration: 65-85 seconds (15-18 crisp beats, ~170-210 spoken words total).\n"
         "Open with an immediate second-person thought experiment or cause-and-effect hook.\n"
-        "Every beat is 8-15 punchy spoken words mapped to one exact motif_id from the local manifest.\n"
+        "Every beat is 8-15 punchy spoken words mapped to layout, camera_move, motif_id, and optional manifest model_id.\n"
         "Include a payoff_callback beat at the end that loops straight back to the opening hook.\n"
         f"Avoid overlapping these published titles:\n{past_list}\n"
         "Return ONLY the valid JSON object."
@@ -370,7 +521,7 @@ def generate_short_script(
     parsed = json.loads(strip_json_fences(raw_text))
     if not isinstance(parsed, dict):
         raise ValueError("Gemini Short script output must be a JSON object.")
-    return normalize_short_script(parsed, topic=topic, manifest=manifest)
+    return normalize_short_script(parsed, topic=topic, manifest=manifest, models_manifest=models_manifest)
 
 
 def main() -> int:
@@ -383,6 +534,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Generate a 60-90s animated explainer YouTube Short script JSON.")
     parser.add_argument("--topic", required=True, help="Short topic or thought experiment")
     parser.add_argument("--manifest", default="assets/motifs/manifest.json", help="Path to local motifs manifest JSON")
+    parser.add_argument("--models-manifest", default="assets/models/manifest.json", help="Path to local 3D models manifest JSON")
     parser.add_argument("--past-titles-file", default="data/published_titles.json", help="Published titles history JSON")
     parser.add_argument("--out", default="output/short_1/script.json", help="Output script JSON path")
     parser.add_argument("--model", default=PRIMARY_MODEL, help=f"Gemini model (default: {PRIMARY_MODEL})")
@@ -393,6 +545,7 @@ def main() -> int:
     script = generate_short_script(
         topic=args.topic.strip(),
         manifest_path=Path(args.manifest),
+        models_manifest_path=Path(args.models_manifest),
         model=args.model,
         past_titles=past_titles,
     )

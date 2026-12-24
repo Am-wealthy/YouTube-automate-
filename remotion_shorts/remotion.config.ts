@@ -5,3 +5,5 @@ Config.setOverwriteOutput(true);
 Config.setCodec('h264');
 Config.setPixelFormat('yuv420p');
 Config.setConcurrency(2);
+// CPU-only GitHub Actions WebGL configuration (Angle + SwiftShader)
+Config.setChromiumOpenGlRenderer('swangle');

@@ -145,6 +145,7 @@ def main() -> int:
             sys.executable, "-u", str(ROOT_DIR / "pipeline" / "generate_short_script.py"),
             "--topic", topic,
             "--manifest", str(ROOT_DIR / "assets" / "motifs" / "manifest.json"),
+            "--models-manifest", str(ROOT_DIR / "assets" / "models" / "manifest.json"),
             "--past-titles-file", str(PUBLISHED_TITLES_FILE),
             "--out", str(script_path),
         ]

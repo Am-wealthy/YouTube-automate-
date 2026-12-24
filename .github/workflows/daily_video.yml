@@ -74,10 +74,10 @@ jobs:
           restore-keys: |
             remotion-shorts-${{ runner.os }}-
 
-      - name: Install FFmpeg and fonts
+      - name: Install FFmpeg, fonts, and headless WebGL libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core libgl1 libgbm1 libglib2.0-0
 
       - name: Install Python dependencies
         run: |

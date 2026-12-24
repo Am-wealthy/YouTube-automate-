@@ -1,20 +1,30 @@
 import React from 'react';
 import {
   AbsoluteFill,
-  Img,
-  OffthreadVideo,
   Sequence,
   interpolate,
   spring,
-  staticFile,
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import {BeatsPayload, PaletteConfig, ShortBeat} from './types';
+import {KineticCaptions} from './KineticCaptions';
+import {
+  DiagramCalloutTemplate,
+  HeroMotionTemplate,
+  MeterStatTemplate,
+  SplitCompareTemplate,
+} from './SceneTemplates';
+import {
+  BeatsPayload,
+  CameraMove,
+  LayoutTemplate,
+  PaletteConfig,
+  ShortBeat,
+} from './types';
 
 const DEFAULT_PALETTE: PaletteConfig = {
-  bg_primary: '#0B1120',
-  bg_secondary: '#162036',
+  bg_primary: '#090F1E',
+  bg_secondary: '#131E38',
   surface: '#1E293B',
   stroke: '#0F172A',
   text_primary: '#F8FAFC',
@@ -22,49 +32,120 @@ const DEFAULT_PALETTE: PaletteConfig = {
   accent: '#FACC15',
 };
 
-const FallbackMotifBadge: React.FC<{motifId: string; accent: string}> = ({
-  motifId,
-  accent,
-}) => {
-  const label = motifId.replace(/_/g, ' ').toUpperCase();
+const LAYOUT_CYCLE: LayoutTemplate[] = [
+  'hero_motion',
+  'meter_stat',
+  'split_compare',
+  'diagram_callout',
+];
+
+// Deterministic seeded ambient dust particles (never flashes or resets across beats)
+const AMBIENT_PARTICLES = Array.from({length: 22}, (_, i) => {
+  const s1 = ((i * 73 + 17) % 100) / 100;
+  const s2 = ((i * 41 + 29) % 100) / 100;
+  return {
+    xPct: 6 + s1 * 88,
+    yPct: 5 + s2 * 90,
+    size: 4 + (i % 4) * 3,
+    speedX: (i % 2 === 0 ? 1 : -1) * (0.25 + (i % 5) * 0.12),
+    speedY: -0.35 - (i % 6) * 0.1,
+    phase: i * 1.15,
+    tint: i % 3 === 0 ? '#FACC15' : i % 3 === 1 ? '#38BDF8' : '#E2E8F0',
+  };
+});
+
+/**
+ * Persistent cinematic stage rendered once behind all beat Sequences
+ * so consecutive beats share one connected world without blank frame resets.
+ */
+const PersistentCinematicStage: React.FC<{
+  palette: PaletteConfig;
+  activeAccent: string;
+}> = ({palette, activeAccent}) => {
+  const frame = useCurrentFrame();
+  const driftX = Math.sin(frame / 70) * 60;
+  const driftY = Math.cos(frame / 85) * 45;
+  const gridShiftY = (frame * 0.45) % 80;
+  const gridShiftX = (frame * 0.2) % 80;
+
   return (
-    <div
-      style={{
-        width: 340,
-        height: 340,
-        borderRadius: 68,
-        backgroundColor: '#1E293B',
-        border: `10px solid #0F172A`,
-        boxShadow: `0 18px 0 ${accent}33`,
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 16,
-      }}
-    >
-      <div
+    <AbsoluteFill style={{pointerEvents: 'none'}}>
+      {/* Deep animated gradient wash */}
+      <AbsoluteFill
         style={{
-          width: 112,
-          height: 112,
-          borderRadius: '50%',
-          backgroundColor: accent,
-          border: '8px solid #0F172A',
+          background: `radial-gradient(circle at ${50 + driftX * 0.28}% ${32 + driftY * 0.25}%, ${activeAccent}22 0%, ${palette.bg_secondary} 46%, ${palette.bg_primary} 100%)`,
         }}
       />
-      <div
+      {/* Secondary cool counterweight glow */}
+      <AbsoluteFill
         style={{
-          color: '#F8FAFC',
-          fontSize: 28,
-          fontWeight: 900,
-          letterSpacing: 2,
-          textAlign: 'center',
-          padding: '0 24px',
+          background: `radial-gradient(circle at ${22 - driftX * 0.2}% ${82 - driftY * 0.18}%, #38BDF81C 0%, transparent 52%)`,
         }}
+      />
+
+      {/* Slow drifting drafting grid */}
+      <AbsoluteFill
+        style={{
+          opacity: 0.15,
+          backgroundImage:
+            'linear-gradient(to right, #94A3B8 1px, transparent 1px), linear-gradient(to bottom, #94A3B8 1px, transparent 1px)',
+          backgroundSize: '80px 80px',
+          backgroundPosition: `${gridShiftX}px ${gridShiftY}px`,
+        }}
+      />
+
+      {/* Ambient drifting particles */}
+      <AbsoluteFill>
+        {AMBIENT_PARTICLES.map((p, idx) => {
+          const y = ((p.yPct + frame * p.speedY * 0.08) % 108 + 108) % 108 - 4;
+          const x =
+            p.xPct + Math.sin(frame / 36 + p.phase) * 3.5 + frame * p.speedX * 0.012;
+          const opacity = 0.14 + (Math.sin(frame / 18 + p.phase) * 0.5 + 0.5) * 0.28;
+          return (
+            <div
+              key={idx}
+              style={{
+                position: 'absolute',
+                left: `${((x % 100) + 100) % 100}%`,
+                top: `${y}%`,
+                width: p.size,
+                height: p.size,
+                borderRadius: '50%',
+                backgroundColor: p.tint,
+                opacity,
+                boxShadow: `0 0 ${p.size * 3}px ${p.tint}88`,
+              }}
+            />
+          );
+        })}
+      </AbsoluteFill>
+
+      {/* Subtle inline SVG film grain texture (zero external assets) */}
+      <svg
+        width="100%"
+        height="100%"
+        style={{position: 'absolute', inset: 0, opacity: 0.055, mixBlendMode: 'overlay'}}
       >
-        {label}
-      </div>
-    </div>
+        <filter id="shortFilmGrain">
+          <feTurbulence
+            type="fractalNoise"
+            baseFrequency="0.72"
+            numOctaves="2"
+            seed={Math.floor(frame / 3) % 17}
+          />
+          <feColorMatrix type="saturate" values="0" />
+        </filter>
+        <rect width="100%" height="100%" filter="url(#shortFilmGrain)" />
+      </svg>
+
+      {/* Soft cinematic edge vignette */}
+      <AbsoluteFill
+        style={{
+          background:
+            'radial-gradient(ellipse at center, transparent 48%, rgba(4, 7, 15, 0.72) 100%)',
+        }}
+      />
+    </AbsoluteFill>
   );
 };
 
@@ -72,252 +153,130 @@ const BeatScene: React.FC<{
   beat: ShortBeat;
   palette: PaletteConfig;
   totalBeats: number;
-}> = ({beat, palette, totalBeats}) => {
+  index: number;
+  webglEnabled: boolean;
+}> = ({beat, palette, totalBeats, index, webglEnabled}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
   const dur = Math.max(15, Number(beat.duration_frames) || 90);
   const accent = beat.accent_color || palette.accent;
+  const layout: LayoutTemplate =
+    beat.layout && LAYOUT_CYCLE.includes(beat.layout)
+      ? beat.layout
+      : LAYOUT_CYCLE[index % LAYOUT_CYCLE.length];
 
-  // Entrance kinetic springs/curves matched to beat.transition
   const enterSpring = spring({
     frame,
     fps,
-    config: {damping: 12, stiffness: 170, mass: 0.8},
+    config: {damping: 13, stiffness: 160, mass: 0.85},
   });
-  const exitProgress = interpolate(
+  const exitFade = interpolate(
     frame,
-    [Math.max(0, dur - 8), dur],
-    [0, 1],
+    [Math.max(0, dur - 6), dur],
+    [1, 0.15],
     {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'},
   );
-
-  let scale = 1;
-  let translateY = 0;
-  let opacity = 1;
-  let rotateDeg = 0;
-
-  switch (beat.transition) {
-    case 'pop_in':
-      scale = interpolate(enterSpring, [0, 1], [0.48, 1]);
-      rotateDeg = interpolate(enterSpring, [0, 1], [-8, 0]);
-      opacity = interpolate(frame, [0, 5], [0, 1], {extrapolateRight: 'clamp'});
-      break;
-    case 'zoom_in':
-      scale = interpolate(frame, [0, dur], [0.84, 1.09], {
-        extrapolateRight: 'clamp',
-      });
-      opacity = interpolate(frame, [0, 6], [0, 1], {extrapolateRight: 'clamp'});
-      break;
-    case 'slide_up':
-      translateY = interpolate(enterSpring, [0, 1], [150, 0]);
-      scale = interpolate(enterSpring, [0, 1], [0.92, 1]);
-      opacity = interpolate(frame, [0, 6], [0, 1], {extrapolateRight: 'clamp'});
-      break;
-    case 'morph':
-      scale = interpolate(enterSpring, [0, 1], [0.72, 1]);
-      rotateDeg = interpolate(frame, [0, dur], [-3, 3]);
-      opacity = interpolate(frame, [0, 10], [0, 1], {extrapolateRight: 'clamp'});
-      break;
-    case 'hard_cut':
-    default:
-      scale = interpolate(frame, [0, dur], [1.0, 1.06], {
-        extrapolateRight: 'clamp',
-      });
-      opacity = 1;
-      break;
-  }
-
-  // Subtle continuous breathing/float so visuals never sit static
-  const floatY = Math.sin(frame / 11) * 10;
-  const breathScale = 1 + Math.sin(frame / 18) * 0.02;
-  const finalScale = scale * breathScale * (1 - exitProgress * 0.06);
-  const finalOpacity =
+  const enterFade =
     beat.transition === 'hard_cut'
       ? 1
-      : opacity * (1 - exitProgress * 0.35);
+      : interpolate(frame, [0, 5], [0, 1], {extrapolateRight: 'clamp'});
+  const containerOpacity = Math.min(enterFade, exitFade);
 
-  // Synced caption word highlighting
-  const words = String(beat.narration || '').trim().split(/\s+/).filter(Boolean);
-  const speakProgress = interpolate(frame, [0, Math.max(12, dur - 6)], [0, 1], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-  const activeWordIdx = Math.min(
-    Math.max(0, words.length - 1),
-    Math.floor(speakProgress * words.length),
-  );
+  const cameraMove: CameraMove = beat.camera_move || 'float';
+  let cameraTransform = 'none';
+  if (cameraMove === 'dolly_in') {
+    const z = interpolate(frame, [0, dur], [0.96, 1.07], {extrapolateRight: 'clamp'});
+    cameraTransform = `scale(${z})`;
+  } else if (cameraMove === 'pan') {
+    const px = interpolate(frame, [0, dur], [-28, 28], {extrapolateRight: 'clamp'});
+    cameraTransform = `translateX(${px}px)`;
+  } else if (cameraMove === 'shake') {
+    const env = Math.exp(-frame / 9);
+    const sx = Math.sin(frame * 2.6) * 14 * env;
+    const sy = Math.cos(frame * 3.1) * 9 * env;
+    cameraTransform = `translate(${sx}px, ${sy}px)`;
+  } else {
+    const fy = Math.sin(frame / 16) * 10;
+    cameraTransform = `translateY(${fy}px)`;
+  }
 
-  // Resolve visual source: optional pre-baked loop video -> inline data URL -> staticFile asset
-  const loopSrc = beat.loop_path ? staticFile(beat.loop_path) : null;
-  const imgSrc =
-    beat.asset_data_url || (beat.asset_path ? staticFile(beat.asset_path) : null);
+  let enterTransform = cameraTransform;
+  if (beat.transition === 'slide_up') {
+    enterTransform = `${cameraTransform} translateY(${interpolate(enterSpring, [0, 1], [70, 0])}px)`;
+  } else if (beat.transition === 'zoom_in') {
+    enterTransform = `${cameraTransform} scale(${interpolate(enterSpring, [0, 1], [0.9, 1])})`;
+  } else if (beat.transition === 'pop_in') {
+    enterTransform = `${cameraTransform} scale(${interpolate(enterSpring, [0, 1], [0.85, 1])})`;
+  }
 
   return (
     <AbsoluteFill
       style={{
         justifyContent: 'space-between',
         alignItems: 'center',
-        padding: '120px 64px 230px 64px',
-        opacity: finalOpacity,
+        padding: '98px 54px 190px 54px',
+        opacity: containerOpacity,
       }}
     >
-      {/* Top callout area */}
+      {/* Top subtle beat tag */}
       <div
         style={{
-          minHeight: 112,
           display: 'flex',
-          flexDirection: 'column',
           alignItems: 'center',
-          justifyContent: 'center',
           gap: 14,
+          padding: '10px 26px',
+          borderRadius: 99,
+          backgroundColor: 'rgba(15, 23, 42, 0.72)',
+          border: `3px solid ${accent}88`,
+          fontSize: 22,
+          fontWeight: 900,
+          letterSpacing: 3,
+          color: beat.is_payoff ? accent : palette.text_muted,
+          textTransform: 'uppercase',
         }}
       >
-        <div
+        <span
           style={{
-            fontSize: 22,
-            fontWeight: 800,
-            letterSpacing: 4,
-            color: palette.text_muted,
-            textTransform: 'uppercase',
-            opacity: 0.85,
-          }}
-        >
-          {beat.is_payoff
-            ? 'THE PAYOFF'
-            : `BEAT ${beat.beat_number} / ${totalBeats}`}
-        </div>
-        {beat.onscreen_label ? (
-          <div
-            style={{
-              transform: `scale(${interpolate(enterSpring, [0, 1], [0.7, 1])})`,
-              backgroundColor: accent,
-              color: '#0F172A',
-              fontSize: 48,
-              fontWeight: 900,
-              letterSpacing: 1.5,
-              padding: '14px 36px',
-              borderRadius: 24,
-              border: '8px solid #0F172A',
-              boxShadow: '0 10px 0 #0F172A',
-              textTransform: 'uppercase',
-              textAlign: 'center',
-              lineHeight: 1.05,
-            }}
-          >
-            {beat.onscreen_label}
-          </div>
-        ) : null}
-      </div>
-
-      {/* Center animated motif / loop stage */}
-      <div
-        style={{
-          position: 'relative',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: 600,
-          height: 600,
-          transform: `translateY(${translateY + floatY}px) scale(${finalScale}) rotate(${rotateDeg}deg)`,
-        }}
-      >
-        {/* Soft colored backing ring */}
-        <div
-          style={{
-            position: 'absolute',
-            width: 520,
-            height: 520,
+            width: 12,
+            height: 12,
             borderRadius: '50%',
-            background: `radial-gradient(circle, ${accent}38 0%, ${accent}08 60%, transparent 72%)`,
+            backgroundColor: accent,
+            display: 'inline-block',
           }}
         />
-
-        {/* Sticker-style card frame matching toon SVG stroke language */}
-        <div
-          style={{
-            position: 'relative',
-            width: 470,
-            height: 470,
-            borderRadius: 72,
-            backgroundColor: palette.surface,
-            border: `10px solid ${palette.stroke}`,
-            boxShadow: `0 22px 0 ${palette.stroke}, 0 0 0 4px ${accent}55`,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            overflow: 'hidden',
-            padding: loopSrc ? 0 : 48,
-          }}
-        >
-          {loopSrc ? (
-            <OffthreadVideo
-              src={loopSrc}
-              muted
-              style={{
-                width: '100%',
-                height: '100%',
-                objectFit: 'cover',
-              }}
-            />
-          ) : imgSrc ? (
-            <Img
-              src={imgSrc}
-              style={{
-                width: '100%',
-                height: '100%',
-                objectFit: 'contain',
-              }}
-            />
-          ) : (
-            <FallbackMotifBadge motifId={beat.motif_id} accent={accent} />
-          )}
-        </div>
+        {beat.is_payoff
+          ? 'PAYOFF CALLBACK'
+          : `BEAT ${beat.beat_number} / ${totalBeats}`}
       </div>
 
-      {/* Bold lower-third synced captions (above YouTube Shorts chrome) */}
+      {/* Full-frame reusable scene template */}
       <div
         style={{
           width: '100%',
-          maxWidth: 920,
-          minHeight: 240,
           display: 'flex',
-          flexWrap: 'wrap',
+          alignItems: 'center',
           justifyContent: 'center',
-          alignContent: 'center',
-          gap: '10px 14px',
-          padding: '26px 30px',
-          borderRadius: 30,
-          backgroundColor: 'rgba(11, 17, 32, 0.84)',
-          border: `5px solid ${beat.is_payoff ? accent : 'rgba(248, 250, 252, 0.16)'}`,
-          boxShadow: '0 14px 36px rgba(0, 0, 0, 0.45)',
+          transform: enterTransform,
         }}
       >
-        {words.map((word, wi) => {
-          const isActive = wi === activeWordIdx;
-          const isSpoken = wi < activeWordIdx;
-          return (
-            <span
-              key={`${wi}-${word}`}
-              style={{
-                fontSize: 54,
-                fontWeight: 900,
-                lineHeight: 1.16,
-                letterSpacing: -0.5,
-                color: isActive
-                  ? accent
-                  : isSpoken
-                    ? palette.text_primary
-                    : 'rgba(248, 250, 252, 0.58)',
-                transform: isActive ? 'scale(1.09)' : 'scale(1)',
-                display: 'inline-block',
-                textShadow: '0 4px 0 #0F172A',
-              }}
-            >
-              {word}
-            </span>
-          );
-        })}
+        {layout === 'split_compare' ? (
+          <SplitCompareTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
+        ) : layout === 'meter_stat' ? (
+          <MeterStatTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
+        ) : layout === 'diagram_callout' ? (
+          <DiagramCalloutTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
+        ) : (
+          <HeroMotionTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
+        )}
       </div>
+
+      {/* Kinetic word-by-word captions (strictly 3-4 words visible at a time) */}
+      <KineticCaptions
+        narration={beat.narration}
+        durationFrames={dur}
+        accent={accent}
+        isPayoff={beat.is_payoff}
+      />
     </AbsoluteFill>
   );
 };
@@ -330,16 +289,7 @@ export const ShortMain: React.FC<BeatsPayload> = (props) => {
     ...(props.palette || {}),
   };
   const beats = Array.isArray(props.beats) ? props.beats : [];
-  const overallProgress = interpolate(
-    frame,
-    [0, Math.max(1, durationInFrames - 1)],
-    [0, 100],
-    {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'},
-  );
-  const driftX = Math.sin(frame / 55) * 45;
-  const driftY = Math.cos(frame / 65) * 35;
 
-  // Compute safe sequential frame ranges so beats never overlap accidentally
   let cursor = 0;
   const scheduled = beats.map((beat) => {
     const dur = Math.max(15, Math.round(Number(beat.duration_frames) || 90));
@@ -351,6 +301,18 @@ export const ShortMain: React.FC<BeatsPayload> = (props) => {
     return {beat, start, dur};
   });
 
+  const activeEntry =
+    scheduled.find((s) => frame >= s.start && frame < s.start + s.dur) ||
+    scheduled[scheduled.length - 1];
+  const activeAccent = activeEntry?.beat.accent_color || palette.accent;
+
+  const overallProgress = interpolate(
+    frame,
+    [0, Math.max(1, durationInFrames - 1)],
+    [0, 100],
+    {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'},
+  );
+
   return (
     <AbsoluteFill
       style={{
@@ -360,34 +322,21 @@ export const ShortMain: React.FC<BeatsPayload> = (props) => {
         overflow: 'hidden',
       }}
     >
-      {/* Unified animated editorial grid background */}
-      <AbsoluteFill
-        style={{
-          background: `radial-gradient(circle at ${50 + driftX * 0.25}% ${34 + driftY * 0.25}%, #1E293B 0%, ${palette.bg_secondary} 45%, ${palette.bg_primary} 100%)`,
-        }}
-      />
-      <AbsoluteFill
-        style={{
-          opacity: 0.16,
-          backgroundImage:
-            'linear-gradient(to right, #94A3B8 1px, transparent 1px), linear-gradient(to bottom, #94A3B8 1px, transparent 1px)',
-          backgroundSize: '72px 72px',
-          transform: `translate(${driftX * 0.35}px, ${driftY * 0.35}px)`,
-        }}
-      />
+      {/* Persistent stage shared continuously across ALL beats */}
+      <PersistentCinematicStage palette={palette} activeAccent={activeAccent} />
 
-      {/* Top progress bar */}
+      {/* Top continuous timeline progress bar */}
       <div
         style={{
           position: 'absolute',
-          top: 52,
-          left: 56,
-          right: 56,
+          top: 44,
+          left: 52,
+          right: 52,
           height: 12,
           borderRadius: 99,
           backgroundColor: 'rgba(255, 255, 255, 0.14)',
           overflow: 'hidden',
-          zIndex: 20,
+          zIndex: 30,
         }}
       >
         <div
@@ -395,13 +344,14 @@ export const ShortMain: React.FC<BeatsPayload> = (props) => {
             height: '100%',
             width: `${overallProgress}%`,
             borderRadius: 99,
-            backgroundColor: palette.accent,
+            backgroundColor: activeAccent,
+            boxShadow: `0 0 18px ${activeAccent}AA`,
           }}
         />
       </div>
 
-      {/* Beat sequences */}
-      {scheduled.map(({beat, start, dur}) => (
+      {/* Full-frame animated beats */}
+      {scheduled.map(({beat, start, dur}, idx) => (
         <Sequence
           key={`beat-${beat.beat_number}-${start}`}
           from={start}
@@ -411,6 +361,8 @@ export const ShortMain: React.FC<BeatsPayload> = (props) => {
             beat={beat}
             palette={palette}
             totalBeats={scheduled.length}
+            index={idx}
+            webglEnabled={props.webgl_enabled !== false}
           />
         </Sequence>
       ))}

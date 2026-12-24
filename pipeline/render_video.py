@@ -61,12 +61,11 @@ _edge_tts_circuit_open = False
 _edge_tts_consecutive_failures = 0
 
 EDGE_TTS_BACKUP_VOICES: tuple[str, ...] = (
+    "en-US-AndrewNeural",
+    "en-US-BrianNeural",
+    "en-US-ChristopherNeural",
     "en-US-AndrewMultilingualNeural",
     "en-GB-RyanNeural",
-    "en-US-ChristopherNeural",
-    "en-US-BrianNeural",
-    "en-US-GuyNeural",
-    "en-US-JennyNeural",
 )
 
 
@@ -810,9 +809,9 @@ async def synthesize_voiceover_with_cues(
                 if c and c not in voices_to_try:
                     voices_to_try.append(c)
 
-            # Try up to 3 distinct voices with 2 attempts each before switching to gTTS
+            # Try up to 3 distinct voices with 3 retries and backoff each before switching to gTTS
             for candidate_voice in voices_to_try[:3]:
-                for attempt in range(1, 3):
+                for attempt in range(1, 4):
                     try:
                         cues = await asyncio.wait_for(
                             _try_edge_tts_single(edge_tts, text, candidate_voice, out_mp3),
@@ -824,12 +823,12 @@ async def synthesize_voiceover_with_cues(
                     except Exception as exc:
                         last_err = exc
                         err_short = str(exc).replace("\n", " ")[:160]
-                        if attempt < 2:
-                            wait_s = 2.0 * attempt
-                            log(f"  [TTS] Edge-TTS '{candidate_voice}' attempt {attempt}/2 failed ({err_short}); retrying in {wait_s:.0f}s...")
+                        if attempt < 3:
+                            wait_s = 1.5 * (2 ** (attempt - 1))
+                            log(f"  [TTS] Edge-TTS '{candidate_voice}' attempt {attempt}/3 failed ({err_short}); retrying in {wait_s:.1f}s...")
                             await asyncio.sleep(wait_s)
                         else:
-                            log(f"  [TTS] Edge-TTS '{candidate_voice}' failed ({err_short}); trying next voice...")
+                            log(f"  [TTS] Edge-TTS '{candidate_voice}' failed after 3 attempts ({err_short}); trying next voice...")
         except Exception as exc:
             last_err = exc
 
@@ -949,6 +948,9 @@ def _try_freesound_music(
         return None
     for item in data.get("results") or []:
         fid = str(item.get("id") or "")
+        lic_l = str(item.get("license") or "").lower()
+        if any(bad in lic_l for bad in ("by-nc", "nc-sa", "nc-nd", "by-nd", "noncommercial", "non-commercial", "noderivs")):
+            continue
         previews = item.get("previews") or {}
         url = str(previews.get("preview-hq-mp3") or previews.get("preview-lq-mp3") or "")
         if not fid or not url:
@@ -1087,6 +1089,9 @@ def _try_internet_archive_music(
             except (TypeError, ValueError):
                 fsize = 0
             if fsize < 300_000 or fsize > 25_000_000:
+                continue
+            lic_raw = str(doc.get("licenseurl") or "").lower()
+            if any(bad in lic_raw for bad in ("by-nc", "nc-sa", "nc-nd", "by-nd", "noncommercial", "non-commercial", "noderivs")):
                 continue
             dl_url = f"https://archive.org/download/{ident}/{fname.replace(' ', '%20')}"
             digest = hashlib.sha1(f"{ident}/{fname}".encode("utf-8")).hexdigest()[:12]

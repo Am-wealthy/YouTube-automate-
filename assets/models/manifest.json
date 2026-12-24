@@ -1,0 +1,5 @@
+{
+  "version": "1.0",
+  "description": "Manifest of verified local CC0/CC-BY low-poly .glb/.gltf models inside ./assets/models/. Leave 'models' empty to use the 2D layered SVG/CSS scene templates cleanly.",
+  "models": []
+}

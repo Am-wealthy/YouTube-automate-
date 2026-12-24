@@ -5,6 +5,14 @@ export type TransitionType =
   | 'morph'
   | 'hard_cut';
 
+export type LayoutTemplate =
+  | 'hero_motion'
+  | 'split_compare'
+  | 'meter_stat'
+  | 'diagram_callout';
+
+export type CameraMove = 'dolly_in' | 'pan' | 'shake' | 'float';
+
 export type SfxTag = 'whoosh' | 'pop' | 'impact' | 'tick' | 'chime';
 
 export interface PaletteConfig {
@@ -17,10 +25,27 @@ export interface PaletteConfig {
   accent: string;
 }
 
+export interface SceneData {
+  stat_value?: number;
+  stat_prefix?: string;
+  stat_unit?: string;
+  stat_max?: number;
+  compare_left_label?: string;
+  compare_left_value?: string;
+  compare_right_label?: string;
+  compare_right_value?: string;
+  callout_subtext?: string;
+}
+
 export interface ShortBeat {
   beat_number: number;
   narration: string;
   motif_id: string;
+  model_id?: string;
+  model_path?: string;
+  camera_move?: CameraMove;
+  layout?: LayoutTemplate;
+  scene_data?: SceneData;
   asset_path?: string;
   asset_data_url?: string;
   loop_path?: string;
@@ -42,6 +67,7 @@ export interface BeatsPayload {
   width: number;
   height: number;
   total_frames: number;
+  webgl_enabled?: boolean;
   palette?: Partial<PaletteConfig>;
   beats: ShortBeat[];
 }
