@@ -866,12 +866,43 @@ def _infer_music_mood(music_hint: str, title: str) -> str:
     return "calm documentary ambient"
 
 
+def _is_valid_audio_file(path: Path) -> bool:
+    if not (path.is_file() and path.stat().st_size > 4096):
+        return False
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-select_streams", "a:0",
+                "-show_entries", "stream=codec_type,sample_rate",
+                "-show_entries", "format=duration",
+                "-of", "json", str(path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode != 0:
+            return False
+        info = json.loads(res.stdout or "{}")
+        streams = info.get("streams") or []
+        dur = float((info.get("format") or {}).get("duration") or 0.0)
+        return len(streams) > 0 and dur >= 0.5
+    except Exception:
+        return False
+
+
 def _download_music_if_valid(url: str, dest: Path, headers: dict[str, str] | None = None) -> bool:
-    if is_valid_media_file(dest, "audio") if dest.suffix.lower() in AUDIO_EXTENSIONS else False:
+    if _is_valid_audio_file(dest):
         return True
-    if dest.is_file() and dest.stat().st_size > 20_000:
-        return True
-    return download_to_local(url, dest, headers=headers, media_type="audio")
+    if dest.exists():
+        dest.unlink(missing_ok=True)
+    if not download_to_local(url, dest, headers=headers, media_type="audio"):
+        return False
+    if not _is_valid_audio_file(dest):
+        log(f"  [music] Downloaded file failed ffprobe audio check; discarding {dest.name}")
+        dest.unlink(missing_ok=True)
+        return False
+    return True
 
 
 def _try_freesound_music(
@@ -1259,14 +1290,15 @@ def render_scene_segment(
         input_args = ["-loop", "1", "-framerate", str(FPS), "-i", str(media_path)]
 
     vf = f"{base_vf},{card_vf}" if card_vf else base_vf
-    has_sfx = sfx_path is not None and sfx_path.is_file() and sfx_path.stat().st_size > 1024
+    a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    has_sfx = sfx_path is not None and _is_valid_audio_file(sfx_path)
 
     if has_sfx:
         fc = (
             f"[0:v]{vf}[vout];"
-            f"[1:a]highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[vo];"
-            f"[2:a]volume={SFX_VOLUME:.2f},atrim=0:{min(total_dur, 4.0):.3f},asetpts=PTS-STARTPTS[sfx];"
-            f"[vo][sfx]amix=inputs=2:duration=first:dropout_transition=1:normalize=0[aout]"
+            f"[1:a]{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[vo];"
+            f"[2:a]{a_norm},volume={SFX_VOLUME:.2f},atrim=0:{min(total_dur, 4.0):.3f},asetpts=PTS-STARTPTS[sfx];"
+            f"[vo][sfx]amix=inputs=2:duration=first:dropout_transition=1:normalize=0,{a_norm}[aout]"
         )
         cmd = [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
@@ -1283,8 +1315,8 @@ def render_scene_segment(
             str(out_mp4),
         ]
     else:
-        # Keep voiceover clean & level-consistent before final mix/sidechain/loudnorm=-14 pass
-        af = f"highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS"
+        # Keep voiceover clean, 48kHz stereo fltp & level-consistent before final mix/sidechain/loudnorm=-14 pass
+        af = f"{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS"
         cmd = [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
             *input_args,
@@ -1318,9 +1350,10 @@ def stitch_batch_xfade(
     for p in scene_files:
         inputs.extend(["-i", str(p)])
 
-    parts: list[str] = []
+    a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    parts: list[str] = [f"[{i}:a]{a_norm},asetpts=PTS-STARTPTS[in_a{i}]" for i in range(len(scene_files))]
     cur_v = "[0:v]"
-    cur_a = "[0:a]"
+    cur_a = "[in_a0]"
     cumulative = durs[0]
     for idx in range(1, len(scene_files)):
         nv = f"[v{idx}]"
@@ -1328,13 +1361,13 @@ def stitch_batch_xfade(
         trans = str(transitions[idx] if idx < len(transitions) else "fade").lower()
         if trans == "cut" or fade_sec <= 0.0:
             parts.append(f"{cur_v}[{idx}:v]concat=n=2:v=1:a=0{nv}")
-            parts.append(f"{cur_a}[{idx}:a]concat=n=2:v=0:a=1{na}")
+            parts.append(f"{cur_a}[in_a{idx}]concat=n=2:v=0:a=1,{a_norm},asetpts=PTS-STARTPTS{na}")
             cumulative += durs[idx]
         else:
             xf = trans if trans in ("fade", "dissolve", "wipeleft", "smoothup") else "fade"
             offset = max(0.1, cumulative - fade_sec)
             parts.append(f"{cur_v}[{idx}:v]xfade=transition={xf}:duration={fade_sec:.2f}:offset={offset:.3f}{nv}")
-            parts.append(f"{cur_a}[{idx}:a]acrossfade=d={fade_sec:.2f}{na}")
+            parts.append(f"{cur_a}[in_a{idx}]acrossfade=d={fade_sec:.2f},{a_norm},asetpts=PTS-STARTPTS{na}")
             cumulative += max(0.1, durs[idx] - fade_sec)
         cur_v, cur_a = nv, na
 
@@ -1409,36 +1442,41 @@ def finalize_with_subtitles_and_ducked_bgm(
     bgm_volume: float,
     out_mp4: Path,
 ) -> None:
-    """Burn .srt/.ass subtitles if present, loop BGM, gentle sidechain ducking, amix, and loudnorm=-14 last."""
+    """Burn .srt/.ass subtitles if present, loop BGM, gentle sidechain ducking, amix, and loudnorm=-14 (resampled to 48kHz) last."""
     total_dur = probe_duration(stitched_mp4)
     fade_out_start = max(0.5, total_dur - 3.0)
     sub_filter = build_subtitle_filter(srt_path)
     v_chain = f"[0:v]{sub_filter}[vout]" if sub_filter else "[0:v]null[vout]"
+    # Always normalize sample rate/format/layout before sidechaincompress/amix and AFTER loudnorm (loudnorm outputs 192kHz!).
+    a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    post_loudnorm = "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
 
-    if bgm_path and bgm_path.is_file():
-        # Audio mastering chain: loop BGM -> gentle sidechaincompress -> amix -> loudnorm (-14 LUFS) LAST
+    use_bgm = bgm_path is not None and _is_valid_audio_file(bgm_path)
+    if use_bgm:
+        # Audio mastering chain: loop BGM -> trim -> normalize -> gentle sidechaincompress -> amix -> loudnorm (-14 LUFS) -> 48kHz stereo fltp
         fc = (
             f"{v_chain};"
-            f"[1:a]volume={bgm_volume:.3f},afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out_start:.2f}:d=3.0[bgm];"
-            "[0:a]asplit=2[vo_main][vo_sc];"
+            f"[1:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+            f"volume={bgm_volume:.3f},afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out_start:.2f}:d=3.0[bgm];"
+            f"[0:a]{a_norm},asetpts=PTS-STARTPTS,asplit=2[vo_main][vo_sc];"
             "[bgm][vo_sc]sidechaincompress=threshold=0.04:ratio=2.8:attack=120:release=600:makeup=1[bgm_duck];"
-            "[vo_main][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,"
-            "loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
+            f"[vo_main][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,{post_loudnorm}[aout]"
         )
         cmd = [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
             "-i", str(stitched_mp4),
             "-stream_loop", "-1", "-i", str(bgm_path),
+            "-t", f"{total_dur:.3f}",
             "-filter_complex", fc,
             "-map", "[vout]", "-map", "[aout]",
             "-c:v", "libx264", "-preset", "medium", "-crf", "20",
             "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
             "-movflags", "+faststart",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-            "-shortest", str(out_mp4),
+            str(out_mp4),
         ]
     else:
-        fc = f"{v_chain};[0:a]loudnorm=I=-14:TP=-1.5:LRA=11[aout]"
+        fc = f"{v_chain};[0:a]{a_norm},asetpts=PTS-STARTPTS,{post_loudnorm}[aout]"
         cmd = [
             "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
             "-i", str(stitched_mp4),
