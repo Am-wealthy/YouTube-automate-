@@ -1173,9 +1173,174 @@ CLOUDFLARE_FLUX_MODEL = "@cf/black-forest-labs/flux-2-dev"
 CLOUDFLARE_MASTER_SIZE = 1024
 CLOUDFLARE_MASTER_REF_MAX_DIM = 512
 CLOUDFLARE_FLUX_STEPS = 20
+GEMINI_IMAGE_MODEL_DEFAULT = "gemini-3.1-flash-lite-image"
+GEMINI_MUSIC_MODEL_DEFAULT = "lyria-4"
+LYRIA_NEGATIVE_PROMPT = (
+    "vocals, singing, lyrics, loud sudden drops, harsh drums, distorted bass, "
+    "complex distracting melodies"
+)
 AI_HORDE_API_BASE = "https://aihorde.net/api/v2"
+_gemini_img_circuit_open = False
+_lyria_music_circuit_open = False
 _cf_ai_circuit_open = False
 _pollinations_circuit_open = False
+
+
+def _is_env_enabled(name: str, default: bool = True) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw not in ("0", "false", "no", "off")
+
+
+def _extract_interaction_media(interaction: Any, modality: str) -> tuple[str, str] | None:
+    """Return (base64_data, mime_type) from Interaction output convenience props or steps."""
+    attr_name = f"output_{modality}"
+    convenience = getattr(interaction, attr_name, None)
+    if convenience is not None:
+        data = getattr(convenience, "data", None)
+        mime = getattr(convenience, "mime_type", None) or (
+            "image/png" if modality == "image" else "audio/mpeg"
+        )
+        if isinstance(data, str) and data.strip():
+            return data.strip(), str(mime)
+    for step in getattr(interaction, "steps", None) or []:
+        if getattr(step, "type", None) != "model_output":
+            continue
+        for block in getattr(step, "content", None) or []:
+            if getattr(block, "type", None) == modality:
+                b_data = getattr(block, "data", None)
+                b_mime = getattr(block, "mime_type", None) or (
+                    "image/png" if modality == "image" else "audio/mpeg"
+                )
+                if isinstance(b_data, str) and b_data.strip():
+                    return b_data.strip(), str(b_mime)
+    return None
+
+
+def _is_fatal_gemini_media_error(err_str: str) -> bool:
+    upper = err_str.upper()
+    return any(
+        token in upper
+        for token in (
+            "401",
+            "402",
+            "403",
+            "404",
+            "PERMISSION_DENIED",
+            "API_KEY_INVALID",
+            "UNAUTHENTICATED",
+            "NOT_FOUND",
+            "BILLING",
+            "PAID",
+            "INVALID_ARGUMENT",
+        )
+    )
+
+
+def call_gemini_image(
+    prompt: str,
+    aspect_ratio: str = "16:9",
+    reference_image_png: bytes | None = None,
+    max_attempts: int = 2,
+) -> bytes | None:
+    """Generate an image via Google GenAI Interactions API using GEMINI_API_KEY and GEMINI_IMAGE_MODEL."""
+    global _gemini_img_circuit_open
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if (
+        _gemini_img_circuit_open
+        or not gemini_key
+        or not _is_env_enabled("GEMINI_IMAGES_ENABLED", default=True)
+    ):
+        return None
+
+    import base64
+
+    model_name = os.getenv("GEMINI_IMAGE_MODEL", "").strip() or GEMINI_IMAGE_MODEL_DEFAULT
+    clean_prompt = strip_forbidden_prompt_words(prompt)[:1800]
+
+    try:
+        client = genai.Client(
+            api_key=gemini_key,
+            http_options=types.HttpOptions(timeout=120_000),
+        )
+    except Exception:
+        client = genai.Client(api_key=gemini_key)
+
+    if not hasattr(client, "interactions"):
+        print(
+            "Gemini SDK does not expose client.interactions; "
+            "falling back to Cloudflare FLUX.2-dev for images."
+        )
+        _gemini_img_circuit_open = True
+        return None
+
+    if reference_image_png:
+        payload_input: Any = [
+            {
+                "type": "image",
+                "mime_type": "image/png",
+                "data": base64.b64encode(reference_image_png).decode("ascii"),
+            },
+            {
+                "type": "text",
+                "text": (
+                    "Keep the exact same main character face, skin tone, hairstyle, and traditional "
+                    f"outfit from the reference image. {clean_prompt}"
+                ),
+            },
+        ]
+    else:
+        payload_input = clean_prompt
+
+    for attempt in range(1, max_attempts + 1):
+        try:
+            interaction = client.interactions.create(
+                model=model_name,
+                input=payload_input,
+                response_format={
+                    "type": "image",
+                    "aspect_ratio": aspect_ratio,
+                },
+                store=False,
+            )
+            extracted = _extract_interaction_media(interaction, "image")
+            if extracted:
+                b64_data, _mime = extracted
+                if b64_data.startswith("data:") and "," in b64_data:
+                    b64_data = b64_data.split(",", 1)[1]
+                raw_bytes = base64.b64decode(b64_data)
+                if is_valid_image_bytes(raw_bytes):
+                    return raw_bytes
+            print(f"Gemini image ({model_name}) attempt {attempt}/{max_attempts} returned no image bytes.")
+        except Exception as exc:
+            err_str = str(exc)
+            if _is_fatal_gemini_media_error(err_str):
+                print(
+                    f"Gemini image ({model_name}) unavailable on this API key "
+                    f"({err_str[:180]}); switching to Cloudflare FLUX.2-dev fallback for rest of run."
+                )
+                _gemini_img_circuit_open = True
+                return None
+            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str.upper():
+                if attempt < max_attempts:
+                    wait_sec = 8 * attempt
+                    print(
+                        f"Gemini image ({model_name}) rate-limited (429); "
+                        f"waiting {wait_sec}s before retry..."
+                    )
+                    time.sleep(wait_sec)
+                    continue
+                print(
+                    f"Gemini image ({model_name}) quota exhausted (429); "
+                    "switching to Cloudflare FLUX.2-dev fallback for rest of run."
+                )
+                _gemini_img_circuit_open = True
+                return None
+            print(f"Gemini image ({model_name}) attempt {attempt}/{max_attempts} failed: {err_str[:180]}")
+            if attempt < max_attempts:
+                time.sleep(4 * attempt)
+    return None
 
 
 def get_cloudflare_credentials() -> tuple[str, str]:
@@ -1370,36 +1535,60 @@ def generate_master_character_image(
     work_dir: Path,
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
 ) -> tuple[Path, bytes] | tuple[None, None]:
-    """Step 1: Generate 1024x1024 front-view master_hero.png and return (path, 512x512 ref PNG bytes)."""
-    account_id, api_token = get_cloudflare_credentials()
-    if _cf_ai_circuit_open or not account_id or not api_token:
-        return None, None
-
+    """Step 1: Generate 1024x1024 front-view master_hero.png via Gemini Image or Cloudflare FLUX.2-dev."""
     main_char = select_main_character(script)
     if main_char is None:
         return None, None
 
     char_name, char_desc = main_char
     portrait_prompt = build_master_character_prompt(char_name, char_desc, style_suffix=style_suffix)
-    print(
-        f"Step 1 (Master Character): Generating {CLOUDFLARE_MASTER_SIZE}x{CLOUDFLARE_MASTER_SIZE} "
-        f"front-view portrait for '{char_name}' via {CLOUDFLARE_FLUX_MODEL} (steps={CLOUDFLARE_FLUX_STEPS})..."
-    )
-    raw_bytes = call_cloudflare_flux2_dev(
-        prompt=portrait_prompt,
-        width=CLOUDFLARE_MASTER_SIZE,
-        height=CLOUDFLARE_MASTER_SIZE,
-        steps=CLOUDFLARE_FLUX_STEPS,
-        reference_image_png=None,
-    )
+
+    raw_bytes: bytes | None = None
+    provider_label = ""
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if (
+        gemini_key
+        and not _gemini_img_circuit_open
+        and _is_env_enabled("GEMINI_IMAGES_ENABLED", default=True)
+    ):
+        g_model = os.getenv("GEMINI_IMAGE_MODEL", "").strip() or GEMINI_IMAGE_MODEL_DEFAULT
+        print(
+            f"Step 1 (Master Character): Generating 1:1 front-view portrait for '{char_name}' "
+            f"via Gemini ({g_model})..."
+        )
+        raw_bytes = call_gemini_image(
+            prompt=portrait_prompt,
+            aspect_ratio="1:1",
+            reference_image_png=None,
+        )
+        if raw_bytes:
+            provider_label = f"gemini:{g_model}"
+
     if not raw_bytes:
-        print("Warning: Master character portrait failed; proceeding without input_image_0 reference.")
+        account_id, api_token = get_cloudflare_credentials()
+        if not _cf_ai_circuit_open and account_id and api_token:
+            print(
+                f"Step 1 (Master Character): Generating {CLOUDFLARE_MASTER_SIZE}x{CLOUDFLARE_MASTER_SIZE} "
+                f"front-view portrait for '{char_name}' via {CLOUDFLARE_FLUX_MODEL} (steps={CLOUDFLARE_FLUX_STEPS})..."
+            )
+            raw_bytes = call_cloudflare_flux2_dev(
+                prompt=portrait_prompt,
+                width=CLOUDFLARE_MASTER_SIZE,
+                height=CLOUDFLARE_MASTER_SIZE,
+                steps=CLOUDFLARE_FLUX_STEPS,
+                reference_image_png=None,
+            )
+            if raw_bytes:
+                provider_label = f"cloudflare:{CLOUDFLARE_FLUX_MODEL}"
+
+    if not raw_bytes:
+        print("Warning: Master character portrait unavailable; proceeding without reference image.")
         return None, None
 
     master_path = ensure_confined(work_dir / "master_hero.png", work_dir)
     ref_png_bytes = prepare_master_hero_reference_png(raw_bytes, master_path)
     print(
-        f"Master character portrait saved to {master_path.name} "
+        f"Master character portrait saved to {master_path.name} via {provider_label} "
         f"({CLOUDFLARE_MASTER_SIZE}x{CLOUDFLARE_MASTER_SIZE}, ref={len(ref_png_bytes)} bytes PNG)."
     )
     return master_path, ref_png_bytes
@@ -1598,7 +1787,18 @@ def generate_scene_image(
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
     reference_image_png: bytes | None = None,
 ) -> str:
-    """AI-generated 1280x720 scene image: Cloudflare FLUX.2-dev (with master_hero input_image_0) -> Pollinations -> AI Horde."""
+    """AI-generated 1280x720 scene image: Gemini Image -> Cloudflare FLUX.2-dev -> Pollinations -> AI Horde."""
+    gemini_raw = call_gemini_image(
+        prompt=prompt,
+        aspect_ratio="16:9",
+        reference_image_png=reference_image_png,
+    )
+    if gemini_raw:
+        save_normalized_scene_image(gemini_raw, out_jpg)
+        g_model = os.getenv("GEMINI_IMAGE_MODEL", "").strip() or GEMINI_IMAGE_MODEL_DEFAULT
+        suffix = "+master_hero" if reference_image_png else ""
+        return f"gemini:{g_model}{suffix}"
+
     if generate_image_cloudflare_flux(
         prompt=prompt,
         out_jpg=out_jpg,
@@ -1625,9 +1825,9 @@ def generate_scene_image(
         return "ai_horde"
 
     raise RuntimeError(
-        "Failed to AI-generate scene image via Cloudflare FLUX.2-dev, Pollinations, and AI Horde "
-        "(stock photos disabled). Set CF_ACCOUNT_ID + CF_API_TOKEN (or CLOUDFLARE_ACCOUNT_ID + "
-        "CLOUDFLARE_API_TOKEN) in GitHub Secrets."
+        "Failed to AI-generate scene image via Gemini Image, Cloudflare FLUX.2-dev, Pollinations, "
+        "and AI Horde (stock photos disabled). Verify GEMINI_API_KEY or CF_ACCOUNT_ID + CF_API_TOKEN "
+        "in GitHub Secrets."
     )
 
 
@@ -1679,11 +1879,261 @@ def synthesize_african_cinematic_score(out_mp3: Path, duration_sec: int = 32) ->
     return None
 
 
+LYRIA_COMPOSER_SYSTEM_INSTRUCTION = """You are a film composer and sound director creating background music prompts for Google's Lyria music generator. Your tracks will play underneath spoken narration for YouTube African folktale videos.
+
+For the given story block, output a valid JSON object containing:
+- "mood": 2-3 emotional adjectives (e.g., "warm, nostalgic, mysterious", "tense, suspenseful, ominous", "peaceful, triumphant, heartfelt")
+- "bpm": an integer between 60 and 120 matching the story pacing
+- "lyria_prompt": A single descriptive prompt following this exact formula:
+  "[Mood] instrumental background score for an African folktale. [Core instruments and playing style]. [Tempo in BPM and gentle rhythmic feel]. [Production feel: warm room reverb / spacious / soft dynamics]. Smooth, consistent background bed designed for spoken narration. Instrumental only, no vocals, no lyrics, no chanting."
+- "negative_prompt": "vocals, singing, lyrics, loud sudden drops, harsh drums, distorted bass, complex distracting melodies"
+- "intensity": a rating from 1/10 (very quiet) to 5/10 (moderate climax)
+
+Rules:
+1. NEVER include vocals, lyrics, or specific real-world artist/song names.
+2. Always match the instruments to the story mood:
+   - Calm / Village Intro: soft kalimba, gentle kora, warm acoustic guitar, light shaker
+   - Mystery / Night / Forest: low wooden flute, soft ambient pad, distant quiet talking drum, airy crickets texture
+   - Tension / Chase / Danger: steady muted djembe pulse, low bowed strings, subtle suspenseful drone
+   - Moral / Happy Ending: warm marimba, gentle kora arpeggios, soft uplifting strings
+3. Keep dynamics smooth so the music never overpowers the narrator's voice.
+Return ONLY the valid JSON object."""
+
+
+def build_fallback_lyria_cue(title: str, narration_sample: str = "") -> dict[str, Any]:
+    """Deterministic film-composer cue following the 4 African folktale mood palettes."""
+    text = f"{title} {narration_sample}".lower()
+    if any(w in text for w in ("chase", "battle", "war", "danger", "betray", "curse", "storm", "monster", "hunter")):
+        mood = "tense, suspenseful, ominous"
+        instruments = "Steady muted djembe pulse, low bowed strings, subtle suspenseful drone"
+        bpm = 96
+        intensity = "4/10"
+    elif any(w in text for w in ("night", "forest", "spirit", "shadow", "secret", "ghost", "moon", "cave", "river", "witch")):
+        mood = "mysterious, atmospheric, haunting"
+        instruments = "Low wooden flute, soft ambient pad, distant quiet talking drum, airy crickets texture"
+        bpm = 74
+        intensity = "2/10"
+    elif any(w in text for w in ("wisdom", "moral", "peace", "celebrat", "love", "gift", "kind", "bless", "forgiv", "homecoming")):
+        mood = "peaceful, triumphant, heartfelt"
+        instruments = "Warm marimba, gentle kora arpeggios, soft uplifting strings"
+        bpm = 84
+        intensity = "3/10"
+    else:
+        mood = "warm, nostalgic, mysterious"
+        instruments = "Soft kalimba, gentle kora, warm acoustic guitar, light shaker"
+        bpm = 80
+        intensity = "2/10"
+
+    lyria_prompt = (
+        f"{mood.capitalize()} instrumental background score for an African folktale. "
+        f"{instruments}. "
+        f"{bpm} BPM with a gentle steady rhythmic feel. "
+        "Warm room reverb, spacious mix, soft dynamics. "
+        "Smooth, consistent background bed designed for spoken narration. "
+        "Instrumental only, no vocals, no lyrics, no chanting."
+    )
+    return {
+        "mood": mood,
+        "bpm": bpm,
+        "lyria_prompt": lyria_prompt,
+        "negative_prompt": LYRIA_NEGATIVE_PROMPT,
+        "intensity": intensity,
+    }
+
+
+def validate_lyria_cue(raw_cue: Any, fallback_cue: dict[str, Any]) -> dict[str, Any]:
+    """Validate and enforce bpm (60-120), intensity (1/10-5/10), negative prompt, and instrumental rules."""
+    if not isinstance(raw_cue, dict):
+        return fallback_cue
+
+    mood = str(raw_cue.get("mood") or fallback_cue["mood"]).strip()
+    mood = re.sub(r"\s+", " ", mood)[:80] or fallback_cue["mood"]
+
+    try:
+        bpm = int(round(float(raw_cue.get("bpm", fallback_cue["bpm"]))))
+    except (TypeError, ValueError):
+        bpm = int(fallback_cue["bpm"])
+    bpm = max(60, min(120, bpm))
+
+    raw_intensity = str(raw_cue.get("intensity") or fallback_cue["intensity"]).strip()
+    match_int = re.search(r"(\d+)", raw_intensity)
+    int_level = int(match_int.group(1)) if match_int else 2
+    int_level = max(1, min(5, int_level))
+    intensity = f"{int_level}/10"
+
+    prompt = str(raw_cue.get("lyria_prompt") or "").strip()
+    prompt = re.sub(r"\s+", " ", prompt)
+    if not prompt:
+        prompt = fallback_cue["lyria_prompt"]
+    # Strip any accidental affirmative mention of vocals/singing/lyrics/chanting before enforcing suffix
+    mandatory_tail = (
+        "Smooth, consistent background bed designed for spoken narration. "
+        "Instrumental only, no vocals, no lyrics, no chanting."
+    )
+    if "no vocals" not in prompt.lower():
+        prompt = f"{prompt.rstrip('. ')}. {mandatory_tail}"
+    elif "no chanting" not in prompt.lower():
+        prompt = f"{prompt.rstrip('. ')}. Instrumental only, no vocals, no lyrics, no chanting."
+
+    return {
+        "mood": mood,
+        "bpm": bpm,
+        "lyria_prompt": prompt[:900],
+        "negative_prompt": LYRIA_NEGATIVE_PROMPT,
+        "intensity": intensity,
+    }
+
+
+def generate_lyria_music_cue(
+    script: dict[str, Any] | None = None,
+    out_json_path: Path | None = None,
+) -> dict[str, Any]:
+    """Use Gemini as a film composer & sound director to create the validated Lyria JSON score cue."""
+    title = str((script or {}).get("video_title") or "African Folktale").strip()
+    narration_parts: list[str] = []
+    for ch in (script or {}).get("chapters") or []:
+        for sc in ch.get("scenes") or []:
+            txt = str(sc.get("narration") or "").strip()
+            if txt:
+                narration_parts.append(txt)
+            if len(narration_parts) >= 4:
+                break
+        if len(narration_parts) >= 4:
+            break
+    narration_sample = " ".join(narration_parts)[:1000]
+    fallback_cue = build_fallback_lyria_cue(title, narration_sample)
+
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not gemini_key:
+        cue = fallback_cue
+    else:
+        try:
+            client = genai.Client(api_key=gemini_key)
+            composer_input = (
+                f"Story title: {title}\n"
+                f"Opening narration excerpt: {narration_sample or title}\n"
+                "Create the single cohesive background music JSON cue for this African folktale."
+            )
+            response = generate_content_with_retry(
+                client=client,
+                contents=composer_input,
+                config=types.GenerateContentConfig(
+                    system_instruction=LYRIA_COMPOSER_SYSTEM_INSTRUCTION,
+                    response_mime_type="application/json",
+                ),
+            )
+            raw_json = strip_json_fences(response.text or "")
+            cue = validate_lyria_cue(json.loads(raw_json) if raw_json else None, fallback_cue)
+        except Exception as exc:
+            print(f"Warning: Lyria cue composer fell back to local mood palette ({exc}).")
+            cue = fallback_cue
+
+    if out_json_path is not None:
+        out_json_path.parent.mkdir(parents=True, exist_ok=True)
+        out_json_path.write_text(json.dumps(cue, indent=2), encoding="utf-8")
+    print(
+        f"Lyria music cue ready: mood='{cue['mood']}', bpm={cue['bpm']}, "
+        f"intensity={cue['intensity']}."
+    )
+    return cue
+
+
+def generate_music_lyria(
+    lyria_cue: dict[str, Any],
+    out_mp3: Path,
+) -> Path | None:
+    """Generate instrumental African folktale score via Google Lyria (lyria-4 on v1beta) using GEMINI_API_KEY."""
+    global _lyria_music_circuit_open
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if (
+        _lyria_music_circuit_open
+        or not gemini_key
+        or not _is_env_enabled("LYRIA_MUSIC_ENABLED", default=True)
+    ):
+        return None
+
+    import base64
+
+    model_name = os.getenv("GEMINI_MUSIC_MODEL", "").strip() or GEMINI_MUSIC_MODEL_DEFAULT
+    full_prompt = (
+        f"{lyria_cue['lyria_prompt']} "
+        f"Avoid: {lyria_cue['negative_prompt']}."
+    )
+
+    try:
+        media_client = genai.Client(
+            api_key=gemini_key,
+            http_options=types.HttpOptions(api_version="v1beta", timeout=300_000),
+        )
+    except Exception:
+        media_client = genai.Client(
+            api_key=gemini_key,
+            http_options={"api_version": "v1beta", "timeout": 300_000},
+        )
+
+    if not hasattr(media_client, "interactions"):
+        print("Gemini SDK does not expose client.interactions for Lyria; using synthesized African score.")
+        _lyria_music_circuit_open = True
+        return None
+
+    print(
+        f"Generating instrumental African folktale score via Google Lyria ({model_name}, "
+        f"bpm={lyria_cue['bpm']}, intensity={lyria_cue['intensity']})..."
+    )
+    try:
+        interaction = media_client.interactions.create(
+            model=model_name,
+            input=full_prompt,
+            response_format={"type": "audio"},
+        )
+        extracted = _extract_interaction_media(interaction, "audio")
+        if not extracted:
+            print(f"Lyria ({model_name}) returned no audio data; falling back to synthesized African score.")
+            return None
+        b64_audio, mime_type = extracted
+        if b64_audio.startswith("data:") and "," in b64_audio:
+            b64_audio = b64_audio.split(",", 1)[1]
+        raw_audio = base64.b64decode(b64_audio)
+        if len(raw_audio) < 4096:
+            return None
+
+        out_mp3.parent.mkdir(parents=True, exist_ok=True)
+        is_wav = "wav" in mime_type.lower() or raw_audio[:4] == b"RIFF"
+        raw_ext = ".wav" if is_wav else ".mp3"
+        raw_path = ensure_confined(out_mp3.with_name(f"{out_mp3.stem}_raw{raw_ext}"), out_mp3.parent)
+        raw_path.write_bytes(raw_audio)
+
+        # Normalize smoothly to -18 LUFS stereo 48kHz MP3 so music stays clean underneath narration
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(raw_path),
+                "-af", "loudnorm=I=-18:TP=-2.0:LRA=9,afade=t=in:st=0:d=1.5",
+                "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                str(out_mp3),
+            ],
+            check=True,
+        )
+        if out_mp3.exists() and out_mp3.stat().st_size > 10000:
+            print(f"Lyria background music ready: {out_mp3.name} ({out_mp3.stat().st_size} bytes)")
+            return out_mp3
+    except Exception as exc:
+        err_str = str(exc)
+        if _is_fatal_gemini_media_error(err_str) or "429" in err_str or "RESOURCE_EXHAUSTED" in err_str.upper():
+            _lyria_music_circuit_open = True
+        print(
+            f"Lyria ({model_name}) unavailable ({err_str[:180]}); "
+            "falling back to synthesized African cinematic score."
+        )
+    return None
+
+
 def ensure_bg_music(
     music_dir: Path,
     fallback_bgm_path: Path,
+    script: dict[str, Any] | None = None,
 ) -> Path | None:
-    """Pick an MP3 from music/, use assets/bg_music.mp3, or synthesize a guaranteed African cinematic score."""
+    """Pick music/*.mp3, fallback bg_music.mp3, generate via Google Lyria, or synthesize African score."""
     local_track = pick_local_music_track(music_dir)
     if local_track is not None:
         print(f"Selected background music track: {local_track}")
@@ -1692,6 +2142,13 @@ def ensure_bg_music(
     if fallback_bgm_path.exists() and fallback_bgm_path.stat().st_size > 1024:
         print(f"Using fallback background music track: {fallback_bgm_path}")
         return fallback_bgm_path
+
+    cue_path = ensure_confined(WORK_DIR / "lyria_music_cue.json", WORK_DIR)
+    lyria_cue = generate_lyria_music_cue(script=script, out_json_path=cue_path)
+    lyria_out = ensure_confined(WORK_DIR / "lyria_african_score.mp3", WORK_DIR)
+    lyria_track = generate_music_lyria(lyria_cue=lyria_cue, out_mp3=lyria_out)
+    if lyria_track is not None:
+        return lyria_track
 
     generated_score = WORK_DIR / "african_cinematic_score.mp3"
     print("Synthesizing warm looping African cinematic soundtrack (kalimba/kora + drone + djembe pulse)...")
@@ -2448,8 +2905,8 @@ def main() -> int:
             "(or provide an optional story.json file)."
         )
     print(
-        "100% free AI pipeline active: Gemini story + Cloudflare FLUX.2-dev (master_hero input_image_0) / "
-        "Pollinations / AI Horde AI images + smooth 30fps cinematic camera motion + African pentatonic score + procedural SFX."
+        "AI pipeline active: Gemini story + Gemini Image / Cloudflare FLUX.2-dev (master_hero reference) / "
+        "Pollinations / AI Horde images + Google Lyria / African pentatonic score + procedural SFX + smooth 30fps motion."
     )
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("ffmpeg and ffprobe must be installed and available on PATH.")
@@ -2658,7 +3115,7 @@ def main() -> int:
         print(f"Generating high-CTR thumbnail.jpg from {thumb_source.name} with hook '{thumb_hook}'...")
         generate_thumbnail_from_image(thumb_source, thumb_hook, THUMBNAIL_FILE)
 
-        bgm_path = ensure_bg_music(MUSIC_DIR, BGM_FILE)
+        bgm_path = ensure_bg_music(MUSIC_DIR, BGM_FILE, script=script)
         print(
             f"Production summary: {len(scene_mp4_files)} AI-generated scenes animated at 30fps, "
             f"{sfx_used_count} SFX cues mixed, bgm={bgm_path.name if bgm_path else 'none'}."
