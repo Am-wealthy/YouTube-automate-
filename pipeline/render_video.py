@@ -57,6 +57,17 @@ SFX_VOLUME = 0.22
 _pexels_circuit_open = False
 _pixabay_circuit_open = False
 _freesound_circuit_open = False
+_edge_tts_circuit_open = False
+_edge_tts_consecutive_failures = 0
+
+EDGE_TTS_BACKUP_VOICES: tuple[str, ...] = (
+    "en-US-AndrewMultilingualNeural",
+    "en-GB-RyanNeural",
+    "en-US-ChristopherNeural",
+    "en-US-BrianNeural",
+    "en-US-GuyNeural",
+    "en-US-JennyNeural",
+)
 
 
 def log(msg: str) -> None:
@@ -670,25 +681,81 @@ def probe_duration(media_path: Path) -> float:
     return max(0.5, float(result.stdout.strip()))
 
 
-async def synthesize_voiceover_with_cues(
+def _build_edge_tts_communicate(edge_tts_mod: Any, text: str, voice: str) -> Any:
+    import inspect
+
+    kwargs: dict[str, Any] = {"text": text, "voice": voice}
+    try:
+        params = inspect.signature(edge_tts_mod.Communicate.__init__).parameters
+        if "max_retries" in params:
+            kwargs["max_retries"] = 2
+        if "retry_delay" in params:
+            kwargs["retry_delay"] = 2.0
+    except Exception:
+        pass
+    return edge_tts_mod.Communicate(**kwargs)
+
+
+def _synthesize_gtts_fallback(text: str, out_mp3: Path) -> bool:
+    """Free HTTPS TTS fallback (zero API key) when Edge-TTS WebSockets are blocked/rate-limited."""
+    try:
+        from gtts import gTTS
+
+        raw_mp3 = out_mp3.with_suffix(".gtts_raw.mp3")
+        tts = gTTS(text=text, lang="en", tld="com", slow=False)
+        tts.save(str(raw_mp3))
+        if not (raw_mp3.is_file() and raw_mp3.stat().st_size > 1024):
+            raw_mp3.unlink(missing_ok=True)
+            return False
+        # Clean slightly faster natural documentary cadence & normalize to 48kHz stereo MP3
+        subprocess.run(
+            [
+                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(raw_mp3),
+                "-af", "atempo=1.08,highpass=f=80",
+                "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+                str(out_mp3),
+            ],
+            check=True,
+        )
+        raw_mp3.unlink(missing_ok=True)
+        return out_mp3.is_file() and out_mp3.stat().st_size > 1024
+    except Exception as exc:
+        log(f"  [TTS fallback error] gTTS failed: {exc}")
+        return False
+
+
+async def _try_edge_tts_single(
+    edge_tts_mod: Any,
     text: str,
     voice: str,
     out_mp3: Path,
 ) -> list[tuple[float, float, str]]:
-    import edge_tts
-
-    communicator = edge_tts.Communicate(text=text, voice=voice)
-    submaker = edge_tts.SubMaker()
+    communicator = _build_edge_tts_communicate(edge_tts_mod, text, voice)
+    submaker = edge_tts_mod.SubMaker()
     cues: list[tuple[float, float, str]] = []
-    with out_mp3.open("wb") as audio_fh:
-        async for chunk in communicator.stream():
-            if chunk.get("type") == "audio":
-                audio_fh.write(chunk["data"])
-            elif chunk.get("type") in ("WordBoundary", "SentenceBoundary"):
-                try:
-                    submaker.feed(chunk)
-                except Exception:
-                    pass
+    tmp_mp3 = out_mp3.with_suffix(".edge.part")
+    bytes_written = 0
+    try:
+        with tmp_mp3.open("wb") as audio_fh:
+            async for chunk in communicator.stream():
+                if chunk.get("type") == "audio":
+                    data = chunk["data"]
+                    audio_fh.write(data)
+                    bytes_written += len(data)
+                elif chunk.get("type") in ("WordBoundary", "SentenceBoundary"):
+                    try:
+                        submaker.feed(chunk)
+                    except Exception:
+                        pass
+        if bytes_written < 1024:
+            tmp_mp3.unlink(missing_ok=True)
+            raise RuntimeError(f"Edge-TTS voice '{voice}' returned insufficient audio bytes ({bytes_written}).")
+        tmp_mp3.replace(out_mp3)
+    except Exception:
+        tmp_mp3.unlink(missing_ok=True)
+        raise
+
     try:
         srt_text = submaker.get_srt() if hasattr(submaker, "get_srt") else submaker.generate_subs()
         for block in re.split(r"\n\s*\n", srt_text.strip()):
@@ -705,6 +772,60 @@ async def synthesize_voiceover_with_cues(
     except Exception:
         cues = []
     return cues
+
+
+async def synthesize_voiceover_with_cues(
+    text: str,
+    voice: str,
+    out_mp3: Path,
+) -> list[tuple[float, float, str]]:
+    """Generate voiceover via Edge-TTS (multi-voice + retries + IP-block breaker) with free gTTS HTTPS fallback."""
+    global _edge_tts_circuit_open, _edge_tts_consecutive_failures
+
+    last_err: Exception | None = None
+    if not _edge_tts_circuit_open:
+        try:
+            import edge_tts
+
+            voices_to_try: list[str] = []
+            for cand in (voice, *EDGE_TTS_BACKUP_VOICES):
+                c = str(cand or "").strip()
+                if c and c not in voices_to_try:
+                    voices_to_try.append(c)
+
+            # Try up to 3 distinct voices with 2 attempts each before switching to gTTS
+            for candidate_voice in voices_to_try[:3]:
+                for attempt in range(1, 3):
+                    try:
+                        cues = await asyncio.wait_for(
+                            _try_edge_tts_single(edge_tts, text, candidate_voice, out_mp3),
+                            timeout=18,
+                        )
+                        _edge_tts_consecutive_failures = 0
+                        await asyncio.sleep(0.5)
+                        return cues
+                    except Exception as exc:
+                        last_err = exc
+                        err_short = str(exc).replace("\n", " ")[:160]
+                        if attempt < 2:
+                            wait_s = 2.0 * attempt
+                            log(f"  [TTS] Edge-TTS '{candidate_voice}' attempt {attempt}/2 failed ({err_short}); retrying in {wait_s:.0f}s...")
+                            await asyncio.sleep(wait_s)
+                        else:
+                            log(f"  [TTS] Edge-TTS '{candidate_voice}' failed ({err_short}); trying next voice...")
+        except Exception as exc:
+            last_err = exc
+
+        _edge_tts_consecutive_failures += 1
+        if _edge_tts_consecutive_failures >= 2:
+            _edge_tts_circuit_open = True
+            log("  [TTS] Edge-TTS appears blocked/rate-limited on this runner IP — switching to free gTTS HTTPS for rest of run.")
+
+    log("  [TTS] Using free gTTS HTTPS fallback for narration...")
+    if _synthesize_gtts_fallback(text, out_mp3):
+        return []
+
+    raise RuntimeError(f"All free TTS providers (Edge-TTS & gTTS) failed. Last Edge-TTS error: {last_err}")
 
 
 def split_caption_lines(narration: str, duration_sec: float, start_offset: float) -> list[tuple[float, float, str]]:
@@ -1678,7 +1799,7 @@ def main() -> int:
 
             log(f"[{idx}/{total}] Voiceover ({len(narration.split())} words)...")
             scene_cues = asyncio.run(
-                asyncio.wait_for(synthesize_voiceover_with_cues(narration, args.voice, vo_path), timeout=90)
+                asyncio.wait_for(synthesize_voiceover_with_cues(narration, args.voice, vo_path), timeout=180)
             )
             dur = probe_duration(vo_path)
 

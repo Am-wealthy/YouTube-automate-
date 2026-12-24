@@ -57,6 +57,7 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           pip install -r pipeline/requirements.txt
+          pip install --upgrade edge-tts gTTS
 
       - name: Run documentary pipeline (Gemini script + Pexels -> Pixabay -> Wikimedia Commons + FFmpeg)
         env:
