@@ -27,7 +27,7 @@ function detectSoftwareWebGL(): boolean {
 }
 
 function disposeObject3D(root: THREE.Object3D): void {
-  root.traverse((obj) => {
+  root.traverse((obj: THREE.Object3D) => {
     const mesh = obj as THREE.Mesh;
     if (mesh.geometry && typeof mesh.geometry.dispose === 'function') {
       mesh.geometry.dispose();
@@ -168,22 +168,38 @@ export const ThreeModelProp: React.FC<{
       const resolvedUrl = staticFile(modelPath);
       loader.load(
         resolvedUrl,
-        (gltf) => {
+        (gltf: {scene: THREE.Group}) => {
           if (cancelled || disposed) {
             disposeObject3D(gltf.scene);
             return;
           }
           const model = gltf.scene;
+          // 3-step procedural toon gradient ramp (RGBAFormat for universal SwiftShader/WebGL support)
+          const rampData = new Uint8Array([
+            95, 95, 95, 255,
+            175, 175, 175, 255,
+            255, 255, 255, 255,
+          ]);
+          const toonRamp = new THREE.DataTexture(rampData, 3, 1, THREE.RGBAFormat);
+          toonRamp.minFilter = THREE.NearestFilter;
+          toonRamp.magFilter = THREE.NearestFilter;
+          toonRamp.generateMipmaps = false;
+          toonRamp.needsUpdate = true;
+
           // Normalize flat/toon-friendly shading for crisp mobile readability
-          model.traverse((obj) => {
+          const replacedMaterials = new Set<THREE.Material>();
+          model.traverse((obj: THREE.Object3D) => {
             const mesh = obj as THREE.Mesh;
             if (mesh.isMesh && mesh.material) {
               const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-              const converted = mats.map((m) => {
+              const converted = mats.map((m: THREE.Material) => {
                 const std = m as THREE.MeshStandardMaterial;
                 if (std.isMeshStandardMaterial && !std.map) {
+                  replacedMaterials.add(m);
                   return new THREE.MeshToonMaterial({
                     color: std.color ? std.color.clone() : new THREE.Color(accent),
+                    gradientMap: toonRamp,
+                    side: THREE.DoubleSide,
                   });
                 }
                 return m;
@@ -191,14 +207,21 @@ export const ThreeModelProp: React.FC<{
               mesh.material = Array.isArray(mesh.material) ? converted : converted[0];
             }
           });
+          replacedMaterials.forEach((m) => m.dispose());
 
-          // Auto-center & normalize bounding box to ~1.75 units
+          // Auto-center & normalize bounding box to ~1.75 units (reject degenerate bounds)
           const box = new THREE.Box3().setFromObject(model);
           const center = new THREE.Vector3();
           const dims = new THREE.Vector3();
           box.getCenter(center);
           box.getSize(dims);
-          const maxDim = Math.max(dims.x, dims.y, dims.z, 0.001);
+          const maxDim = Math.max(dims.x, dims.y, dims.z);
+          if (!Number.isFinite(maxDim) || maxDim < 0.001) {
+            toonRamp.dispose();
+            disposeObject3D(model);
+            failGracefully(new Error('Degenerate or non-finite 3D bounding box'));
+            return;
+          }
           const normScale = 1.75 / maxDim;
           model.position.sub(center);
           model.scale.setScalar(normScale);

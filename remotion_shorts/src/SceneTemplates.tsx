@@ -36,6 +36,89 @@ function formatCounter(val: number, target: number): string {
   return Math.round(val).toLocaleString('en-US');
 }
 
+const Silhouette2DFallback: React.FC<{
+  size: number;
+  accent: string;
+  imgSrc: string | null;
+}> = ({size, accent, imgSrc}) => {
+  return (
+    <div
+      style={{
+        position: 'relative',
+        width: size,
+        height: size,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+      }}
+    >
+      {/* Concentric rim halo */}
+      <div
+        style={{
+          position: 'absolute',
+          width: size * 0.94,
+          height: size * 0.94,
+          borderRadius: '50%',
+          background: `radial-gradient(circle, ${accent}30 0%, rgba(15, 23, 42, 0.85) 68%, transparent 100%)`,
+          border: `6px solid ${accent}88`,
+        }}
+      />
+      {/* Clean geometric human silhouette emblem (no procedural 3D anatomy) */}
+      <svg
+        viewBox="0 0 240 240"
+        style={{
+          width: size * 0.78,
+          height: size * 0.78,
+          position: 'relative',
+          filter: 'drop-shadow(0 14px 20px rgba(0,0,0,0.45))',
+        }}
+      >
+        <circle cx="120" cy="120" r="102" fill="#0F172A" stroke={accent} strokeWidth="7" />
+        <path
+          d="M42 204 C48 156, 78 136, 120 136 C162 136, 192 156, 198 204 Z"
+          fill="#E2E8F0"
+          stroke="#0F172A"
+          strokeWidth="6"
+        />
+        <circle cx="120" cy="88" r="36" fill="#E2E8F0" stroke="#0F172A" strokeWidth="6" />
+        <path
+          d="M90 156 L120 184 L150 156"
+          fill="none"
+          stroke={accent}
+          strokeWidth="8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+      {/* Paired motif badge in lower-right corner */}
+      {imgSrc ? (
+        <div
+          style={{
+            position: 'absolute',
+            right: size * 0.04,
+            bottom: size * 0.04,
+            width: size * 0.34,
+            height: size * 0.34,
+            borderRadius: '50%',
+            backgroundColor: '#1E293B',
+            border: `6px solid ${accent}`,
+            boxShadow: '0 8px 0 #0F172A',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 10,
+          }}
+        >
+          <Img
+            src={imgSrc}
+            style={{width: '100%', height: '100%', objectFit: 'contain'}}
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
 const MotifVisual: React.FC<{
   beat: ShortBeat;
   accent: string;
@@ -46,7 +129,13 @@ const MotifVisual: React.FC<{
   const imgSrc =
     beat.asset_data_url || (beat.asset_path ? staticFile(beat.asset_path) : null);
 
-  const twoDFallback = loopSrc ? (
+  const isSilhouetteFallback =
+    beat.asset_source === 'rig_missing_silhouette_2d' ||
+    (Boolean(beat.is_human_beat) && !beat.model_path);
+
+  const twoDFallback = isSilhouetteFallback ? (
+    <Silhouette2DFallback size={size} accent={accent} imgSrc={imgSrc} />
+  ) : loopSrc ? (
     <OffthreadVideo
       src={loopSrc}
       muted

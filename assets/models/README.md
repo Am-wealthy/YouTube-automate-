@@ -14,4 +14,4 @@ Place optional local `.glb` / `.gltf` models here and register them in `manifest
   ]
 }
 ```
-If a model is missing or WebGL is unavailable on a CPU-only runner, Shorts automatically fall back to the 2D layered SVG/CSS scene templates.
+If a non-human prop/diagram model is missing, the Shorts pipeline automatically builds and validates a deterministic low-poly `.glb` under `generated/` (cached by SHA-256 hash). If a human/character beat has no rigged template in `../rigs/` or WebGL is unavailable on a CPU-only runner, Shorts fall back cleanly to 2D layered SVG/CSS silhouette/motif scene templates.

@@ -43,11 +43,13 @@ from generate_short_script import (
     load_motif_manifest,
     normalize_camera_move,
     normalize_layout,
+    normalize_prop_kind,
     normalize_sfx,
     normalize_transition,
     resolve_motif_id,
     validate_model_id,
 )
+from procedural_props import resolve_beat_3d_asset
 from render_video import (
     ApiCache,
     _is_valid_audio_file,
@@ -353,12 +355,20 @@ def write_short_credits(
             cc_by_lines.append(
                 f"- Loop '{lid}': {info.get('title', lid)} — {info.get('author', 'Unknown')} ({info.get('license', 'CC')})"
             )
+    used_procedural: list[str] = []
     for mdid in sorted(set(used_models)):
+        if mdid.startswith("proc_"):
+            used_procedural.append(mdid)
+            continue
         info = models_map.get(mdid)
         if isinstance(info, dict):
             cc_by_lines.append(
                 f"- 3D Model '{mdid}': {info.get('title', mdid)} — {info.get('author', 'Unknown')} ({info.get('license', 'CC')})"
             )
+    if used_procedural:
+        cc_by_lines.append(
+            f"- Procedural 3D Props ({len(used_procedural)}): generated locally via deterministic glTF 2.0 builder (CC0-1.0, Original)"
+        )
 
     lines.extend(["", "VISUAL ASSETS & CC-BY ATTRIBUTIONS:"])
     if cc_by_lines:
@@ -555,6 +565,8 @@ def main() -> int:
     parser.add_argument("--motifs-dir", default="assets/motifs", help="Local motif SVGs/PNGs + manifest.json")
     parser.add_argument("--loops-dir", default="assets/loops", help="Optional local pre-baked .mp4/.webm loops")
     parser.add_argument("--models-dir", default="assets/models", help="Optional local CC0/CC-BY 3D models")
+    parser.add_argument("--rigs-dir", default="assets/rigs", help="Optional local rigged human/character .glb/.gltf templates")
+    parser.add_argument("--generated-models-dir", default="", help="Optional cache dir for procedural .glb props (default: <models-dir>/generated)")
     parser.add_argument("--music-dir", default="assets/music", help="Local instrumental music beds")
     parser.add_argument("--sfx-dir", default="assets/sfx", help="Local transition SFX one-shots")
     parser.add_argument("--credits-manifest", default="assets/credits_manifest.json", help="Attribution manifest JSON")
@@ -576,6 +588,12 @@ def main() -> int:
     motifs_dir = Path(args.motifs_dir).resolve()
     loops_dir = Path(args.loops_dir).resolve()
     models_dir = Path(args.models_dir).resolve()
+    rigs_dir = Path(args.rigs_dir).resolve()
+    generated_models_dir = (
+        Path(args.generated_models_dir).resolve()
+        if str(args.generated_models_dir).strip()
+        else (models_dir / "generated")
+    )
     music_dir = Path(args.music_dir).resolve()
     sfx_dir = Path(args.sfx_dir).resolve()
     remotion_dir = Path(args.remotion_dir).resolve()
@@ -604,11 +622,13 @@ def main() -> int:
 
     models_manifest = load_models_manifest(models_dir / "manifest.json")
 
-    # Pre-resolve local motifs, optional 3D models, layouts & assets (zero stock-media API calls)
+    # Pre-resolve local motifs, 3D models (local -> rigs -> procedural prop builder -> 2D fallback)
     resolved_preview: list[dict[str, Any]] = []
     used_motifs: list[str] = []
     used_loops: list[str] = []
     used_models: list[str] = []
+    asset_source_counts: dict[str, int] = {}
+    procedural_cache_hits = 0
     prev_layout = ""
     for idx, b in enumerate(raw_beats):
         narration = str(b.get("narration") or "").strip()
@@ -616,7 +636,10 @@ def main() -> int:
             continue
         label = str(b.get("onscreen_label") or "").strip()
         mid = resolve_motif_id(str(b.get("motif_id") or ""), narration, label, motif_manifest)
-        model_id = validate_model_id(str(b.get("model_id") or ""), models_manifest)
+        validated_manifest_model = validate_model_id(str(b.get("model_id") or ""), models_manifest)
+        raw_model_hint = validated_manifest_model or str(b.get("model_id") or "").strip()
+        prop_kind_hint = normalize_prop_kind(b.get("prop_kind"))
+        is_human_hint = bool(b.get("is_human") is True)
         layout = normalize_layout(b.get("layout"), narration, label, idx, prev_layout=prev_layout)
         prev_layout = layout
         camera_move = normalize_camera_move(b.get("camera_move"), layout, idx)
@@ -624,24 +647,62 @@ def main() -> int:
         tr = normalize_transition(b.get("transition"), idx)
         sfx = normalize_sfx(b.get("sfx_tag"), tr)
         asset_info = _find_local_motif_asset(mid, motif_manifest, motifs_dir, loops_dir, models_dir)
-        model_file: Path | None = None
-        if model_id:
-            cand_model = models_dir / model_id
-            if cand_model.is_file() and cand_model.stat().st_size > 0:
-                model_file = cand_model
-        elif asset_info["model_file"]:
-            model_file = asset_info["model_file"]
-            model_id = model_file.name
+
+        prop_spec = {
+            "model_id": raw_model_hint,
+            "motif_id": mid,
+            "prop_kind": prop_kind_hint,
+            "is_human": is_human_hint,
+            "layout": layout,
+            "narration": narration,
+            "onscreen_label": label,
+            "accent_color": asset_info["accent_color"],
+        }
+        res_3d = resolve_beat_3d_asset(
+            spec=prop_spec,
+            models_dir=models_dir,
+            rigs_dir=rigs_dir,
+            generated_cache_dir=generated_models_dir,
+        )
+        model_file: Path | None = res_3d.get("model_file")
+        resolved_model_id = str(res_3d.get("model_id") or "")
+        asset_source = str(res_3d.get("asset_source") or "motif_2d_fallback")
+        asset_source_counts[asset_source] = asset_source_counts.get(asset_source, 0) + 1
+        if asset_source == "procedural_glb" and res_3d.get("cache_hit"):
+            procedural_cache_hits += 1
+
+        mesh_stats = res_3d.get("mesh_stats") or {}
+        if asset_source == "procedural_glb":
+            log(
+                f"  [prop #{idx + 1}] procedural_glb kind='{res_3d.get('prop_kind')}' "
+                f"hash={res_3d.get('prop_hash')} cache_hit={res_3d.get('cache_hit')} "
+                f"verts={mesh_stats.get('vertices')} tris={mesh_stats.get('triangles')} "
+                f"bbox={mesh_stats.get('bbox_size')}"
+            )
+        elif asset_source == "local_model" or asset_source == "local_rig":
+            log(
+                f"  [prop #{idx + 1}] {asset_source}='{resolved_model_id}' "
+                f"verts={mesh_stats.get('vertices')} tris={mesh_stats.get('triangles')}"
+            )
+        else:
+            log(f"  [prop #{idx + 1}] {asset_source}: {res_3d.get('reason')}")
+
         used_motifs.append(mid)
         if asset_info["loop_file"]:
             used_loops.append(mid)
         if model_file is not None:
-            used_models.append(model_id or model_file.name)
+            used_models.append(resolved_model_id or model_file.name)
         resolved_preview.append({
             "beat_number": len(resolved_preview) + 1,
             "narration": narration,
-            "model_id": model_id if model_file is not None else "",
+            "model_id": resolved_model_id if model_file is not None else "",
             "model_file": model_file,
+            "asset_source": asset_source,
+            "is_human_beat": bool(res_3d.get("is_human_beat")),
+            "prop_kind": res_3d.get("prop_kind") or "",
+            "prop_hash": res_3d.get("prop_hash") or "",
+            "cache_hit": bool(res_3d.get("cache_hit")),
+            "mesh_stats": mesh_stats,
             "motif_id": mid,
             "layout": layout,
             "camera_move": camera_move,
@@ -673,6 +734,13 @@ def main() -> int:
                 "beat_number": item["beat_number"],
                 "narration": item["narration"],
                 "model_id": item["model_id"],
+                "model_path": f"assets/models/{item['model_file'].name}" if item["model_file"] is not None else None,
+                "asset_source": item["asset_source"],
+                "is_human_beat": item["is_human_beat"],
+                "prop_kind": item["prop_kind"] or None,
+                "prop_hash": item["prop_hash"] or None,
+                "cache_hit": item["cache_hit"],
+                "mesh_stats": item["mesh_stats"],
                 "motif_id": item["motif_id"],
                 "layout": item["layout"],
                 "camera_move": item["camera_move"],
@@ -716,6 +784,8 @@ def main() -> int:
             "beatCount": len(dry_beats),
             "estimatedDurationSec": round(cursor_f / SHORT_FPS, 2),
             "usedMotifs": sorted(set(used_motifs)),
+            "assetSources": asset_source_counts,
+            "proceduralCacheHits": procedural_cache_hits,
             "remotionDirExists": remotion_dir.is_dir(),
             "npxAvailable": shutil.which("npx") is not None,
             "ffmpegAvailable": shutil.which("ffmpeg") is not None,
@@ -783,6 +853,12 @@ def main() -> int:
                 "narration": item["narration"],
                 "model_id": item["model_id"],
                 "model_path": model_rel_path or None,
+                "asset_source": item["asset_source"],
+                "is_human_beat": item["is_human_beat"],
+                "prop_kind": item["prop_kind"] or None,
+                "prop_hash": item["prop_hash"] or None,
+                "cache_hit": item["cache_hit"],
+                "mesh_stats": item["mesh_stats"],
                 "motif_id": item["motif_id"],
                 "layout": item["layout"],
                 "camera_move": item["camera_move"],
@@ -879,6 +955,8 @@ def main() -> int:
         "durationSec": round(total_dur, 2),
         "beatCount": total_beats,
         "usedMotifs": sorted(set(used_motifs)),
+        "assetSources": asset_source_counts,
+        "proceduralCacheHits": procedural_cache_hits,
         "privacyStatus": args.privacy_status,
     }
 

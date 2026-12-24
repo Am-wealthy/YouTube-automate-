@@ -86,13 +86,13 @@ export const RemotionRoot: React.FC = () => {
       width={DEFAULT_PROPS.width}
       height={DEFAULT_PROPS.height}
       defaultProps={DEFAULT_PROPS}
-      calculateMetadata={({props}) => {
+      calculateMetadata={({props}: {props: BeatsPayload}) => {
         const fps = Number(props.fps) || 30;
         const width = Number(props.width) || 1080;
         const height = Number(props.height) || 1920;
         const beats = Array.isArray(props.beats) ? props.beats : [];
         const computed = beats.reduce(
-          (sum, b) => sum + Math.max(15, Number(b.duration_frames) || 90),
+          (sum: number, b) => sum + Math.max(15, Number(b.duration_frames) || 90),
           0,
         );
         const total = Math.max(30, Number(props.total_frames) || computed || 300);

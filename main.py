@@ -163,6 +163,7 @@ def main() -> int:
             "--motifs-dir", str(ROOT_DIR / "assets" / "motifs"),
             "--loops-dir", str(ROOT_DIR / "assets" / "loops"),
             "--models-dir", str(ROOT_DIR / "assets" / "models"),
+            "--rigs-dir", str(ROOT_DIR / "assets" / "rigs"),
             "--music-dir", str(ROOT_DIR / "assets" / "music"),
             "--sfx-dir", str(ROOT_DIR / "assets" / "sfx"),
             "--credits-manifest", str(ROOT_DIR / "assets" / "credits_manifest.json"),

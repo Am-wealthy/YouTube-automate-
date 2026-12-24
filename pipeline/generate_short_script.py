@@ -78,6 +78,7 @@ ALLOWED_TRANSITIONS = ("pop_in", "zoom_in", "slide_up", "morph", "hard_cut")
 ALLOWED_LAYOUTS = ("hero_motion", "split_compare", "meter_stat", "diagram_callout")
 ALLOWED_CAMERA_MOVES = ("dolly_in", "pan", "shake", "float")
 ALLOWED_SFX = ("whoosh", "pop", "impact", "tick", "chime")
+ALLOWED_PROP_KINDS = ("globe", "ring", "gauge", "cutaway", "terrain", "tower", "diagram_cube")
 
 
 def log(msg: str) -> None:
@@ -144,6 +145,13 @@ def normalize_camera_move(raw: Any, layout: str, index: int) -> str:
     if layout == "split_compare":
         return "pan"
     return ALLOWED_CAMERA_MOVES[index % len(ALLOWED_CAMERA_MOVES)]
+
+
+def normalize_prop_kind(raw: Any) -> str:
+    cleaned = re.sub(r"[\s-]+", "_", str(raw or "").strip().lower()).strip("_")
+    if cleaned in ALLOWED_PROP_KINDS:
+        return cleaned
+    return ""
 
 
 def resolve_motif_id(
@@ -338,6 +346,8 @@ STRICT RULES:
    - Keep `onscreen_label` optional, 2-4 crisp words (stats, numbers, key terms) — leave empty on roughly half the beats so visuals breathe.
    - `layout` must be one of: "hero_motion", "split_compare", "meter_stat", "diagram_callout" (vary across consecutive beats).
    - `camera_move` must be one of: "dolly_in", "pan", "shake", "float".
+   - Optional `prop_kind` for missing non-human props/diagrams: one of ["globe", "ring", "gauge", "cutaway", "terrain", "tower", "diagram_cube"] or "" (NEVER ask for procedural human anatomy).
+   - Optional `is_human`: true if the beat's main subject is a human/character (pipeline checks ./assets/rigs/ or falls back to a clean 2D silhouette scene); otherwise false.
    - Provide optional `scene_data`:
      - For `meter_stat`: {{"stat_value": 1000, "stat_unit": "MPH"}}
      - For `split_compare`: {{"compare_left_label": "BEFORE", "compare_left_value": "STILL", "compare_right_label": "AFTER", "compare_right_value": "1,000 MPH"}}
@@ -358,6 +368,8 @@ Output valid JSON ONLY (no markdown fences, no commentary) with this exact struc
     {{
       "narration": "If you froze time for one second, air would turn solid.",
       "model_id": "",
+      "prop_kind": "globe",
+      "is_human": false,
       "motif_id": "clock",
       "layout": "hero_motion",
       "camera_move": "dolly_in",
@@ -392,6 +404,8 @@ def normalize_short_script(
         label = clean_onscreen_label(b.get("onscreen_label"))
         motif_id = resolve_motif_id(str(b.get("motif_id") or ""), narration, label, manifest)
         model_id = validate_model_id(str(b.get("model_id") or ""), m_list)
+        prop_kind = normalize_prop_kind(b.get("prop_kind"))
+        is_human = bool(b.get("is_human") is True)
         layout = normalize_layout(b.get("layout"), narration, label, idx, prev_layout=prev_layout)
         prev_layout = layout
         camera_move = normalize_camera_move(b.get("camera_move"), layout, idx)
@@ -402,6 +416,8 @@ def normalize_short_script(
             "beat_number": len(beats) + 1,
             "narration": narration,
             "model_id": model_id,
+            "prop_kind": prop_kind,
+            "is_human": is_human,
             "motif_id": motif_id,
             "layout": layout,
             "camera_move": camera_move,

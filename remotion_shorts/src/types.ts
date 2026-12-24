@@ -37,18 +37,42 @@ export interface SceneData {
   callout_subtext?: string;
 }
 
+export type AssetSource =
+  | 'local_model'
+  | 'local_rig'
+  | 'procedural_glb'
+  | 'rig_missing_silhouette_2d'
+  | 'invalid_model_2d_fallback'
+  | 'motif_2d_fallback';
+
+export interface MeshValidationStats {
+  valid?: boolean;
+  vertices?: number;
+  triangles?: number;
+  bbox_min?: number[];
+  bbox_max?: number[];
+  bbox_size?: number[];
+  bytes?: number;
+}
+
 export interface ShortBeat {
   beat_number: number;
   narration: string;
   motif_id: string;
   model_id?: string;
-  model_path?: string;
+  model_path?: string | null;
+  asset_source?: AssetSource;
+  is_human_beat?: boolean;
+  prop_kind?: string | null;
+  prop_hash?: string | null;
+  cache_hit?: boolean;
+  mesh_stats?: MeshValidationStats;
   camera_move?: CameraMove;
   layout?: LayoutTemplate;
   scene_data?: SceneData;
   asset_path?: string;
   asset_data_url?: string;
-  loop_path?: string;
+  loop_path?: string | null;
   accent_color?: string;
   onscreen_label?: string;
   transition: TransitionType;

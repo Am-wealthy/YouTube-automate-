@@ -67,6 +67,7 @@ jobs:
         with:
           path: |
             remotion_shorts/node_modules
+            assets/models/generated
             ~/.cache/remotion
             ~/.cache/ms-playwright
           key: remotion-shorts-${{ runner.os }}-${{ hashFiles('remotion_shorts/package.json') }}
