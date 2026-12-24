@@ -7,6 +7,15 @@ on:
         description: "Override videos per day (1-3)"
         required: false
         default: ""
+      topic:
+        description: "Optional specific topic (e.g. '5 Terrifying Places in the World' or 'Most Beautiful Places in Korea')"
+        required: false
+        default: ""
+      test_render:
+        description: "Fast smoke-test render on first 3 scenes only (recommended first run)"
+        type: boolean
+        required: false
+        default: false
       dry_run:
         description: "Run pipeline validation only without uploading"
         type: boolean
@@ -67,11 +76,11 @@ jobs:
           cache: "pip"
           cache-dependency-path: pipeline/requirements.txt
 
-      - name: Install FFmpeg
+      - name: Install FFmpeg and fonts
         if: steps.config.outputs.enabled == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
 
       - name: Install Python pipeline dependencies
         if: steps.config.outputs.enabled == 'true'
@@ -81,41 +90,65 @@ jobs:
         if: steps.config.outputs.enabled == 'true'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           YOUTUBE_CATEGORY_ID: ${{ steps.config.outputs.category_id }}
           EDGE_TTS_VOICE: ${{ steps.config.outputs.voice }}
-          BGM_VOLUME: ${{ steps.config.outputs.bgm_volume }}
-          XFADE_DURATION: ${{ steps.config.outputs.xfade }}
+          BGM_VOLUME: "0.17"
+          XFADE_DURATION: "0.45"
         run: |
           COUNT="${{ steps.config.outputs.count }}"
           DRY_RUN="${{ github.event.inputs.dry_run }}"
+          TEST_RENDER="${{ github.event.inputs.test_render }}"
+          TOPIC="${{ github.event.inputs.topic }}"
+          EXTRA_ARGS=""
+          if [ "$TEST_RENDER" = "true" ]; then
+            EXTRA_ARGS="--test-render"
+          fi
           for i in $(seq 1 "$COUNT"); do
             RUN_DIR="output/video_${i}"
             mkdir -p "$RUN_DIR"
-            echo "=== Generating documentary ${i} of ${COUNT} ==="
-            python3 pipeline/generate_script.py \
-              --config config/channel_config.json \
-              --past-titles-file data/published_titles.json \
-              --out "${RUN_DIR}/script.json" \
-              --model gemini-2.5-flash
+            echo "=== Generating video ${i} of ${COUNT} ==="
+            if [ -n "$TOPIC" ]; then
+              python3 pipeline/generate_script.py \
+                --topic "$TOPIC" \
+                --past-titles-file data/published_titles.json \
+                --out "${RUN_DIR}/script.json" \
+                --model gemini-helium
+            else
+              python3 pipeline/generate_script.py \
+                --config config/channel_config.json \
+                --past-titles-file data/published_titles.json \
+                --out "${RUN_DIR}/script.json" \
+                --model gemini-helium
+            fi
 
             if [ "$DRY_RUN" = "true" ]; then
               python3 pipeline/render_video.py \
                 --script "${RUN_DIR}/script.json" \
                 --output-dir "$RUN_DIR" \
+                --assets-dir build_assets \
+                --music-dir assets/music \
+                --resolution 1920x1080 \
+                $EXTRA_ARGS \
                 --dry-run
             else
               python3 pipeline/render_video.py \
                 --script "${RUN_DIR}/script.json" \
                 --output-dir "$RUN_DIR" \
+                --assets-dir build_assets \
+                --music-dir assets/music \
+                --resolution 1920x1080 \
+                $EXTRA_ARGS \
                 --upload
             fi
           done
 
-      - name: Archive generated scripts, timestamps, and logs
+      - name: Archive generated scripts, credits, captions, and logs
         if: steps.config.outputs.enabled == 'true' && always()
         uses: actions/upload-artifact@v4
         with:
@@ -124,5 +157,7 @@ jobs:
             output/**/script.json
             output/**/chapters.json
             output/**/description.txt
+            output/**/credits.txt
+            output/**/captions.srt
             output/**/result.json
           retention-days: 14
