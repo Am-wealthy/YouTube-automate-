@@ -1,0 +1,175 @@
+{
+  "version": "1.0",
+  "default_motif": "lightbulb",
+  "palette": {
+    "bg_primary": "#0B1120",
+    "bg_secondary": "#162036",
+    "surface": "#1E293B",
+    "stroke": "#0F172A",
+    "text_primary": "#F8FAFC",
+    "text_muted": "#CBD5E1",
+    "accent": "#FACC15"
+  },
+  "motifs": [
+    {
+      "id": "earth",
+      "label": "Planet & World",
+      "file": "earth.svg",
+      "category": "science",
+      "accent_color": "#38BDF8",
+      "keywords": ["earth", "world", "planet", "globe", "climate", "ocean", "gravity", "continent", "space", "global", "population"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "brain",
+      "label": "Mind & Psychology",
+      "file": "brain.svg",
+      "category": "psychology",
+      "accent_color": "#F472B6",
+      "keywords": ["brain", "mind", "think", "memory", "decision", "psychology", "neuron", "human", "imagine", "sleep", "dream", "focus", "habit", "perception"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "clock",
+      "label": "Time & Speed",
+      "file": "clock.svg",
+      "category": "time",
+      "accent_color": "#F59E0B",
+      "keywords": ["time", "clock", "second", "minute", "hour", "year", "history", "future", "wait", "countdown", "delay", "instant", "century", "age"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "lightning",
+      "label": "Energy & Shock",
+      "file": "lightning.svg",
+      "category": "physics",
+      "accent_color": "#FACC15",
+      "keywords": ["lightning", "energy", "power", "electric", "spark", "volt", "speed", "fast", "shock", "burst", "instant", "surge", "impact", "force"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "atom",
+      "label": "Science & Physics",
+      "file": "atom.svg",
+      "category": "science",
+      "accent_color": "#A78BFA",
+      "keywords": ["atom", "quantum", "molecule", "particle", "physics", "chemistry", "science", "cell", "matter", "nuclear", "wave", "element"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "magnifying_glass",
+      "label": "Clue & Mystery",
+      "file": "magnifying_glass.svg",
+      "category": "mystery",
+      "accent_color": "#38BDF8",
+      "keywords": ["search", "clue", "mystery", "look", "zoom", "investigate", "evidence", "hidden", "secret", "discover", "detail", "proof", "observe", "pattern"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "shield",
+      "label": "Defense & Safety",
+      "file": "shield.svg",
+      "category": "survival",
+      "accent_color": "#3B82F6",
+      "keywords": ["shield", "protect", "safe", "armor", "immune", "defense", "survive", "guard", "barrier", "block", "prevent", "system"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "flame",
+      "label": "Heat & Reaction",
+      "file": "flame.svg",
+      "category": "physics",
+      "accent_color": "#F97316",
+      "keywords": ["fire", "flame", "heat", "burn", "temperature", "hot", "star", "sun", "lava", "explosion", "fuel", "oxygen", "melt"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "compass",
+      "label": "Direction & Choice",
+      "file": "compass.svg",
+      "category": "exploration",
+      "accent_color": "#F59E0B",
+      "keywords": ["compass", "direction", "map", "north", "path", "navigate", "lost", "journey", "travel", "location", "choice", "explore"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "scale",
+      "label": "Balance & Tradeoff",
+      "file": "scale.svg",
+      "category": "logic",
+      "accent_color": "#34D399",
+      "keywords": ["scale", "balance", "compare", "weight", "cost", "value", "fair", "law", "rule", "paradox", "ratio", "tradeoff", "equal", "heavy"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "rocket",
+      "label": "Space & Launch",
+      "file": "rocket.svg",
+      "category": "space",
+      "accent_color": "#EF4444",
+      "keywords": ["rocket", "space", "orbit", "launch", "moon", "mars", "velocity", "escape", "altitude", "sky", "fly", "boost"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "warning",
+      "label": "Danger & Risk",
+      "file": "warning.svg",
+      "category": "alert",
+      "accent_color": "#FACC15",
+      "keywords": ["warning", "danger", "risk", "mistake", "trap", "error", "stop", "alert", "collapse", "fail", "critical", "fatal", "hazard", "problem"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "lightbulb",
+      "label": "Idea & Insight",
+      "file": "lightbulb.svg",
+      "category": "universal",
+      "accent_color": "#FDE047",
+      "keywords": ["idea", "answer", "twist", "insight", "reason", "explain", "solution", "trick", "smart", "question", "why", "truth", "reveal"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "heart",
+      "label": "Body & Pulse",
+      "file": "heart.svg",
+      "category": "biology",
+      "accent_color": "#F43F5E",
+      "keywords": ["heart", "pulse", "blood", "body", "health", "beat", "life", "alive", "emotion", "stress", "fear", "adrenaline", "oxygen"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "graph_up",
+      "label": "Data & Growth",
+      "file": "graph_up.svg",
+      "category": "data",
+      "accent_color": "#34D399",
+      "keywords": ["graph", "chart", "data", "number", "percent", "double", "grow", "increase", "exponential", "math", "stat", "odds", "probability", "million", "billion"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    },
+    {
+      "id": "lock",
+      "label": "Secret & Constraint",
+      "file": "lock.svg",
+      "category": "mystery",
+      "accent_color": "#F59E0B",
+      "keywords": ["lock", "secret", "code", "password", "vault", "limit", "trapped", "sealed", "key", "security", "access", "blocked"],
+      "license": "CC0-1.0",
+      "author": "Channel Original"
+    }
+  ]
+}

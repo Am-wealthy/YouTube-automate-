@@ -1,0 +1,24 @@
+{
+  "description": "Attribution manifest for CC0/CC-BY local motifs, pre-baked loops, 3D models, and music tracks used in Shorts.",
+  "assets": {
+    "earth": { "title": "Planet & World motif (earth.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "brain": { "title": "Mind & Psychology motif (brain.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "clock": { "title": "Time & Speed motif (clock.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "lightning": { "title": "Energy & Shock motif (lightning.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "atom": { "title": "Science & Physics motif (atom.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "magnifying_glass": { "title": "Clue & Mystery motif (magnifying_glass.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "shield": { "title": "Defense & Safety motif (shield.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "flame": { "title": "Heat & Reaction motif (flame.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "compass": { "title": "Direction & Choice motif (compass.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "scale": { "title": "Balance & Tradeoff motif (scale.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "rocket": { "title": "Space & Launch motif (rocket.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "warning": { "title": "Danger & Risk motif (warning.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "lightbulb": { "title": "Idea & Insight motif (lightbulb.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "heart": { "title": "Body & Pulse motif (heart.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "graph_up": { "title": "Data & Growth motif (graph_up.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false },
+    "lock": { "title": "Secret & Constraint motif (lock.svg)", "author": "Channel Original", "license": "CC0-1.0", "requires_attribution": false }
+  },
+  "music": {},
+  "loops": {},
+  "models": {}
+}

@@ -133,10 +133,12 @@ def format_srt_time(seconds: float) -> str:
 
 def escape_drawtext(text: str) -> str:
     cleaned = re.sub(r"[\r\n]+", " ", str(text or "")).strip()
+    # Replace ASCII apostrophes with typographic right quote so FFmpeg's single-quoted
+    # drawtext values can never invert quote state and expose downstream commas (e.g. between(t,0.15,...)).
+    cleaned = cleaned.replace("'", "\u2019")
     return (
         cleaned.replace("\\", "\\\\")
         .replace(":", "\\:")
-        .replace("'", "\\'")
         .replace("%", "\\%")
         .replace(",", "\\,")
         .replace(";", "\\;")
@@ -159,7 +161,7 @@ def escape_subtitles_path(sub_path: Path) -> str:
 
 
 def run_ffmpeg(cmd: list[str], context: str = "ffmpeg") -> None:
-    """Execute FFmpeg and log the exact stderr output on failure."""
+    """Execute FFmpeg and log the exact filter string, command, and stderr output on failure."""
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         stderr_raw = (result.stderr or "").strip()
@@ -167,13 +169,24 @@ def run_ffmpeg(cmd: list[str], context: str = "ffmpeg") -> None:
             stderr_msg = f"{stderr_raw[:1200]}\n... [truncated] ...\n{stderr_raw[-1200:]}"
         else:
             stderr_msg = stderr_raw
+        full_cmd = " ".join(str(part) for part in cmd)
+        filter_notes: list[str] = []
+        for idx, part in enumerate(cmd):
+            if part in ("-vf", "-af", "-filter_complex") and idx + 1 < len(cmd):
+                filter_notes.append(f"{part}: {cmd[idx + 1]}")
+        filter_block = ("\nFilters:\n" + "\n".join(filter_notes)) if filter_notes else ""
         print(
             f"[FFmpeg ERROR in {context}] exit={result.returncode}\n"
-            f"Command: {' '.join(cmd[:12])} ...\n"
+            f"Command: {full_cmd}"
+            f"{filter_block}\n"
             f"Stderr:\n{stderr_msg}",
             file=sys.stderr,
+            flush=True,
         )
-        raise RuntimeError(f"FFmpeg failed during {context} (exit {result.returncode}): {stderr_msg[:800]}")
+        filter_summary = f" | Filters: {' ; '.join(filter_notes)[:500]}" if filter_notes else ""
+        raise RuntimeError(
+            f"FFmpeg failed during {context} (exit {result.returncode}): {stderr_msg[:700]}{filter_summary}"
+        )
 
 
 def find_system_font() -> str | None:
@@ -870,8 +883,8 @@ def _infer_music_mood(music_hint: str, title: str) -> str:
     return "calm documentary ambient"
 
 
-def _is_valid_audio_file(path: Path) -> bool:
-    if not (path.is_file() and path.stat().st_size > 4096):
+def _is_valid_audio_file(path: Path, min_duration: float = 0.5) -> bool:
+    if not (path.is_file() and path.stat().st_size > 1024):
         return False
     try:
         res = subprocess.run(
@@ -890,7 +903,7 @@ def _is_valid_audio_file(path: Path) -> bool:
         info = json.loads(res.stdout or "{}")
         streams = info.get("streams") or []
         dur = float((info.get("format") or {}).get("duration") or 0.0)
-        return len(streams) > 0 and dur >= 0.5
+        return len(streams) > 0 and dur >= min_duration
     except Exception:
         return False
 
@@ -1254,11 +1267,11 @@ def build_chapter_card_filter(
     if show_full_card and chapter_title:
         ttl = escape_drawtext(chapter_title)
         card_dur = min(3.4, max(1.8, duration_sec * 0.75))
-        enable_expr = f"between(t,0.15,{card_dur:.2f})"
+        enable_expr = f"between(t\\,0.15\\,{card_dur:.2f})"
         x_pos = 168 if chapter_label else 48
         parts.append(
             f"drawtext={font_arg}text='{ttl}':fontsize=38:fontcolor=white:"
-            f"box=1:boxcolor=0x0F172A@0.78:boxborderw=16:x={x_pos}:y=40:enable='{enable_expr}'"
+            f"box=1:boxcolor=0x0F172A@0.78:boxborderw=16:x={x_pos}:y=40:enable={enable_expr}"
         )
     return ",".join(parts)
 
@@ -1339,6 +1352,38 @@ def render_scene_segment(
     run_ffmpeg(cmd, context=f"render_scene({out_mp4.name})")
 
 
+def _probe_stream_info(media_path: Path) -> dict[str, Any]:
+    """Return video dimensions (rounded even), audio presence, and duration."""
+    info: dict[str, Any] = {"width": 1920, "height": 1080, "has_audio": False, "duration": 0.5}
+    try:
+        result = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-print_format", "json",
+                "-show_streams", "-show_format", str(media_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        data = json.loads(result.stdout or "{}")
+        streams = data.get("streams") or []
+        for s in streams:
+            stype = s.get("codec_type")
+            if stype == "video":
+                w = int(s.get("width") or 1920)
+                h = int(s.get("height") or 1080)
+                info["width"] = max(2, w - (w % 2))
+                info["height"] = max(2, h - (h % 2))
+            elif stype == "audio":
+                info["has_audio"] = True
+        fmt_dur = (data.get("format") or {}).get("duration")
+        if fmt_dur is not None:
+            info["duration"] = max(0.5, float(fmt_dur))
+    except Exception:
+        info["duration"] = probe_duration(media_path)
+    return info
+
+
 def _concat_demuxer_copy(files: list[Path], out_mp4: Path, work_dir: Path) -> None:
     """Lossless fallback stitcher for already-normalized 1080p@30fps/48kHz-stereo segments."""
     concat_txt = ensure_confined(work_dir / f"{out_mp4.stem}_concat.txt", work_dir)
@@ -1356,6 +1401,53 @@ def _concat_demuxer_copy(files: list[Path], out_mp4: Path, work_dir: Path) -> No
     )
 
 
+def _concat_hard_cut_normalized(files: list[Path], out_mp4: Path, target_w: int, target_h: int) -> None:
+    """Normalized hard-cut concat fallback guaranteeing even dims, yuv420p@30fps, and 48kHz stereo audio."""
+    if len(files) == 1:
+        shutil.copyfile(files[0], out_mp4)
+        return
+    even_w = max(2, target_w - (target_w % 2))
+    even_h = max(2, target_h - (target_h % 2))
+    infos = [_probe_stream_info(p) for p in files]
+    inputs: list[str] = []
+    for p in files:
+        inputs.extend(["-i", str(p)])
+
+    v_norm = (
+        f"scale={even_w}:{even_h}:force_original_aspect_ratio=decrease,"
+        f"pad={even_w}:{even_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS},format=yuv420p,settb=AVTB"
+    )
+    a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    parts: list[str] = []
+    concat_inputs: list[str] = []
+    for i, meta in enumerate(infos):
+        dur = float(meta["duration"])
+        parts.append(f"[{i}:v]{v_norm},setpts=PTS-STARTPTS[cv{i}]")
+        if meta["has_audio"]:
+            parts.append(f"[{i}:a]{a_norm},atrim=0:{dur:.3f},asetpts=PTS-STARTPTS[ca{i}]")
+        else:
+            parts.append(
+                f"anullsrc=channel_layout=stereo:sample_rate=48000:d={dur:.3f},"
+                f"{a_norm},asetpts=PTS-STARTPTS[ca{i}]"
+            )
+        concat_inputs.append(f"[cv{i}][ca{i}]")
+
+    parts.append(f"{''.join(concat_inputs)}concat=n={len(files)}:v=1:a=1[outv][outa]")
+    run_ffmpeg(
+        [
+            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            *inputs,
+            "-filter_complex", ";".join(parts),
+            "-map", "[outv]", "-map", "[outa]",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            str(out_mp4),
+        ],
+        context=f"concat_hard_cut({out_mp4.name})",
+    )
+
+
 def stitch_batch_xfade(
     scene_files: list[Path],
     transitions: list[str],
@@ -1366,18 +1458,32 @@ def stitch_batch_xfade(
     if len(scene_files) == 1:
         shutil.copyfile(scene_files[0], out_mp4)
         return
-    durs = [probe_duration(p) for p in scene_files]
+    infos = [_probe_stream_info(p) for p in scene_files]
+    durs = [float(meta["duration"]) for meta in infos]
+    target_w = max(2, int(infos[0]["width"]) - (int(infos[0]["width"]) % 2))
+    target_h = max(2, int(infos[0]["height"]) - (int(infos[0]["height"]) % 2))
     inputs: list[str] = []
     for p in scene_files:
         inputs.extend(["-i", str(p)])
 
-    # Critical for FFmpeg 6/7: lock BOTH video timebase/fps/pix_fmt AND audio format/layout on EVERY input and AFTER every concat/xfade.
+    # Critical for FFmpeg 6/7: normalize dimensions (even), SAR, fps, pix_fmt, timebase, and 48kHz stereo audio
+    # (with anullsrc fallback for silent clips) on EVERY input and AFTER every concat/xfade.
+    v_in_norm = (
+        f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+        f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={FPS},format=yuv420p,settb=AVTB"
+    )
     v_norm = f"fps={FPS},format=yuv420p,setsar=1,settb=AVTB"
     a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
     parts: list[str] = []
-    for i in range(len(scene_files)):
-        parts.append(f"[{i}:v]{v_norm},setpts=PTS-STARTPTS[in_v{i}]")
-        parts.append(f"[{i}:a]{a_norm},asetpts=PTS-STARTPTS[in_a{i}]")
+    for i, meta in enumerate(infos):
+        parts.append(f"[{i}:v]{v_in_norm},setpts=PTS-STARTPTS[in_v{i}]")
+        if meta["has_audio"]:
+            parts.append(f"[{i}:a]{a_norm},asetpts=PTS-STARTPTS[in_a{i}]")
+        else:
+            parts.append(
+                f"anullsrc=channel_layout=stereo:sample_rate=48000:d={durs[i]:.3f},"
+                f"{a_norm},asetpts=PTS-STARTPTS[in_a{i}]"
+            )
 
     cur_v = "[in_v0]"
     cur_a = "[in_a0]"
@@ -1414,6 +1520,16 @@ def stitch_batch_xfade(
     )
 
 
+def _fallback_hard_cut_stitch(batch: list[Path], out_mp4: Path, work_dir: Path) -> None:
+    """Try normalized hard-cut concat first (safe for mixed/silent clips); fall back to stream-copy concat."""
+    meta = _probe_stream_info(batch[0])
+    try:
+        _concat_hard_cut_normalized(batch, out_mp4, int(meta["width"]), int(meta["height"]))
+    except Exception as exc:
+        log(f"  [stitch fallback] normalized hard-cut concat failed ({str(exc)[:180]}); trying stream-copy concat...")
+        _concat_demuxer_copy(batch, out_mp4, work_dir)
+
+
 def stitch_all_scenes(
     scene_files: list[Path],
     transitions: list[str],
@@ -1425,8 +1541,8 @@ def stitch_all_scenes(
         try:
             stitch_batch_xfade(scene_files, transitions, out_mp4, fade_sec)
         except Exception as exc:
-            log(f"  [stitch fallback] xfade batch failed ({str(exc)[:180]}); falling back to lossless concat...")
-            _concat_demuxer_copy(scene_files, out_mp4, work_dir)
+            log(f"  [stitch fallback] xfade batch failed ({str(exc)[:220]}); falling back to hard-cut concat pass...")
+            _fallback_hard_cut_stitch(scene_files, out_mp4, work_dir)
         return
 
     chunks: list[Path] = []
@@ -1437,8 +1553,8 @@ def stitch_all_scenes(
         try:
             stitch_batch_xfade(batch, batch_tr, chunk_out, fade_sec)
         except Exception as exc:
-            log(f"  [stitch fallback] {chunk_out.name} xfade failed ({str(exc)[:180]}); using lossless concat for chunk...")
-            _concat_demuxer_copy(batch, chunk_out, work_dir)
+            log(f"  [stitch fallback] {chunk_out.name} xfade failed ({str(exc)[:220]}); falling back to hard-cut concat...")
+            _fallback_hard_cut_stitch(batch, chunk_out, work_dir)
         chunks.append(chunk_out)
 
     concat_txt = ensure_confined(work_dir / "concat_list.txt", work_dir)

@@ -1,0 +1,22 @@
+{
+  "name": "remotion-shorts",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local 9:16 animated explainer Shorts renderer using Remotion (zero external video APIs).",
+  "scripts": {
+    "start": "remotion studio",
+    "render": "remotion render ShortMain ../output/short_visual.mp4 --props=../output/beats.json --codec=h264 --pixel-format=yuv420p",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "^4.0.242",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "remotion": "^4.0.242"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.1",
+    "typescript": "^5.7.2"
+  }
+}

@@ -1,22 +1,30 @@
-name: Daily Automated Documentary Video
+name: Daily Automated YouTube Pipeline
 
 on:
   schedule:
-    # Starts daily at 04:30 UTC (05:30 AM WAT / Nigeria time) to finish & upload by ~06:30 AM WAT
+    # Starts daily at 04:30 UTC (05:30 AM WAT / Nigeria time)
     - cron: "30 4 * * *"
   workflow_dispatch:
     inputs:
+      format:
+        description: "Video format: 'long' (16:9 documentary) or 'short' (9:16 local Remotion explainer)"
+        required: true
+        type: choice
+        options:
+          - long
+          - short
+        default: long
       topic_override:
-        description: "Optional topic (e.g. '5 Terrifying Places in the World' or 'Most Beautiful Places in Korea')"
+        description: "Optional topic (e.g. '5 Terrifying Places in the World' or 'What If Gravity Stopped For 1 Second?')"
         required: false
         type: string
       test_render:
-        description: "Fast smoke-test render on first 3 beats only (recommended first run)"
+        description: "Fast smoke-test render on first 3 beats/scenes only (skips live YouTube upload)"
         required: false
         type: boolean
         default: false
       dry_run:
-        description: "Validate script & media config without rendering/uploading"
+        description: "Validate script, assets, and config without rendering or uploading"
         required: false
         type: boolean
         default: false
@@ -35,7 +43,7 @@ concurrency:
 jobs:
   generate-and-upload:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -48,6 +56,24 @@ jobs:
           cache: "pip"
           cache-dependency-path: pipeline/requirements.txt
 
+      - name: Set up Node 20 (for Remotion Shorts)
+        if: inputs.format == 'short'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Cache Remotion node_modules and Chromium browser
+        if: inputs.format == 'short'
+        uses: actions/cache@v4
+        with:
+          path: |
+            remotion_shorts/node_modules
+            ~/.cache/remotion
+            ~/.cache/ms-playwright
+          key: remotion-shorts-${{ runner.os }}-${{ hashFiles('remotion_shorts/package.json') }}
+          restore-keys: |
+            remotion-shorts-${{ runner.os }}-
+
       - name: Install FFmpeg and fonts
         run: |
           sudo apt-get update
@@ -59,9 +85,19 @@ jobs:
           pip install -r pipeline/requirements.txt
           pip install --upgrade edge-tts gTTS
 
-      - name: Run documentary pipeline (Gemini script + Pexels -> Pixabay -> Wikimedia Commons + FFmpeg)
+      - name: Install Remotion Shorts dependencies and Chromium
+        if: inputs.format == 'short'
+        working-directory: remotion_shorts
+        run: |
+          if [ ! -d "node_modules/remotion" ]; then
+            npm install --no-audit --no-fund
+          fi
+          npx remotion browser ensure
+
+      - name: Run YouTube pipeline (${{ inputs.format || 'long' }})
         env:
           PYTHONUNBUFFERED: "1"
+          FORMAT: ${{ inputs.format || 'long' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
@@ -75,7 +111,7 @@ jobs:
           NOTIFY_SUBSCRIBERS_OVERRIDE: ${{ inputs.notify_subscribers }}
           TEST_RENDER: ${{ inputs.test_render }}
           DRY_RUN: ${{ inputs.dry_run }}
-          BGM_VOLUME: "0.17"
+          BGM_VOLUME: ${{ inputs.format == 'short' && '0.14' || '0.17' }}
           XFADE_DURATION: "0.45"
         run: python3 -u main.py
 
@@ -90,18 +126,23 @@ jobs:
             fi
           done
           if ! git diff --cached --quiet; then
-            git commit -m "chore: update published documentary history and state"
+            git commit -m "chore: update published history and state"
             git push
           else
             echo "No state changes to commit."
           fi
 
-      - name: Archive script, captions, credits, description, and result JSON
+      - name: Archive credits, scripts, beats, captions, and rendered test artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: youtube-doc-run-${{ github.run_id }}
+          name: youtube-${{ inputs.format || 'long' }}-run-${{ github.run_id }}
           path: |
+            output/credits.txt
+            output/beats.json
+            output/short_visual.mp4
+            output/**/video.mp4
+            output/**/beats.json
             output/**/script.json
             output/**/chapters.json
             output/**/description.txt
