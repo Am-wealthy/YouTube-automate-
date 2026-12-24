@@ -1168,44 +1168,302 @@ def save_normalized_scene_image(raw_bytes: bytes, out_jpg: Path) -> Path:
     return out_jpg
 
 
+POLLINATIONS_GEN_BASE = "https://gen.pollinations.ai/image/"
+CLOUDFLARE_FLUX_MODEL = "@cf/black-forest-labs/flux-2-dev"
+CLOUDFLARE_MASTER_SIZE = 1024
+CLOUDFLARE_MASTER_REF_MAX_DIM = 512
+CLOUDFLARE_FLUX_STEPS = 20
+AI_HORDE_API_BASE = "https://aihorde.net/api/v2"
+_cf_ai_circuit_open = False
+_pollinations_circuit_open = False
+
+
+def get_cloudflare_credentials() -> tuple[str, str]:
+    """Read Cloudflare Workers AI credentials from env (supports CF_* or CLOUDFLARE_* names)."""
+    account_id = (
+        os.getenv("CF_ACCOUNT_ID", "").strip()
+        or os.getenv("CLOUDFLARE_ACCOUNT_ID", "").strip()
+    )
+    api_token = (
+        os.getenv("CF_API_TOKEN", "").strip()
+        or os.getenv("CLOUDFLARE_API_TOKEN", "").strip()
+    )
+    return account_id, api_token
+
+
 def build_pollinations_url(
     prompt: str,
     seed: int = BASE_IMAGE_SEED,
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
     model: str = POLLINATIONS_MODEL,
+    use_gen_gateway: bool = False,
 ) -> str:
     trimmed = trim_prompt_preserving_suffix(prompt, style_suffix=style_suffix)
     encoded = quote(trimmed, safe="")
+    base = POLLINATIONS_GEN_BASE if use_gen_gateway else POLLINATIONS_IMAGE_BASE
     return (
-        f"{POLLINATIONS_IMAGE_BASE}{encoded}"
+        f"{base}{encoded}"
         f"?width={VIDEO_WIDTH}&height={VIDEO_HEIGHT}&model={model}&enhance=false&nologo=true&seed={seed}"
     )
 
 
-def generate_scene_image(
+def select_main_character(script: dict[str, Any]) -> tuple[str, str] | None:
+    """Pick the primary protagonist from the story's character bible."""
+    characters: dict[str, str] = script.get("characters") or {}
+    if not characters:
+        return None
+    counts: dict[str, int] = {name: 0 for name in characters}
+    for ch in script.get("chapters") or []:
+        for sc in ch.get("scenes") or []:
+            present = {str(n).strip().lower() for n in (sc.get("characters_in_scene") or [])}
+            prompt_lower = str(sc.get("image_prompt") or "").lower()
+            for name in characters:
+                if name.lower() in present or name.lower() in prompt_lower:
+                    counts[name] += 1
+    best_name = max(characters.keys(), key=lambda n: counts.get(n, 0))
+    return best_name, characters[best_name]
+
+
+def build_master_character_prompt(
+    char_name: str,
+    char_desc: str,
+    style_suffix: str = DEFAULT_STYLE_SUFFIX,
+) -> str:
+    """Build the Step 1 neutral front-view portrait prompt from style lock + character bible."""
+    clean_name = strip_forbidden_prompt_words(char_name).strip()
+    clean_desc = strip_forbidden_prompt_words(char_desc).strip().rstrip(".")
+    base = (
+        f"Clean front-view studio portrait of {clean_name}, {clean_desc}, "
+        "centered facing the camera directly, neutral calm expression, head and shoulders clearly visible, "
+        "plain neutral warm light-grey seamless studio background, soft even key lighting, "
+        "sharp facial features, natural hair texture, traditional attire clearly visible, no text, no watermark"
+    )
+    suffix_stripped = style_suffix.lstrip(", ").strip()
+    if suffix_stripped and suffix_stripped.lower() not in base.lower():
+        return f"{base}{style_suffix}"
+    return base
+
+
+def prepare_master_hero_reference_png(
+    raw_bytes: bytes,
+    out_full_png: Path,
+    max_ref_dim: int = CLOUDFLARE_MASTER_REF_MAX_DIM,
+) -> bytes:
+    """Save the 1024x1024 master_hero.png and return a <=512x512 PNG buffer for input_image_0."""
+    from io import BytesIO
+
+    from PIL import ImageOps
+
+    img = Image.open(BytesIO(raw_bytes)).convert("RGB")
+    full_hero = ImageOps.fit(
+        img,
+        (CLOUDFLARE_MASTER_SIZE, CLOUDFLARE_MASTER_SIZE),
+        method=Image.Resampling.LANCZOS,
+    )
+    full_hero.save(out_full_png, format="PNG")
+
+    ref_img = full_hero.copy()
+    ref_img.thumbnail((max_ref_dim, max_ref_dim), Image.Resampling.LANCZOS)
+    ref_buf = BytesIO()
+    ref_img.save(ref_buf, format="PNG")
+    return ref_buf.getvalue()
+
+
+def _parse_cloudflare_image_response(resp: Any) -> bytes | None:
+    """Extract raw image bytes from Cloudflare Workers AI JSON base64 or binary image response."""
+    import base64
+
+    ctype = (resp.headers.get("Content-Type") or "").lower()
+    if ("image/" in ctype or is_valid_image_bytes(resp.content)) and is_valid_image_bytes(resp.content):
+        return resp.content
+
+    data = resp.json()
+    b64_img = ""
+    if isinstance(data, dict):
+        res_obj = data.get("result")
+        if isinstance(res_obj, dict) and isinstance(res_obj.get("image"), str):
+            b64_img = res_obj["image"]
+        elif isinstance(data.get("image"), str):
+            b64_img = data["image"]
+    if b64_img:
+        if "," in b64_img and b64_img.lstrip().startswith("data:"):
+            b64_img = b64_img.split(",", 1)[1]
+        raw_bytes = base64.b64decode(b64_img)
+        if is_valid_image_bytes(raw_bytes):
+            return raw_bytes
+    return None
+
+
+def call_cloudflare_flux2_dev(
+    prompt: str,
+    width: int = VIDEO_WIDTH,
+    height: int = VIDEO_HEIGHT,
+    steps: int = CLOUDFLARE_FLUX_STEPS,
+    reference_image_png: bytes | None = None,
+    max_attempts: int = 4,
+) -> bytes | None:
+    """Invoke Cloudflare Workers AI @cf/black-forest-labs/flux-2-dev via strict multipart/form-data."""
+    global _cf_ai_circuit_open
+    account_id, api_token = get_cloudflare_credentials()
+    if _cf_ai_circuit_open or not account_id or not api_token:
+        return None
+
+    clean_prompt = strip_forbidden_prompt_words(prompt)[:1500]
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{CLOUDFLARE_FLUX_MODEL}"
+    # Intentionally omit Content-Type so requests sets multipart/form-data with its own boundary.
+    headers = {"Authorization": f"Bearer {api_token}"}
+
+    for attempt in range(1, max_attempts + 1):
+        multipart_fields: list[tuple[str, tuple[str | None, Any, ...]]] = [
+            ("prompt", (None, clean_prompt)),
+            ("width", (None, str(int(width)))),
+            ("height", (None, str(int(height)))),
+            ("steps", (None, str(int(steps)))),
+        ]
+        if reference_image_png:
+            multipart_fields.append(
+                ("input_image_0", ("master_hero.png", reference_image_png, "image/png"))
+            )
+        try:
+            resp = requests.post(url, headers=headers, files=multipart_fields, timeout=120)
+            if resp.status_code in (401, 402, 403):
+                print(
+                    f"Cloudflare Workers AI returned HTTP {resp.status_code}; "
+                    "disabling Cloudflare provider for rest of run."
+                )
+                _cf_ai_circuit_open = True
+                return None
+            if resp.status_code == 429:
+                retry_after_hdr = (resp.headers.get("Retry-After") or "").strip()
+                try:
+                    wait_sec = max(5, min(60, int(float(retry_after_hdr))))
+                except ValueError:
+                    wait_sec = min(45, 6 * (2 ** (attempt - 1)))
+                print(
+                    f"Cloudflare FLUX.2-dev rate-limited (429) on attempt {attempt}/{max_attempts}; "
+                    f"waiting {wait_sec}s before retry..."
+                )
+                time.sleep(wait_sec)
+                continue
+            if resp.status_code != 200:
+                print(
+                    f"Cloudflare FLUX.2-dev attempt {attempt}/{max_attempts} returned "
+                    f"HTTP {resp.status_code} ({resp.text[:180]})."
+                )
+                if attempt < max_attempts:
+                    time.sleep(min(30, 4 * attempt))
+                continue
+
+            raw_bytes = _parse_cloudflare_image_response(resp)
+            if raw_bytes:
+                return raw_bytes
+            print(f"Cloudflare FLUX.2-dev attempt {attempt}/{max_attempts} returned unexpected payload.")
+        except Exception as exc:
+            print(f"Cloudflare FLUX.2-dev attempt {attempt}/{max_attempts} failed: {exc}")
+            if attempt < max_attempts:
+                time.sleep(min(30, 4 * attempt))
+    return None
+
+
+def generate_master_character_image(
+    script: dict[str, Any],
+    work_dir: Path,
+    style_suffix: str = DEFAULT_STYLE_SUFFIX,
+) -> tuple[Path, bytes] | tuple[None, None]:
+    """Step 1: Generate 1024x1024 front-view master_hero.png and return (path, 512x512 ref PNG bytes)."""
+    account_id, api_token = get_cloudflare_credentials()
+    if _cf_ai_circuit_open or not account_id or not api_token:
+        return None, None
+
+    main_char = select_main_character(script)
+    if main_char is None:
+        return None, None
+
+    char_name, char_desc = main_char
+    portrait_prompt = build_master_character_prompt(char_name, char_desc, style_suffix=style_suffix)
+    print(
+        f"Step 1 (Master Character): Generating {CLOUDFLARE_MASTER_SIZE}x{CLOUDFLARE_MASTER_SIZE} "
+        f"front-view portrait for '{char_name}' via {CLOUDFLARE_FLUX_MODEL} (steps={CLOUDFLARE_FLUX_STEPS})..."
+    )
+    raw_bytes = call_cloudflare_flux2_dev(
+        prompt=portrait_prompt,
+        width=CLOUDFLARE_MASTER_SIZE,
+        height=CLOUDFLARE_MASTER_SIZE,
+        steps=CLOUDFLARE_FLUX_STEPS,
+        reference_image_png=None,
+    )
+    if not raw_bytes:
+        print("Warning: Master character portrait failed; proceeding without input_image_0 reference.")
+        return None, None
+
+    master_path = ensure_confined(work_dir / "master_hero.png", work_dir)
+    ref_png_bytes = prepare_master_hero_reference_png(raw_bytes, master_path)
+    print(
+        f"Master character portrait saved to {master_path.name} "
+        f"({CLOUDFLARE_MASTER_SIZE}x{CLOUDFLARE_MASTER_SIZE}, ref={len(ref_png_bytes)} bytes PNG)."
+    )
+    return master_path, ref_png_bytes
+
+
+def generate_image_cloudflare_flux(
+    prompt: str,
+    out_jpg: Path,
+    seed: int = BASE_IMAGE_SEED,
+    reference_image_png: bytes | None = None,
+    width: int = VIDEO_WIDTH,
+    height: int = VIDEO_HEIGHT,
+    steps: int = CLOUDFLARE_FLUX_STEPS,
+) -> bool:
+    """Step 2: Generate a scene image via Cloudflare Workers AI FLUX.2-dev (with optional master_hero input_image_0)."""
+    _ = seed  # FLUX.2-dev multipart endpoint uses prompt + input_image_0 reference for consistency.
+    raw_bytes = call_cloudflare_flux2_dev(
+        prompt=prompt,
+        width=width,
+        height=height,
+        steps=steps,
+        reference_image_png=reference_image_png,
+    )
+    if not raw_bytes:
+        return False
+    save_normalized_scene_image(raw_bytes, out_jpg)
+    return True
+
+
+def generate_image_pollinations(
     prompt: str,
     out_jpg: Path,
     seed: int = BASE_IMAGE_SEED,
     style_suffix: str = DEFAULT_STYLE_SUFFIX,
-) -> str:
-    """100% free AI-generated 1280x720 scene image via Pollinations.ai (flux -> turbo, enhance=false; zero stock photos, zero paid keys)."""
-    attempts = (
-        (POLLINATIONS_MODEL, seed),
-        (POLLINATIONS_MODEL, seed),
-        (POLLINATIONS_MODEL, seed + 100),
-        (POLLINATIONS_FALLBACK_MODEL, seed),
-        (POLLINATIONS_FALLBACK_MODEL, seed + 100),
-        (POLLINATIONS_FALLBACK_MODEL, seed + 200),
-    )
-    for attempt_idx, (model_name, attempt_seed) in enumerate(attempts, start=1):
+) -> str | None:
+    """Try Pollinations gen gateway (if POLLINATIONS_API_KEY set) or legacy endpoint with fast auth bailout."""
+    global _pollinations_circuit_open
+    if _pollinations_circuit_open:
+        return None
+
+    api_key = os.getenv("POLLINATIONS_API_KEY", "").strip()
+    if api_key:
+        headers = {"Authorization": f"Bearer {api_key}"}
+        attempts = (
+            (POLLINATIONS_MODEL, seed, True),
+            (POLLINATIONS_FALLBACK_MODEL, seed + 100, True),
+        )
+    else:
+        headers = {}
+        attempts = (
+            (POLLINATIONS_MODEL, seed, False),
+            (POLLINATIONS_FALLBACK_MODEL, seed + 100, False),
+        )
+
+    for attempt_idx, (model_name, attempt_seed, use_gen) in enumerate(attempts, start=1):
         url = build_pollinations_url(
             prompt,
             seed=attempt_seed,
             style_suffix=style_suffix,
             model=model_name,
+            use_gen_gateway=use_gen,
         )
         try:
-            resp = requests.get(url, timeout=90)
+            resp = requests.get(url, headers=headers, timeout=60)
             content_type = (resp.headers.get("Content-Type") or "").lower()
             if (
                 resp.status_code == 200
@@ -1218,13 +1476,158 @@ def generate_scene_image(
                 f"Pollinations ({model_name}) attempt {attempt_idx}/{len(attempts)} returned "
                 f"status={resp.status_code}, bytes={len(resp.content)}."
             )
+            if resp.status_code in (401, 402, 403):
+                print(
+                    f"Pollinations returned HTTP {resp.status_code} (auth/credits required); "
+                    "skipping Pollinations for rest of run and switching to free fallback."
+                )
+                _pollinations_circuit_open = True
+                return None
         except Exception as exc:
             print(f"Pollinations ({model_name}) attempt {attempt_idx}/{len(attempts)} failed: {exc}")
         if attempt_idx < len(attempts):
-            time.sleep(min(20, 4 * attempt_idx))
+            time.sleep(3)
+    return None
+
+
+def generate_image_ai_horde(
+    prompt: str,
+    out_jpg: Path,
+    seed: int = BASE_IMAGE_SEED,
+    max_wait_sec: int = 180,
+) -> bool:
+    """100% free, zero-key anonymous AI image generation fallback via AI Horde (aihorde.net)."""
+    import base64
+
+    horde_key = os.getenv("AI_HORDE_API_KEY", "").strip() or "0000000000"
+    headers = {
+        "apikey": horde_key,
+        "Content-Type": "application/json",
+        "Client-Agent": "youtube-automate:1.0:github-actions",
+    }
+    is_anonymous = horde_key == "0000000000"
+    width, height = (640, 384) if is_anonymous else (768, 448)
+    clean_prompt = strip_forbidden_prompt_words(prompt)[:900]
+    payload = {
+        "prompt": f"{clean_prompt} ### blurry, watermark, text, distorted face, extra limbs, cartoon, anime",
+        "params": {
+            "width": width,
+            "height": height,
+            "steps": 20,
+            "cfg_scale": 7.0,
+            "sampler_name": "k_euler_a",
+            "seed": str(int(seed)),
+            "n": 1,
+        },
+        "nsfw": False,
+        "censor_nsfw": True,
+        "r2": True,
+        "shared": False,
+        "allow_downgrade": True,
+    }
+
+    for submit_attempt in range(1, 3):
+        try:
+            submit = requests.post(
+                f"{AI_HORDE_API_BASE}/generate/async",
+                headers=headers,
+                json=payload,
+                timeout=30,
+            )
+            if submit.status_code == 429:
+                print("AI Horde rate-limited on submit; waiting 15s and retrying...")
+                time.sleep(15)
+                continue
+            if submit.status_code not in (200, 202):
+                print(
+                    f"AI Horde submit attempt {submit_attempt}/2 returned "
+                    f"HTTP {submit.status_code}: {submit.text[:160]}"
+                )
+                time.sleep(5)
+                continue
+            req_id = str((submit.json() or {}).get("id") or "").strip()
+            if not req_id:
+                print("AI Horde returned empty job ID.")
+                continue
+
+            check_url = f"{AI_HORDE_API_BASE}/generate/check/{req_id}"
+            status_url = f"{AI_HORDE_API_BASE}/generate/status/{req_id}"
+            deadline = time.time() + max_wait_sec
+            while time.time() < deadline:
+                time.sleep(6)
+                ck_resp = requests.get(check_url, headers=headers, timeout=30)
+                if ck_resp.status_code == 429:
+                    time.sleep(10)
+                    continue
+                if ck_resp.status_code != 200:
+                    continue
+                ck_data = ck_resp.json() or {}
+                if ck_data.get("faulted"):
+                    print(f"AI Horde job {req_id} faulted; retrying submit...")
+                    break
+                if ck_data.get("done"):
+                    st_resp = requests.get(status_url, headers=headers, timeout=30)
+                    if st_resp.status_code != 200:
+                        continue
+                    st_data = st_resp.json() or {}
+                    gens = st_data.get("generations") or []
+                    if not gens:
+                        break
+                    img_val = str(gens[0].get("img") or "").strip()
+                    if img_val.startswith(("http://", "https://")):
+                        dl = requests.get(img_val, timeout=60)
+                        if dl.status_code == 200 and is_valid_image_bytes(dl.content):
+                            save_normalized_scene_image(dl.content, out_jpg)
+                            return True
+                    elif img_val:
+                        raw_bytes = base64.b64decode(img_val)
+                        if is_valid_image_bytes(raw_bytes):
+                            save_normalized_scene_image(raw_bytes, out_jpg)
+                            return True
+                    break
+        except Exception as exc:
+            print(f"AI Horde attempt {submit_attempt}/2 failed: {exc}")
+            time.sleep(5)
+    return False
+
+
+def generate_scene_image(
+    prompt: str,
+    out_jpg: Path,
+    seed: int = BASE_IMAGE_SEED,
+    style_suffix: str = DEFAULT_STYLE_SUFFIX,
+    reference_image_png: bytes | None = None,
+) -> str:
+    """AI-generated 1280x720 scene image: Cloudflare FLUX.2-dev (with master_hero input_image_0) -> Pollinations -> AI Horde."""
+    if generate_image_cloudflare_flux(
+        prompt=prompt,
+        out_jpg=out_jpg,
+        seed=seed,
+        reference_image_png=reference_image_png,
+        width=VIDEO_WIDTH,
+        height=VIDEO_HEIGHT,
+        steps=CLOUDFLARE_FLUX_STEPS,
+    ):
+        suffix = "+master_hero" if reference_image_png else ""
+        return f"cloudflare:flux-2-dev{suffix}"
+
+    poll_source = generate_image_pollinations(
+        prompt=prompt,
+        out_jpg=out_jpg,
+        seed=seed,
+        style_suffix=style_suffix,
+    )
+    if poll_source:
+        return poll_source
+
+    print("Switching to free zero-key AI Horde image generator...")
+    if generate_image_ai_horde(prompt=prompt, out_jpg=out_jpg, seed=seed):
+        return "ai_horde"
 
     raise RuntimeError(
-        "Failed to AI-generate scene image via Pollinations.ai after 6 retries (stock photos and paid APIs disabled)."
+        "Failed to AI-generate scene image via Cloudflare FLUX.2-dev, Pollinations, and AI Horde "
+        "(stock photos disabled). Set CF_ACCOUNT_ID + CF_API_TOKEN (or CLOUDFLARE_ACCOUNT_ID + "
+        "CLOUDFLARE_API_TOKEN) in GitHub Secrets."
     )
 
 
@@ -2045,8 +2448,8 @@ def main() -> int:
             "(or provide an optional story.json file)."
         )
     print(
-        "100% free AI pipeline active: Gemini story + Pollinations FLUX/Turbo AI images + "
-        "smooth 30fps cinematic camera motion + African pentatonic score + procedural SFX (zero HF/Pixabay)."
+        "100% free AI pipeline active: Gemini story + Cloudflare FLUX.2-dev (master_hero input_image_0) / "
+        "Pollinations / AI Horde AI images + smooth 30fps cinematic camera motion + African pentatonic score + procedural SFX."
     )
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("ffmpeg and ffprobe must be installed and available on PATH.")
@@ -2102,6 +2505,14 @@ def main() -> int:
     sfx_used_count = 0
 
     try:
+        # Step 1 (Master Character): Generate a single 1024x1024 front-view portrait once per story.
+        # Every subsequent scene reuses this exact master_hero reference (never Scene 1 -> Scene 2).
+        _master_hero_path, master_hero_ref_bytes = generate_master_character_image(
+            script=script,
+            work_dir=WORK_DIR,
+            style_suffix=style_suffix,
+        )
+
         for chapter in script["chapters"]:
             chapter_timestamps.append((format_timestamp(elapsed_sec), chapter["chapter_title"]))
             for scene in chapter["scenes"]:
@@ -2148,6 +2559,7 @@ def main() -> int:
                     out_jpg=image_path,
                     seed=scene_seed,
                     style_suffix=style_suffix,
+                    reference_image_png=master_hero_ref_bytes,
                 )
                 print(f"[{scene_counter}/{total_scenes}] Image ready via {source}.")
 
@@ -2165,6 +2577,7 @@ def main() -> int:
                             out_jpg=candidate_exploded,
                             seed=scene_seed,
                             style_suffix=style_suffix,
+                            reference_image_png=master_hero_ref_bytes,
                         )
                         callout_pts = scene.get("callout_points") or []
                         if callout_pts:
@@ -2232,6 +2645,7 @@ def main() -> int:
                     out_jpg=dedicated_thumb_path,
                     seed=BASE_IMAGE_SEED + 999,
                     style_suffix=style_suffix,
+                    reference_image_png=master_hero_ref_bytes,
                 )
                 thumb_source = dedicated_thumb_path
                 print(f"Dedicated thumbnail frame ready via {thumb_origin}.")

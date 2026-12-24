@@ -31,6 +31,10 @@ import {
   getRemoteDashboardState,
   saveRemoteDashboardState,
 } from './server/githubControl.ts';
+import {
+  CloudflareFluxError,
+  generateWithCloudflareFlux2Dev,
+} from './server/cloudflareFlux.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -299,7 +303,14 @@ function isValidScriptId(id: string): boolean {
 }
 
 const app = express();
-app.use(express.json({ limit: '2mb' }));
+const defaultJsonParser = express.json({ limit: '2mb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/images/generate') {
+    next();
+    return;
+  }
+  defaultJsonParser(req, res, next);
+});
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
@@ -707,6 +718,31 @@ app.get('/api/github/runs', async (_req, res) => {
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Failed to load workflow runs.',
+    });
+  }
+});
+
+app.post('/api/images/generate', express.json({ limit: '8mb' }), async (req, res) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const result = await generateWithCloudflareFlux2Dev({
+      mode: body.mode === 'scene' ? 'scene' : body.mode === 'master' ? 'master' : undefined,
+      prompt: typeof body.prompt === 'string' ? body.prompt : '',
+      masterHeroBase64:
+        typeof body.masterHeroBase64 === 'string' ? body.masterHeroBase64 : undefined,
+      width: typeof body.width === 'number' ? body.width : undefined,
+      height: typeof body.height === 'number' ? body.height : undefined,
+      steps: typeof body.steps === 'number' ? body.steps : undefined,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(result);
+  } catch (err) {
+    if (err instanceof CloudflareFluxError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to generate image via Cloudflare Workers AI.',
     });
   }
 });
