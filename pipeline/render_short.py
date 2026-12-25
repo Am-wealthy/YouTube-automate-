@@ -68,6 +68,17 @@ SHORT_HEIGHT = 1920
 SHORT_FPS = 30
 SFX_VOLUME = 0.34
 
+MATTE_EDITORIAL_PALETTE: dict[str, str] = {
+    "bg_primary": "#17161C",
+    "bg_secondary": "#22202A",
+    "surface": "#2A2733",
+    "stroke": "#0D0C10",
+    "text_primary": "#F4EFE6",
+    "text_muted": "#C7C0B4",
+    "accent": "#E07A5F",
+}
+MATTE_EDITORIAL_ACCENTS: tuple[str, ...] = ("#E07A5F", "#F2CC8F", "#81B29A")
+
 
 def _file_to_data_url(path: Path) -> str:
     mime, _ = mimetypes.guess_type(path.name)
@@ -214,11 +225,13 @@ def _select_safe_short_music(
     music_dir: Path,
     credits_manifest: dict[str, Any],
     mood: str,
-    work_dir: Path,
+    work_dir: Path | None = None,
 ) -> tuple[Path | None, dict[str, str] | None, str | None]:
-    """Pull ONLY CC0 / CC-BY / YouTube Audio Library tracks from ./assets/music/ logged in credits_manifest.json.
-    Rejects CC BY-NC-SA and unverified tracks; falls back cleanly to built-in $0 FFmpeg ambient synth.
+    """Pull ONLY verified CC0 / Public Domain / CC-BY / YouTube Audio Library tracks
+    from ./assets/music/ logged in credits_manifest.json.
+    Rejects CC BY-NC-SA, ND, and unlisted tracks. Never generates an FFmpeg synth pulse.
     """
+    del work_dir  # retained for backwards-compatible call signature
     music_meta = credits_manifest.get("music") if isinstance(credits_manifest.get("music"), dict) else {}
     mood_tokens = set(re.findall(r"[a-z]+", mood.lower()))
     safe_candidates: list[tuple[int, str, Path, dict[str, Any]]] = []
@@ -253,38 +266,10 @@ def _select_safe_short_music(
         }
         return chosen, credit, fname
 
-    # Built-in $0 offline fallback: soft procedural ambient bed (zero third-party copyright risk)
-    out_mp3 = work_dir / "short_safe_ambient_bed.mp3"
-    if any(w in mood.lower() for w in ("tense", "dark", "suspense")):
-        expr = "0.20*(0.65*sin(2*PI*73.42*t)+0.35*sin(2*PI*110.0*t))*(0.82+0.18*sin(2*PI*0.14*t))+0.14*sin(2*PI*146.83*t)*exp(-3.0*mod(t,2.0))"
-        lpf = 1050
-    else:
-        expr = "0.20*(0.6*sin(2*PI*130.81*t)+0.4*sin(2*PI*196.0*t))*(0.80+0.20*sin(2*PI*0.16*t))+0.16*sin(2*PI*261.63*t)*exp(-3.6*mod(t,1.6))"
-        lpf = 1450
-    try:
-        run_ffmpeg(
-            [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", f"aevalsrc=exprs='{expr}':s=48000:d=24",
-                "-filter_complex",
-                f"[0:a]lowpass=f={lpf},highpass=f=50,aecho=0.75:0.7:140|260:0.25|0.18,"
-                "afade=t=in:st=0:d=1.0,afade=t=out:st=22.8:d=1.2,"
-                "loudnorm=I=-18:TP=-2.0:LRA=9,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[out]",
-                "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-                str(out_mp3),
-            ],
-            context="synth_safe_short_bgm",
-        )
-        if _is_valid_audio_file(out_mp3, min_duration=1.0):
-            log("Using built-in safe procedural ambient bed (no safe local music track found).")
-            return out_mp3, {
-                "title": f"Procedural ambient bed ({mood})",
-                "author": "Built-in FFmpeg synth",
-                "license": "CC0-1.0 (Original)",
-                "source": "local",
-            }, None
-    except Exception as exc:
-        log(f"  [music] procedural ambient fallback skipped: {exc}")
+    log(
+        "  [music] No verified CC0 / CC BY 4.0 / YouTube Audio Library track found in ./assets/music/; "
+        "mastering clean voiceover + transition SFX only (no FFmpeg synth pulse)."
+    )
     return None, None, None
 
 
@@ -334,7 +319,9 @@ def write_short_credits(
         if music_credit.get("source"):
             lines.append(f"  Source: {music_credit['source']}")
     else:
-        lines.append("- Built-in procedural ambient audio bed (no third-party music used)")
+        lines.append(
+            "- None (clean voiceover + transition SFX only; add a CC0 / CC BY 4.0 / YouTube Audio Library track to ./assets/music/)"
+        )
 
     assets_map = manifest.get("assets") if isinstance(manifest.get("assets"), dict) else {}
     loops_map = manifest.get("loops") if isinstance(manifest.get("loops"), dict) else {}
@@ -500,10 +487,11 @@ def invoke_remotion_render(
     beats_json: Path,
     visual_out_mp4: Path,
     use_swangle: bool = True,
+    gl_mode: str = "",
 ) -> None:
     """Invoke Remotion CLI via subprocess to render 1080x1920@30fps visual video.
-    Uses CPU-safe Angle/SwiftShader WebGL (--gl=swangle) and gracefully retries with
-    webgl_enabled=false (pure 2D layered SVG/CSS templates) if WebGL fails on the runner.
+    Supports GPU backends (e.g. 'angle', 'egl' on Colab T4) and CPU-safe 'swangle'
+    (GitHub Actions), gracefully falling back to webgl_enabled=false pure 2D templates.
     """
     if not remotion_dir.is_dir():
         raise RuntimeError(f"Remotion project directory missing: {remotion_dir}")
@@ -512,7 +500,41 @@ def invoke_remotion_render(
         raise RuntimeError("npx (Node.js) is required to run Remotion Short rendering.")
 
     visual_out_mp4.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
+    effective_gl = str(gl_mode or ("swangle" if use_swangle else "")).strip().lower()
+    attempts: list[str] = []
+    if effective_gl == "egl":
+        attempts = ["egl", "angle", "swangle"]
+    elif effective_gl == "angle":
+        attempts = ["angle", "egl", "swangle"]
+    elif effective_gl:
+        attempts = [effective_gl]
+
+    last_code = 1
+    for mode in attempts:
+        cmd = [
+            npx_bin, "remotion", "render",
+            "ShortMain",
+            str(visual_out_mp4.resolve()),
+            f"--props={beats_json.resolve()}",
+            "--codec=h264",
+            "--pixel-format=yuv420p",
+            f"--gl={mode}",
+        ]
+        log(f"Running Remotion (gl={mode}): {' '.join(cmd)}")
+        proc = subprocess.run(cmd, cwd=str(remotion_dir), text=True)
+        last_code = proc.returncode
+        if last_code == 0 and visual_out_mp4.is_file() and visual_out_mp4.stat().st_size >= 1024:
+            return
+        log(f"  [Remotion fallback] gl={mode} exited with code {last_code}; trying next backend...")
+
+    log("  [Remotion fallback] WebGL render backends failed; retrying with pure 2D layered templates (webgl_enabled=false)...")
+    try:
+        payload = json.loads(beats_json.read_text(encoding="utf-8"))
+        payload["webgl_enabled"] = False
+        beats_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    except Exception as exc:
+        log(f"  [Remotion fallback] Warning updating beats.json: {exc}")
+    fallback_cmd = [
         npx_bin, "remotion", "render",
         "ShortMain",
         str(visual_out_mp4.resolve()),
@@ -520,31 +542,10 @@ def invoke_remotion_render(
         "--codec=h264",
         "--pixel-format=yuv420p",
     ]
-    if use_swangle:
-        cmd.append("--gl=swangle")
-
-    log(f"Running Remotion: {' '.join(cmd)}")
-    proc = subprocess.run(cmd, cwd=str(remotion_dir), text=True)
-    if proc.returncode != 0 and use_swangle:
-        log("  [Remotion fallback] WebGL/swangle render failed; retrying with pure 2D SVG/CSS templates (webgl_enabled=false)...")
-        try:
-            payload = json.loads(beats_json.read_text(encoding="utf-8"))
-            payload["webgl_enabled"] = False
-            beats_json.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        except Exception as exc:
-            log(f"  [Remotion fallback] Warning updating beats.json: {exc}")
-        fallback_cmd = [
-            npx_bin, "remotion", "render",
-            "ShortMain",
-            str(visual_out_mp4.resolve()),
-            f"--props={beats_json.resolve()}",
-            "--codec=h264",
-            "--pixel-format=yuv420p",
-        ]
-        log(f"Running Remotion (2D fallback): {' '.join(fallback_cmd)}")
-        proc = subprocess.run(fallback_cmd, cwd=str(remotion_dir), text=True)
+    log(f"Running Remotion (2D fallback): {' '.join(fallback_cmd)}")
+    proc = subprocess.run(fallback_cmd, cwd=str(remotion_dir), text=True)
     if proc.returncode != 0:
-        raise RuntimeError(f"Remotion render failed with exit code {proc.returncode}.")
+        raise RuntimeError(f"Remotion render failed with exit code {proc.returncode} (last GL exit={last_code}).")
     if not visual_out_mp4.is_file() or visual_out_mp4.stat().st_size < 1024:
         raise RuntimeError(f"Remotion finished without producing a valid output video: {visual_out_mp4}")
 
@@ -575,6 +576,9 @@ def main() -> int:
     parser.add_argument("--bgm-volume", type=float, default=float(os.getenv("BGM_VOLUME", "0.14")))
     parser.add_argument("--max-beats", type=int, default=0, help="Limit render to first N beats (0 = all)")
     parser.add_argument("--test-render", action="store_true", help="Render first 3 beats only")
+    parser.add_argument("--gl-mode", default="", choices=["", "swangle", "angle", "egl"], help="Remotion WebGL backend (use angle/egl on Colab T4 GPU)")
+    parser.add_argument("--no-procedural-props", action="store_true", help="Skip procedural primitive .glb fallback; use only real local .glb/.gltf models or full-frame 2D motion templates")
+    parser.add_argument("--editorial-palette", action="store_true", help="Lock the entire Short to the unified matte editorial palette")
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate temp files")
     parser.add_argument("--category-id", default=os.getenv("YOUTUBE_CATEGORY_ID", "27"))
     parser.add_argument("--privacy-status", default=os.getenv("YOUTUBE_PRIVACY_STATUS", "private"))
@@ -658,12 +662,56 @@ def main() -> int:
             "onscreen_label": label,
             "accent_color": asset_info["accent_color"],
         }
-        res_3d = resolve_beat_3d_asset(
-            spec=prop_spec,
-            models_dir=models_dir,
-            rigs_dir=rigs_dir,
-            generated_cache_dir=generated_models_dir,
-        )
+        if args.no_procedural_props:
+            # Strict real-model mode (Colab): accept only verified real local .glb/.gltf files
+            model_file = None
+            resolved_model_id = ""
+            asset_source = "motif_2d_fallback"
+            mesh_stats = {}
+            is_human_flag = False
+            prop_kind_val = ""
+            prop_hash_val = ""
+            cache_hit_flag = False
+            cand_names: list[str] = []
+            if raw_model_hint:
+                cand_names.append(raw_model_hint)
+                if not raw_model_hint.lower().endswith((".glb", ".gltf")):
+                    cand_names.extend([f"{raw_model_hint}.glb", f"{raw_model_hint}.gltf"])
+            cand_names.extend([f"{mid}.glb", f"{mid}.gltf"])
+            for search_dir, src_tag in ((models_dir, "local_model"), (rigs_dir, "local_rig")):
+                if not search_dir.is_dir():
+                    continue
+                for cname in cand_names:
+                    cand = search_dir / cname
+                    if cand.is_file() and cand.stat().st_size > 0:
+                        model_file = cand
+                        resolved_model_id = cand.name
+                        asset_source = src_tag
+                        is_human_flag = src_tag == "local_rig" or is_human_hint
+                        break
+                if model_file is not None:
+                    break
+            if model_file is None and is_human_hint:
+                asset_source = "rig_missing_silhouette_2d"
+                is_human_flag = True
+            res_3d = {
+                "model_file": model_file,
+                "model_id": resolved_model_id,
+                "asset_source": asset_source,
+                "is_human_beat": is_human_flag,
+                "prop_kind": prop_kind_val,
+                "prop_hash": prop_hash_val,
+                "cache_hit": cache_hit_flag,
+                "mesh_stats": mesh_stats,
+                "reason": "no_procedural_props enabled; using full-frame layered motion template." if model_file is None else "",
+            }
+        else:
+            res_3d = resolve_beat_3d_asset(
+                spec=prop_spec,
+                models_dir=models_dir,
+                rigs_dir=rigs_dir,
+                generated_cache_dir=generated_models_dir,
+            )
         model_file: Path | None = res_3d.get("model_file")
         resolved_model_id = str(res_3d.get("model_id") or "")
         asset_source = str(res_3d.get("asset_source") or "motif_2d_fallback")
@@ -710,7 +758,11 @@ def main() -> int:
             "onscreen_label": label,
             "transition": tr,
             "sfx_tag": sfx,
-            "accent_color": asset_info["accent_color"],
+            "accent_color": (
+                MATTE_EDITORIAL_ACCENTS[idx % len(MATTE_EDITORIAL_ACCENTS)]
+                if args.editorial_palette
+                else asset_info["accent_color"]
+            ),
             "asset_file": asset_info["asset_file"],
             "loop_file": asset_info["loop_file"],
             "is_payoff": idx == len(raw_beats) - 1,
@@ -766,7 +818,7 @@ def main() -> int:
             "height": SHORT_HEIGHT,
             "total_frames": cursor_f,
             "webgl_enabled": True,
-            "palette": motif_manifest.get("palette") or {},
+            "palette": MATTE_EDITORIAL_PALETTE if args.editorial_palette else (motif_manifest.get("palette") or {}),
             "beats": dry_beats,
         }
         beats_json_root.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -892,7 +944,7 @@ def main() -> int:
             "height": SHORT_HEIGHT,
             "total_frames": cursor_frame,
             "webgl_enabled": True,
-            "palette": motif_manifest.get("palette") or {},
+            "palette": MATTE_EDITORIAL_PALETTE if args.editorial_palette else (motif_manifest.get("palette") or {}),
             "beats": remotion_beats,
         }
         beats_json_root.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -901,7 +953,7 @@ def main() -> int:
         log(f"Wrote beats manifest ({total_beats} beats, {total_dur:.2f}s, {cursor_frame} frames) -> {beats_json_root}")
 
         visual_mp4 = root_out / "short_visual.mp4"
-        invoke_remotion_render(remotion_dir, beats_json_root, visual_mp4)
+        invoke_remotion_render(remotion_dir, beats_json_root, visual_mp4, gl_mode=args.gl_mode)
 
         voice_sfx_wav = work_dir / "short_voice_sfx.wav"
         log("Mixing voiceover + beat-aligned SFX cues (48kHz stereo)...")

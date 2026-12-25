@@ -43,6 +43,18 @@ except ImportError:
     def load_dotenv() -> None:
         return None
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from longform_qa import (  # noqa: E402
+    evaluate_media_candidate,
+    evaluate_pre_upload_qa,
+    generate_contact_sheet,
+    render_map_coordinate_card,
+    sanitize_chapter_title,
+)
+
 ALLOWED_MOTIONS = ("zoom_in", "zoom_out", "pan_left", "pan_right")
 ALLOWED_TRANSITIONS = ("fade", "dissolve", "wipeleft", "smoothup", "cut")
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -331,6 +343,9 @@ def _try_pexels_video(
     assets_dir: Path,
     used_keys: set[str],
     target_width: int,
+    proper_name: str = "",
+    country_or_region: str = "",
+    narration: str = "",
 ) -> dict[str, Any] | None:
     if not api_key or _pexels_circuit_open:
         return None
@@ -339,12 +354,13 @@ def _try_pexels_video(
         cache,
         ck,
         "https://api.pexels.com/videos/search",
-        params={"query": query, "orientation": "landscape", "per_page": 5},
+        params={"query": query, "orientation": "landscape", "per_page": 8},
         headers={"Authorization": api_key},
         provider="pexels",
     )
     if not data:
         return None
+    scored: list[tuple[float, dict[str, Any], str, str, str, str, str]] = []
     for video in data.get("videos") or []:
         vid_id = str(video.get("id") or "")
         media_key = f"pexels_v:{vid_id}"
@@ -362,10 +378,47 @@ def _try_pexels_video(
         hd.sort(key=lambda f: abs(int(f.get("width") or 0) - target_width))
         if not hd:
             continue
+        page_url = str(video.get("url") or f"https://www.pexels.com/video/{vid_id}/")
+        user_obj = video.get("user") or {}
+        author = str(user_obj.get("name") or "Pexels Creator").strip()[:100]
+        tags_list = video.get("tags") if isinstance(video.get("tags"), list) else []
+        cand_text = " ".join([page_url, " ".join(str(t) for t in tags_list), str(hd[0].get("link") or "")])
+        ev = evaluate_media_candidate(
+            candidate_text=cand_text,
+            proper_name=proper_name,
+            country_or_region=country_or_region,
+            query=query,
+            narration=narration,
+            source="pexels",
+        )
+        if not ev["accepted"]:
+            log(f"  [filter] Rejected pexels video {vid_id}: {ev['reason']}")
+            continue
+        scored.append((ev["score"], hd[0], vid_id, media_key, page_url, author, f"Pexels Video {vid_id}"))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    for score, chosen_file, vid_id, media_key, page_url, author, title in scored:
         dest = ensure_confined(assets_dir / f"pexels_v_{vid_id}.mp4", assets_dir)
-        if is_valid_media_file(dest, "video") or download_to_local(str(hd[0]["link"]), dest, media_type="video"):
+        if is_valid_media_file(dest, "video") or download_to_local(str(chosen_file["link"]), dest, media_type="video"):
             used_keys.add(media_key)
-            return {"path": dest, "media_type": "video", "source": "pexels", "query": query, "credit": None}
+            return {
+                "path": dest,
+                "media_type": "video",
+                "source": "pexels",
+                "query": query,
+                "title": title,
+                "author": author,
+                "license": "Pexels License",
+                "source_url": page_url,
+                "relevance_score": score,
+                "verified": True,
+                "credit": {
+                    "source": "pexels",
+                    "title": title,
+                    "author": author,
+                    "license": "Pexels License",
+                    "url": page_url,
+                },
+            }
     return None
 
 
@@ -375,6 +428,9 @@ def _try_pexels_photo(
     cache: ApiCache,
     assets_dir: Path,
     used_keys: set[str],
+    proper_name: str = "",
+    country_or_region: str = "",
+    narration: str = "",
 ) -> dict[str, Any] | None:
     if not api_key or _pexels_circuit_open:
         return None
@@ -383,12 +439,13 @@ def _try_pexels_photo(
         cache,
         ck,
         "https://api.pexels.com/v1/search",
-        params={"query": query, "orientation": "landscape", "per_page": 5},
+        params={"query": query, "orientation": "landscape", "per_page": 8},
         headers={"Authorization": api_key},
         provider="pexels",
     )
     if not data:
         return None
+    scored: list[tuple[float, str, str, str, str, str, str]] = []
     for photo in data.get("photos") or []:
         pid = str(photo.get("id") or "")
         media_key = f"pexels_p:{pid}"
@@ -401,10 +458,45 @@ def _try_pexels_photo(
         url = str(src.get("large2x") or src.get("large") or src.get("original") or "")
         if not url:
             continue
+        alt_text = str(photo.get("alt") or "").strip()
+        page_url = str(photo.get("url") or f"https://www.pexels.com/photo/{pid}/")
+        author = str(photo.get("photographer") or "Pexels Photographer").strip()[:100]
+        ev = evaluate_media_candidate(
+            candidate_text=f"{alt_text} {page_url}",
+            proper_name=proper_name,
+            country_or_region=country_or_region,
+            query=query,
+            narration=narration,
+            source="pexels",
+        )
+        if not ev["accepted"]:
+            log(f"  [filter] Rejected pexels photo {pid}: {ev['reason']}")
+            continue
+        scored.append((ev["score"], url, pid, media_key, page_url, author, alt_text or f"Pexels Photo {pid}"))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    for score, url, pid, media_key, page_url, author, title in scored:
         dest = ensure_confined(assets_dir / f"pexels_p_{pid}.jpg", assets_dir)
         if is_valid_media_file(dest, "image") or download_to_local(url, dest, media_type="image"):
             used_keys.add(media_key)
-            return {"path": dest, "media_type": "photo", "source": "pexels", "query": query, "credit": None}
+            return {
+                "path": dest,
+                "media_type": "photo",
+                "source": "pexels",
+                "query": query,
+                "title": title[:120],
+                "author": author,
+                "license": "Pexels License",
+                "source_url": page_url,
+                "relevance_score": score,
+                "verified": True,
+                "credit": {
+                    "source": "pexels",
+                    "title": title[:120],
+                    "author": author,
+                    "license": "Pexels License",
+                    "url": page_url,
+                },
+            }
     return None
 
 
@@ -414,6 +506,9 @@ def _try_pixabay_video(
     cache: ApiCache,
     assets_dir: Path,
     used_keys: set[str],
+    proper_name: str = "",
+    country_or_region: str = "",
+    narration: str = "",
 ) -> dict[str, Any] | None:
     if not api_key or _pixabay_circuit_open:
         return None
@@ -422,11 +517,12 @@ def _try_pixabay_video(
         cache,
         ck,
         "https://pixabay.com/api/videos/",
-        params={"key": api_key, "q": query, "per_page": 5, "safesearch": "true"},
+        params={"key": api_key, "q": query, "per_page": 8, "safesearch": "true"},
         provider="pixabay",
     )
     if not data:
         return None
+    scored: list[tuple[float, str, str, str, str, str, str]] = []
     for hit in data.get("hits") or []:
         vid_id = str(hit.get("id") or "")
         media_key = f"pixabay_v:{vid_id}"
@@ -443,10 +539,45 @@ def _try_pixabay_video(
                     break
         if not chosen:
             continue
+        tags = str(hit.get("tags") or "")
+        page_url = str(hit.get("pageURL") or f"https://pixabay.com/videos/id-{vid_id}/")
+        author = str(hit.get("user") or "Pixabay Creator").strip()[:100]
+        ev = evaluate_media_candidate(
+            candidate_text=f"{tags} {page_url}",
+            proper_name=proper_name,
+            country_or_region=country_or_region,
+            query=query,
+            narration=narration,
+            source="pixabay",
+        )
+        if not ev["accepted"]:
+            log(f"  [filter] Rejected pixabay video {vid_id} ({tags[:40]}): {ev['reason']}")
+            continue
+        scored.append((ev["score"], chosen, vid_id, media_key, page_url, author, tags or f"Pixabay Video {vid_id}"))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    for score, chosen, vid_id, media_key, page_url, author, title in scored:
         dest = ensure_confined(assets_dir / f"pixabay_v_{vid_id}.mp4", assets_dir)
         if is_valid_media_file(dest, "video") or download_to_local(chosen, dest, media_type="video"):
             used_keys.add(media_key)
-            return {"path": dest, "media_type": "video", "source": "pixabay", "query": query, "credit": None}
+            return {
+                "path": dest,
+                "media_type": "video",
+                "source": "pixabay",
+                "query": query,
+                "title": title[:120],
+                "author": author,
+                "license": "Pixabay Content License",
+                "source_url": page_url,
+                "relevance_score": score,
+                "verified": True,
+                "credit": {
+                    "source": "pixabay",
+                    "title": title[:120],
+                    "author": author,
+                    "license": "Pixabay Content License",
+                    "url": page_url,
+                },
+            }
     return None
 
 
@@ -456,6 +587,9 @@ def _try_pixabay_photo(
     cache: ApiCache,
     assets_dir: Path,
     used_keys: set[str],
+    proper_name: str = "",
+    country_or_region: str = "",
+    narration: str = "",
 ) -> dict[str, Any] | None:
     if not api_key or _pixabay_circuit_open:
         return None
@@ -469,13 +603,14 @@ def _try_pixabay_photo(
             "q": query,
             "image_type": "photo",
             "orientation": "horizontal",
-            "per_page": 5,
+            "per_page": 8,
             "safesearch": "true",
         },
         provider="pixabay",
     )
     if not data:
         return None
+    scored: list[tuple[float, str, str, str, str, str, str]] = []
     for hit in data.get("hits") or []:
         pid = str(hit.get("id") or "")
         media_key = f"pixabay_p:{pid}"
@@ -487,10 +622,45 @@ def _try_pixabay_photo(
         url = str(hit.get("largeImageURL") or "")
         if not url:
             continue
+        tags = str(hit.get("tags") or "")
+        page_url = str(hit.get("pageURL") or f"https://pixabay.com/photos/id-{pid}/")
+        author = str(hit.get("user") or "Pixabay Creator").strip()[:100]
+        ev = evaluate_media_candidate(
+            candidate_text=f"{tags} {page_url}",
+            proper_name=proper_name,
+            country_or_region=country_or_region,
+            query=query,
+            narration=narration,
+            source="pixabay",
+        )
+        if not ev["accepted"]:
+            log(f"  [filter] Rejected pixabay photo {pid} ({tags[:40]}): {ev['reason']}")
+            continue
+        scored.append((ev["score"], url, pid, media_key, page_url, author, tags or f"Pixabay Photo {pid}"))
+    scored.sort(key=lambda item: item[0], reverse=True)
+    for score, url, pid, media_key, page_url, author, title in scored:
         dest = ensure_confined(assets_dir / f"pixabay_p_{pid}.jpg", assets_dir)
         if is_valid_media_file(dest, "image") or download_to_local(url, dest, media_type="image"):
             used_keys.add(media_key)
-            return {"path": dest, "media_type": "photo", "source": "pixabay", "query": query, "credit": None}
+            return {
+                "path": dest,
+                "media_type": "photo",
+                "source": "pixabay",
+                "query": query,
+                "title": title[:120],
+                "author": author,
+                "license": "Pixabay Content License",
+                "source_url": page_url,
+                "relevance_score": score,
+                "verified": True,
+                "credit": {
+                    "source": "pixabay",
+                    "title": title[:120],
+                    "author": author,
+                    "license": "Pixabay Content License",
+                    "url": page_url,
+                },
+            }
     return None
 
 
@@ -499,6 +669,9 @@ def _try_wikimedia_photo(
     cache: ApiCache,
     assets_dir: Path,
     used_keys: set[str],
+    proper_name: str = "",
+    country_or_region: str = "",
+    narration: str = "",
 ) -> dict[str, Any] | None:
     ck = f"wikimedia:{query.lower()}"
     data = _cached_get_json(
@@ -510,7 +683,7 @@ def _try_wikimedia_photo(
             "generator": "search",
             "gsrnamespace": "6",
             "gsrsearch": query,
-            "gsrlimit": "5",
+            "gsrlimit": "8",
             "prop": "imageinfo",
             "iiprop": "url|size|extmetadata",
             "iiurlwidth": "1280",
@@ -524,6 +697,7 @@ def _try_wikimedia_photo(
     if not isinstance(pages, dict):
         return None
 
+    scored: list[tuple[float, str, str, str, str, str, str, str]] = []
     for page in pages.values():
         if not isinstance(page, dict):
             continue
@@ -544,6 +718,8 @@ def _try_wikimedia_photo(
             continue
 
         extmeta = info.get("extmetadata") or {}
+        img_desc = strip_html_tags((extmeta.get("ImageDescription") or {}).get("value") or "")
+        cats = strip_html_tags((extmeta.get("Categories") or {}).get("value") or "")
         author = strip_html_tags((extmeta.get("Artist") or {}).get("value") or "Unknown author")
         license_name = strip_html_tags(
             (extmeta.get("LicenseShortName") or {}).get("value")
@@ -552,6 +728,21 @@ def _try_wikimedia_photo(
         )
         desc_url = str(info.get("descriptionurl") or f"https://commons.wikimedia.org/wiki/{title.replace(' ', '_')}")
 
+        ev = evaluate_media_candidate(
+            candidate_text=f"{title} {img_desc} {cats} {desc_url}",
+            proper_name=proper_name,
+            country_or_region=country_or_region,
+            query=query,
+            narration=narration,
+            source="wikimedia",
+        )
+        if not ev["accepted"]:
+            log(f"  [filter] Rejected wikimedia '{title[:48]}': {ev['reason']}")
+            continue
+        scored.append((ev["score"], title, media_key, dl_url, ext, author, license_name, desc_url))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    for score, title, media_key, dl_url, ext, author, license_name, desc_url in scored:
         digest = hashlib.sha1(title.encode("utf-8")).hexdigest()[:12]
         dest = ensure_confined(assets_dir / f"wiki_{digest}{ext}", assets_dir)
         if is_valid_media_file(dest, "image") or download_to_local(
@@ -563,7 +754,14 @@ def _try_wikimedia_photo(
                 "media_type": "photo",
                 "source": "wikimedia",
                 "query": query,
+                "title": title,
+                "author": author[:120],
+                "license": license_name[:80],
+                "source_url": desc_url,
+                "relevance_score": score,
+                "verified": True,
                 "credit": {
+                    "source": "wikimedia",
                     "title": title,
                     "author": author[:120],
                     "license": license_name[:80],
@@ -584,34 +782,55 @@ def fetch_scene_media(
     target_width: int,
     establishing_fallback: dict[str, Any] | None = None,
     visual_mode: str = "video_preferred",
+    proper_name: str = "",
+    country_or_region: str = "",
+    coordinates_or_context: str = "",
+    search_queries: list[str] | None = None,
+    narration: str = "",
+    out_dir: Path | None = None,
+    beat_number: int = 1,
+    target_height: int = 1080,
+    font_path: str | None = None,
 ) -> dict[str, Any] | None:
     """
-    3-Tier copyright-safe media chain (Pexels -> Pixabay -> Wikimedia Commons):
-      - video_preferred (default): Pexels Video -> Pixabay Video -> Pexels Photo -> Pixabay Photo -> Wikimedia Photo
-      - photo_motion: Pexels Photo -> Wikimedia Photo -> Pixabay Photo -> Pexels Video -> Pixabay Video
-      - Falls back to a valid establishing clip if every tier returns no result.
+    Grounded copyright-safe media resolver with negative topic filtering:
+      - When `proper_name` is set (named real-world place/entity), prioritizes Wikimedia Commons
+        FIRST, then scored Pexels/Pixabay candidates passing relevance + blocklist checks.
+      - Never accepts unrelated stock visuals (e.g., COVID/pills/medical on wildlife/island beats).
+      - If no verified match passes the gate, renders a clean labeled map/coordinate fallback
+        card (`source='map_card'`) with Ken Burns motion rather than attaching a random clip.
     """
     queries: list[str] = []
-    for q in (exact_query.strip(), broad_query.strip()):
+    candidate_qs: list[str] = []
+    if proper_name:
+        if country_or_region:
+            candidate_qs.append(f"{proper_name} {country_or_region}".strip())
+        candidate_qs.append(proper_name.strip())
+    if isinstance(search_queries, list):
+        candidate_qs.extend(str(x).strip() for x in search_queries if str(x).strip())
+    candidate_qs.extend([exact_query.strip(), broad_query.strip()])
+    for q in candidate_qs:
         if q and q.lower() not in {x.lower() for x in queries}:
             queries.append(q)
+    queries = queries[:5]
 
     mode = str(visual_mode or "video_preferred").strip().lower()
-    if mode == "photo_motion":
+    if proper_name or mode == "photo_motion":
+        # Named real-world places: Wikimedia Commons FIRST for geographic accuracy
         tier_plan = (
-            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys),
-            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys),
-            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys),
-            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width),
-            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys),
+            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
+            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
+            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
+            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration),
+            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
         )
     else:
         tier_plan = (
-            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width),
-            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys),
-            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys),
-            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys),
-            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys),
+            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration),
+            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
+            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
+            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
+            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
         )
 
     for finder in tier_plan:
@@ -620,14 +839,42 @@ def fetch_scene_media(
             if hit:
                 return hit
 
-    if establishing_fallback is not None:
-        log(f"  [fallback] Reusing valid establishing clip '{establishing_fallback['path'].name}' for '{exact_query}'.")
+    # Clean labeled map/coordinate fallback card (never random off-topic stock!)
+    card_dir = (out_dir / "work" / "map_cards") if out_dir else (assets_dir / "map_cards")
+    card_jpg = card_dir / f"map_card_b{beat_number:03d}.jpg"
+    card_label = proper_name or exact_query or "Verified Location"
+    card_region = country_or_region or "Geographic Archive"
+    card_coords = coordinates_or_context or card_region
+    rendered = render_map_coordinate_card(
+        out_jpg=card_jpg,
+        proper_name=card_label,
+        country_or_region=card_region,
+        coordinates_or_context=card_coords,
+        sublabel=f"Beat {beat_number} — Grounded Location Fallback",
+        width=target_width,
+        height=target_height,
+        font_path=font_path,
+    )
+    if rendered is not None:
+        log(f"  [map_card] No verified stock match passed filter for '{card_label}' — generated labeled coordinate card.")
         return {
-            "path": establishing_fallback["path"],
-            "media_type": establishing_fallback["media_type"],
-            "source": f"reused:{establishing_fallback['source']}",
+            "path": rendered,
+            "media_type": "photo",
+            "source": "map_card",
             "query": exact_query,
-            "credit": None,
+            "title": f"Location Card: {card_label}",
+            "author": "Generated Cartographic Card (FFmpeg)",
+            "license": "Original / Generated",
+            "source_url": "",
+            "relevance_score": 0.0,
+            "verified": False,
+            "credit": {
+                "source": "map_card",
+                "title": f"Location Card: {card_label}",
+                "author": "Generated Cartographic Card (FFmpeg)",
+                "license": "Original / Generated",
+                "url": "local",
+            },
         }
     return None
 
@@ -1708,7 +1955,7 @@ def write_credits_file(
     hook: str,
     music_credit: dict[str, str] | None,
     chapter_timestamps: list[dict[str, Any]],
-    wikimedia_credits: list[dict[str, str]],
+    asset_credits: list[dict[str, str]],
 ) -> None:
     lines: list[str] = [
         f"TITLE: {title}",
@@ -1716,7 +1963,7 @@ def write_credits_file(
         "HOOK SUMMARY:",
         hook,
         "",
-        "CHAPTER TIMESTAMPS:",
+        "CHAPTER TIMESTAMPS (derived from measured TTS/beat durations):",
     ]
     for ch in chapter_timestamps:
         lbl = f"{ch['chapter_label']} - " if ch.get("chapter_label") else ""
@@ -1732,17 +1979,21 @@ def write_credits_file(
     else:
         lines.append("- None used.")
 
-    lines.extend(["", "WIKIMEDIA COMMONS ATTRIBUTIONS (paste into YouTube description):"])
-    if wikimedia_credits:
+    lines.extend(["", "MEDIA ASSET ATTRIBUTIONS (Wikimedia / Pexels / Pixabay / Map Cards):"])
+    if asset_credits:
         seen: set[str] = set()
-        for item in wikimedia_credits:
-            key = item.get("title", "")
+        for item in asset_credits:
+            key = f"{item.get('source', '')}:{item.get('url', '')}:{item.get('title', '')}"
             if key in seen:
                 continue
             seen.add(key)
-            lines.append(f"- {item['title']} by {item['author']} ({item['license']}) — {item['url']}")
+            src = item.get("source") or "media"
+            lines.append(
+                f"- [{src}] {item.get('title', 'Asset')} by {item.get('author', 'Unknown')} "
+                f"({item.get('license', 'Free / CC')}) — {item.get('url', '')}"
+            )
     else:
-        lines.append("- No Wikimedia Commons images were used in this render.")
+        lines.append("- No external media assets recorded.")
 
     credits_path.parent.mkdir(parents=True, exist_ok=True)
     credits_path.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
@@ -1929,12 +2180,15 @@ def main() -> int:
                 est_chapters.append({
                     "chapter_number": ch_num,
                     "chapter_label": str(sc.get("chapter_label") or ""),
-                    "chapter_title": str(sc.get("chapter_title") or f"Chapter {ch_num}"),
+                    "chapter_title": str(sc.get("chapter_title") or sc.get("proper_name") or f"Chapter {ch_num}"),
+                    "start_sec": round(cursor, 2),
                     "timestamp": format_timestamp(cursor),
                 })
             words = len(str(sc.get("narration") or "").split())
             cursor += max(4.0, words / 2.6)
         write_credits_file(out_dir / "credits.txt", title, hook, None, est_chapters, [])
+        (out_dir / "chapters.json").write_text(json.dumps(est_chapters, indent=2), encoding="utf-8")
+        (out_dir / "media_manifest.json").write_text(json.dumps([], indent=2), encoding="utf-8")
         report = {
             "mode": "dry-run",
             "title": title,
@@ -1948,6 +2202,7 @@ def main() -> int:
             "ffprobeAvailable": shutil.which("ffprobe") is not None,
             "fontDetected": font_path,
             "creditsPath": str(out_dir / "credits.txt"),
+            "manifestPath": str(out_dir / "media_manifest.json"),
         }
         print(json.dumps(report, indent=2))
         cleanup_temp_files(work_dir, assets_dir)
@@ -1958,16 +2213,25 @@ def main() -> int:
 
     cache = ApiCache(assets_dir / "api_cache.json")
     used_keys: set[str] = set()
-    wikimedia_credits: list[dict[str, str]] = []
-    establishing_fallback: dict[str, Any] | None = None
+    asset_credits: list[dict[str, str]] = []
+    media_manifest: list[dict[str, Any]] = []
+    beat_timing_log: list[dict[str, Any]] = []
     rendered_files: list[Path] = []
     rendered_transitions: list[str] = []
     all_cues: list[tuple[float, float, str]] = []
-    chapter_timestamps: list[dict[str, Any]] = []
     seen_chapters: set[int] = set()
     elapsed_sec = 0.0
     total = len(scenes)
     source_stats: dict[str, int] = {}
+
+    is_partial_test = bool(args.test_render or args.max_scenes > 0)
+    expected_count = script.get("expected_count")
+    try:
+        expected_n_int = int(expected_count) if expected_count is not None else len(chapters)
+    except (TypeError, ValueError):
+        expected_n_int = len(chapters)
+    # Require genuinely long-form runtime for full listicles (e.g. >= 225s for 5 items, >= 180s default)
+    min_duration_sec = max(180.0, expected_n_int * 45.0) if expected_n_int >= 3 else 180.0
 
     try:
         for idx, sc in enumerate(scenes, start=1):
@@ -1979,15 +2243,12 @@ def main() -> int:
             ch_num = int(sc.get("chapter_number") or 1)
             ch_label = str(sc.get("chapter_label") or "").strip()
             ch_title = str(sc.get("chapter_title") or "").strip()
+            proper_name = str(sc.get("proper_name") or "").strip()
+            country_or_region = str(sc.get("country_or_region") or "").strip()
+            coordinates_or_context = str(sc.get("coordinates_or_context") or "").strip()
+            search_queries = sc.get("search_queries") if isinstance(sc.get("search_queries"), list) else []
             is_new_chapter = ch_num not in seen_chapters
-            if is_new_chapter:
-                seen_chapters.add(ch_num)
-                chapter_timestamps.append({
-                    "chapter_number": ch_num,
-                    "chapter_label": ch_label,
-                    "chapter_title": ch_title or f"Chapter {ch_num}",
-                    "timestamp": format_timestamp(elapsed_sec),
-                })
+            seen_chapters.add(ch_num)
 
             vo_path = ensure_confined(work_dir / f"vo_{idx:03d}.mp3", out_dir)
             seg_path = ensure_confined(work_dir / f"seg_{idx:03d}.mp4", out_dir)
@@ -2004,8 +2265,11 @@ def main() -> int:
             else:
                 all_cues.extend(split_caption_lines(narration, dur, elapsed_sec))
 
-            visual_mode = str(sc.get("visual_mode") or "video_preferred").strip().lower()
-            log(f"[{idx}/{total}] Media lookup ({visual_mode}): exact='{exact_q}' | broad='{broad_q}'...")
+            visual_mode = str(sc.get("visual_mode") or "photo_motion").strip().lower()
+            log(
+                f"[{idx}/{total}] Grounded media lookup ({visual_mode}) "
+                f"entity='{proper_name or '-'}' exact='{exact_q}'..."
+            )
             media = fetch_scene_media(
                 exact_query=exact_q,
                 broad_query=broad_q,
@@ -2015,21 +2279,48 @@ def main() -> int:
                 assets_dir=assets_dir,
                 used_keys=used_keys,
                 target_width=width,
-                establishing_fallback=establishing_fallback,
+                establishing_fallback=None,
                 visual_mode=visual_mode,
+                proper_name=proper_name,
+                country_or_region=country_or_region,
+                coordinates_or_context=coordinates_or_context,
+                search_queries=search_queries,
+                narration=narration,
+                out_dir=out_dir,
+                beat_number=idx,
+                target_height=height,
+                font_path=font_path,
             )
             if media is None:
-                log(f"  [skip] No media found anywhere for scene {idx} and no establishing clip yet; skipping beat.")
+                media_manifest.append({
+                    "beat_number": idx,
+                    "chapter_number": ch_num,
+                    "proper_name": proper_name,
+                    "country_or_region": country_or_region,
+                    "coordinates_or_context": coordinates_or_context,
+                    "start_sec": round(elapsed_sec, 2),
+                    "duration_sec": round(dur, 2),
+                    "source": "none",
+                    "media_type": "none",
+                    "source_url": "",
+                    "license": "",
+                    "author": "",
+                    "title": "",
+                    "query": exact_q,
+                    "relevance_score": 0.0,
+                    "verified": False,
+                    "resolution_status": "failed",
+                    "local_file": "",
+                })
+                log(f"  [ERROR] Media resolution failed on beat {idx} ('{proper_name or exact_q}'); recorded failure.")
                 continue
 
-            if establishing_fallback is None:
-                establishing_fallback = media
             if media.get("credit"):
-                wikimedia_credits.append(media["credit"])
+                asset_credits.append(media["credit"])
 
             src_key = f"{media['source']}:{media['media_type']}"
             source_stats[src_key] = source_stats.get(src_key, 0) + 1
-            log(f"[{idx}/{total}] Using {src_key} -> {media['path'].name} ({dur:.1f}s)")
+            log(f"[{idx}/{total}] Using {src_key} (score={media.get('relevance_score', 0)}) -> {media['path'].name} ({dur:.1f}s)")
 
             sfx_tag = str(sc.get("sfx_tag") or sc.get("sfx") or "none").strip()
             sfx_path = resolve_sfx_cue(sfx_tag, sfx_dir, freesound_key, cache)
@@ -2074,10 +2365,68 @@ def main() -> int:
             )
             rendered_transitions.append(seg_trans)
             actual_seg_dur = probe_duration(seg_path)
-            elapsed_sec += max(0.1, actual_seg_dur - tail_pad)
+            effective_dur = max(0.1, actual_seg_dur - tail_pad)
+
+            beat_timing_log.append({
+                "beat_number": idx,
+                "chapter_number": ch_num,
+                "chapter_label": ch_label,
+                "chapter_title": ch_title,
+                "proper_name": proper_name,
+                "narration": narration,
+                "start_sec": elapsed_sec,
+                "duration_sec": effective_dur,
+            })
+            media_manifest.append({
+                "beat_number": idx,
+                "chapter_number": ch_num,
+                "proper_name": proper_name,
+                "country_or_region": country_or_region,
+                "coordinates_or_context": coordinates_or_context,
+                "start_sec": round(elapsed_sec, 2),
+                "duration_sec": round(effective_dur, 2),
+                "source": media["source"],
+                "media_type": media["media_type"],
+                "source_url": str(media.get("source_url") or ""),
+                "license": str(media.get("license") or ""),
+                "author": str(media.get("author") or ""),
+                "title": str(media.get("title") or media["path"].name),
+                "query": str(media.get("query") or exact_q),
+                "relevance_score": float(media.get("relevance_score") or 0.0),
+                "verified": bool(media.get("verified", False)),
+                "resolution_status": "resolved" if media.get("verified") else "map_card_fallback",
+                "local_file": media["path"].name,
+            })
+            elapsed_sec += effective_dur
 
         if not rendered_files:
-            raise RuntimeError("No scenes could be rendered (missing API keys and Wikimedia returned 0 usable images).")
+            raise RuntimeError("No scenes could be rendered (media resolution returned 0 usable scenes).")
+
+        # Derive YouTube chapters STRICTLY from measured post-TTS beat durations
+        chapter_groups: dict[int, list[dict[str, Any]]] = {}
+        for item in beat_timing_log:
+            chapter_groups.setdefault(int(item["chapter_number"]), []).append(item)
+
+        chapter_timestamps: list[dict[str, Any]] = []
+        for ch_num in sorted(chapter_groups.keys()):
+            group = chapter_groups[ch_num]
+            first = group[0]
+            start_s = float(first["start_sec"])
+            combined_text = " ".join(str(x["narration"]) for x in group)
+            raw_ch_title = str(first["chapter_title"] or first["proper_name"] or f"Chapter {ch_num}")
+            verified_title = (
+                "Cold Open"
+                if ch_num == 0
+                else sanitize_chapter_title(raw_ch_title, str(first.get("proper_name") or ""), combined_text)
+            )
+            chapter_timestamps.append({
+                "chapter_number": ch_num,
+                "chapter_label": str(first["chapter_label"] or ""),
+                "chapter_title": verified_title,
+                "proper_name": str(first.get("proper_name") or ""),
+                "start_sec": round(start_s, 2),
+                "timestamp": format_timestamp(start_s),
+            })
 
         external_sub = Path(args.subtitles).resolve() if args.subtitles.strip() else None
         if external_sub is not None and external_sub.is_file() and external_sub.stat().st_size > 0:
@@ -2110,20 +2459,54 @@ def main() -> int:
             out_mp4=final_video,
         )
 
+        final_duration_sec = probe_duration(final_video)
         credits_path = ensure_confined(out_dir / "credits.txt", out_dir)
-        write_credits_file(credits_path, title, hook, music_credit, chapter_timestamps, wikimedia_credits)
-        (out_dir / "chapters.json").write_text(json.dumps(chapter_timestamps, indent=2), encoding="utf-8")
+        manifest_path = ensure_confined(out_dir / "media_manifest.json", out_dir)
+        write_credits_file(credits_path, title, hook, music_credit, chapter_timestamps, asset_credits)
+        (out_dir / "chapters.json").write_text(json.dumps(chapter_timestamps, indent=2, ensure_ascii=False), encoding="utf-8")
+        manifest_path.write_text(json.dumps(media_manifest, indent=2, ensure_ascii=False), encoding="utf-8")
+
+        contact_sheet_path = ensure_confined(out_dir / "contact_sheet.jpg", out_dir)
+        log(f"Generating pre-upload contact sheet -> {contact_sheet_path.name}...")
+        sheet_result = generate_contact_sheet(
+            video_path=final_video,
+            manifest_entries=media_manifest,
+            total_duration_sec=final_duration_sec,
+            out_jpg=contact_sheet_path,
+            font_path=font_path,
+            max_tiles=12,
+        )
+
+        qa_report = evaluate_pre_upload_qa(
+            video_path=final_video,
+            total_duration_sec=final_duration_sec,
+            min_duration_sec=min_duration_sec,
+            chapter_timestamps=chapter_timestamps,
+            manifest_entries=media_manifest,
+            expected_beat_count=total,
+            contact_sheet_path=sheet_result,
+            is_partial_test=is_partial_test,
+        )
+        qa_path = ensure_confined(out_dir / "qa_report.json", out_dir)
+        qa_path.write_text(json.dumps(qa_report, indent=2, ensure_ascii=False), encoding="utf-8")
     finally:
         if not args.keep_temp:
             cleanup_temp_files(work_dir, assets_dir)
 
-    # Build paste-ready YouTube description with chapters + Wikimedia attributions
+    # Build paste-ready YouTube description with derived post-TTS chapters + attributions
     desc_lines = [str(script.get("youtube_description") or hook).strip(), "", "Chapters:"]
     desc_lines.extend(f"{c['timestamp']} {c['chapter_title']}" for c in chapter_timestamps)
-    if wikimedia_credits:
-        desc_lines.extend(["", "Image Credits:"])
-        for item in wikimedia_credits[:25]:
-            desc_lines.append(f"{item['title']} — {item['author']} ({item['license']})")
+    if asset_credits:
+        desc_lines.extend(["", "Media Credits:"])
+        seen_c: set[str] = set()
+        for item in asset_credits:
+            ck = f"{item.get('source','')}:{item.get('title','')}"
+            if ck in seen_c:
+                continue
+            seen_c.add(ck)
+            desc_lines.append(f"[{item.get('source','media')}] {item.get('title','')} — {item.get('author','')} ({item.get('license','')})")
+            if len(seen_c) >= 25:
+                break
     full_description = "\n".join(desc_lines).strip()
     (out_dir / "description.txt").write_text(full_description + "\n", encoding="utf-8")
 
@@ -2132,17 +2515,29 @@ def main() -> int:
         "title": title,
         "videoPath": str(final_video),
         "creditsPath": str(credits_path),
+        "manifestPath": str(manifest_path),
+        "contactSheetPath": str(contact_sheet_path) if sheet_result else None,
+        "qaReportPath": str(qa_path),
+        "qaPassed": bool(qa_report["passed"]),
         "captionsPath": str(sub_to_burn),
         "resolution": f"{width}x{height}",
-        "durationSec": round(elapsed_sec, 2),
+        "durationSec": round(final_duration_sec, 2),
         "sceneCount": len(rendered_files),
         "sourceStats": source_stats,
-        "wikimediaCreditsCount": len(wikimedia_credits),
-        "privacyStatus": "private",
+        "assetCreditsCount": len(asset_credits),
+        "privacyStatus": args.privacy_status,
     }
 
+    if not qa_report["passed"]:
+        log(f"[PRE-UPLOAD QA FAILED] Blocking upload; saved inspection artifacts in {out_dir}")
+        for fail_msg in qa_report["failures"]:
+            log(f"  - QA FAILURE: {fail_msg}")
+        (out_dir / "result.json").write_text(json.dumps(result_payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(json.dumps(result_payload, indent=2))
+        return 1
+
     if args.upload:
-        log(f"Uploading video.mp4 to YouTube Data API v3 (privacy='{args.privacy_status}')...")
+        log(f"Pre-upload QA passed! Uploading video.mp4 to YouTube Data API v3 (privacy='{args.privacy_status}')...")
         result_payload["upload"] = upload_to_youtube_private(
             video_path=final_video,
             title=title,
@@ -2153,7 +2548,7 @@ def main() -> int:
             notify_subscribers=bool(args.notify_subscribers),
         )
 
-    (out_dir / "result.json").write_text(json.dumps(result_payload, indent=2), encoding="utf-8")
+    (out_dir / "result.json").write_text(json.dumps(result_payload, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(result_payload, indent=2))
     return 0
 

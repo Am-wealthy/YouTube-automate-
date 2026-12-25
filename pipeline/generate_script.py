@@ -31,6 +31,18 @@ except ImportError:
 from google import genai
 from google.genai import types
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from longform_qa import (  # noqa: E402
+    extract_listicle_count,
+    normalize_outline_entries,
+    sanitize_chapter_title,
+    validate_outline,
+    validate_script_against_outline,
+)
+
 PRIMARY_MODEL = "gemini-helium"
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
 ALLOWED_MOTIONS = ["zoom_in", "zoom_out", "pan_left", "pan_right"]
@@ -77,9 +89,42 @@ BANNED_FILLER_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     (r"\btapestry\b", "mix"),
 )
 
+OUTLINE_SYSTEM_INSTRUCTION = """You are a senior documentary fact-checker and story architect.
+Before ANY narration is written, lock a strict JSON outline of REAL, distinct, named world locations or subjects.
+
+RULES:
+- Return exact count N entries when requested.
+- Every entry MUST have:
+  - `id`: integer 1..N
+  - `proper_name`: exact real-world official place/entity name (NEVER generic phrases like "a Scottish island" or "this Brazilian rock")
+  - `country_or_region`: real country or region
+  - `coordinates_or_context`: exact latitude/longitude coordinates (e.g. "24.4858° S, 46.6750° W") or concise real historical/geographic anchor
+  - `search_queries`: 2-3 concrete geographic/entity search queries containing the proper_name (for Wikimedia Commons & stock media lookup)
+  - `target_words`: integer between 160 and 220 (so each entry is genuinely developed for long-form documentary pacing)
+  - `chapter_label`: countdown label like "#5", "#4", ... "#1"
+  - `chapter_title`: concise accurate title that includes the proper_name and matches the real hazard/subject (never call an anthrax site "radioactive")
+  - `core_hazard_or_subject`: 1-line factual anchor of why this place/subject matters
+
+Output valid JSON ONLY (no markdown fences, no commentary):
+{
+  "outline": [
+    {
+      "id": 1,
+      "proper_name": "Ilha da Queimada Grande",
+      "country_or_region": "São Paulo, Brazil",
+      "coordinates_or_context": "24.4858° S, 46.6750° W",
+      "search_queries": ["Ilha da Queimada Grande", "Ilha da Queimada Grande Brazil aerial", "Snake Island Brazil golden lancehead"],
+      "target_words": 185,
+      "chapter_label": "#5",
+      "chapter_title": "Ilha da Queimada Grande — Snake Island",
+      "core_hazard_or_subject": "Brazilian Navy bans landings due to thousands of golden lancehead vipers"
+    }
+  ]
+}"""
+
 SYSTEM_INSTRUCTION = """You are an elite YouTube documentary scriptwriter and retention director. Write a script designed to keep viewers watching to the very last second—NOT an encyclopedia essay.
 
-STRICT RETENTION & ALIGNMENT RULES:
+STRICT RETENTION, ENTITY-LOCK & ALIGNMENT RULES:
 1. Promise Confirmation & Cold Open (0:00-0:15):
    - The FIRST sentence must immediately confirm the title's promise with a striking, concrete detail or tension.
    - BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
@@ -87,16 +132,22 @@ STRICT RETENTION & ALIGNMENT RULES:
    - Write short, punchy sentences meant to be spoken aloud (8-15 words each).
    - Prefer concrete numbers, sensory details, and cause->effect over vague adjectives.
    - BANNED filler words: "basically", "it is important to note", "delve", "nestled", "testament", "fascinating", "tapestry", "in today's world".
-3. Open Loops (No Exit Points):
+3. STRICT ENTITY LOCK (NO GENERIC PLACEHOLDERS):
+   - When a locked `outline` is provided, cover EVERY single outline entry in exact order (count == N).
+   - Use the exact `proper_name` inside its own chapter narration (multiple times naturally).
+   - NEVER use generic placeholders anywhere in narration: "this Brazilian rock", "a Scottish island", "the island", "this island", "that island", "that place".
+   - Meet each entry's `target_words` budget (160-220 words per item across 12-16 punchy 4-7s beats) so the total documentary is truly long-form, never truncated.
+   - Keep every `chapter_title` factually faithful to that section's actual narration (never label an anthrax/sheep site as "radioactive").
+4. Open Loops (No Exit Points):
    - Every section must end with a natural transition bridge that teases the next item or raises a new question so viewers don't leave between chapters.
-4. Strict Visual-to-Audio Alignment:
+5. Strict Visual-to-Audio Alignment:
    - Break the narration into short 4-7 second beats.
-   - Every single beat MUST pair directly with its own exact visual search query (`exact_query` + `broad_query`) showing the exact noun/action being spoken at that moment. Never reuse one visual concept across unrelated sentences.
-   - Set `visual_mode` to `"video_preferred"` for atmosphere/movement or `"photo_motion"` for historical/landmark detail (alternate naturally for documentary pacing).
-5. Pacing & Pattern Interrupts:
+   - Every single beat MUST carry `proper_name`, `country_or_region`, `coordinates_or_context`, and its own concrete `exact_query`, `broad_query`, and `search_queries` showing the exact noun/place/action being spoken at that moment.
+   - Set `visual_mode` to `"photo_motion"` for real named landmarks/archival geography or `"video_preferred"` for movement/atmosphere.
+6. Pacing & Pattern Interrupts:
    - Include a `pattern_interrupt` cue every 3-4 beats ("cut_to_close_up", "brief_silence_before_reveal", "onscreen_stat_callout", "chapter_card", or "none").
    - End on a crisp payoff/reflection that resolves the opening hook—no dragged-out goodbye.
-6. Title Constraint:
+7. Title Constraint:
    - High-curiosity, clickable YouTube title, strictly 65 characters or fewer.
 
 Output valid JSON ONLY (no markdown fences, no commentary) with this exact structure:
@@ -107,8 +158,12 @@ Output valid JSON ONLY (no markdown fences, no commentary) with this exact struc
   "hook_beats": [
     {
       "narration": "Eight-to-fifteen word concrete opening sentence confirming the title promise.",
+      "proper_name": "Exact named place or subject if referenced",
+      "country_or_region": "Country or region",
+      "coordinates_or_context": "Coordinates or concise context",
       "exact_query": "specific landmark or subject noun",
       "broad_query": "generic 2-3 word fallback",
+      "search_queries": ["specific geographic query", "alternate geographic query"],
       "visual_alignment_note": "Matches exact spoken noun/action on screen.",
       "pattern_interrupt": "cut_to_close_up",
       "sfx_tag": "boom"
@@ -118,7 +173,10 @@ Output valid JSON ONLY (no markdown fences, no commentary) with this exact struc
     {
       "chapter_number": 1,
       "chapter_label": "#5",
-      "chapter_title": "Concise Chapter Title",
+      "chapter_title": "Proper Name — Concise Accurate Title",
+      "proper_name": "Exact Real Name",
+      "country_or_region": "Country or Region",
+      "coordinates_or_context": "Lat/Lon or historical context",
       "open_loop_bridge": "Short teasing bridge line leading into the next chapter."
     }
   ],
@@ -127,11 +185,15 @@ Output valid JSON ONLY (no markdown fences, no commentary) with this exact struc
       "beat_number": 1,
       "chapter_number": 1,
       "chapter_label": "#5",
-      "chapter_title": "Concise Chapter Title",
-      "narration": "Short punchy spoken line (8-15 words, 4-7 seconds).",
+      "chapter_title": "Proper Name — Concise Accurate Title",
+      "proper_name": "Exact Real Name",
+      "country_or_region": "Country or Region",
+      "coordinates_or_context": "Lat/Lon or historical context",
+      "narration": "Short punchy spoken line (8-15 words, 4-7 seconds) naming Proper Name explicitly.",
       "exact_query": "specific real-world landmark or action",
       "broad_query": "generic 2-3 word fallback",
-      "visual_mode": "video_preferred",
+      "search_queries": ["Proper Name geographic query", "Proper Name region aerial"],
+      "visual_mode": "photo_motion",
       "visual_alignment_note": "Explains why this visual matches the spoken noun/action.",
       "pattern_interrupt": "chapter_card",
       "sfx_tag": "whoosh"
@@ -272,6 +334,7 @@ def _normalize_single_beat(
     idx: int,
     topic: str,
     chapter_map: dict[int, dict[str, Any]],
+    outline_map: dict[int, dict[str, Any]] | None = None,
     is_opening: bool = False,
     is_hook: bool = False,
 ) -> dict[str, Any] | None:
@@ -284,20 +347,74 @@ def _normalize_single_beat(
 
     ch_num = 0 if is_hook else int(raw_beat.get("chapter_number") or 1)
     ch_meta = chapter_map.get(ch_num, {})
-    ch_label = "" if is_hook else str(raw_beat.get("chapter_label") or ch_meta.get("chapter_label") or "").strip()[:18]
-    ch_title = "Cold Open" if is_hook else str(raw_beat.get("chapter_title") or ch_meta.get("chapter_title") or "").strip()[:70]
+    ol_meta = (outline_map or {}).get(ch_num, {}) if not is_hook else {}
+    ch_label = "" if is_hook else str(raw_beat.get("chapter_label") or ch_meta.get("chapter_label") or ol_meta.get("chapter_label") or "").strip()[:18]
+    ch_title = (
+        "Cold Open"
+        if is_hook
+        else str(raw_beat.get("chapter_title") or ch_meta.get("chapter_title") or ol_meta.get("chapter_title") or "").strip()[:70]
+    )
+
+    proper_name = str(
+        raw_beat.get("proper_name")
+        or ch_meta.get("proper_name")
+        or ol_meta.get("proper_name")
+        or ""
+    ).strip()[:90]
+    country_or_region = str(
+        raw_beat.get("country_or_region")
+        or ch_meta.get("country_or_region")
+        or ol_meta.get("country_or_region")
+        or ""
+    ).strip()[:80]
+    coordinates_or_context = str(
+        raw_beat.get("coordinates_or_context")
+        or ch_meta.get("coordinates_or_context")
+        or ol_meta.get("coordinates_or_context")
+        or ""
+    ).strip()[:120]
 
     if not is_hook and ch_num not in chapter_map and (ch_label or ch_title):
         chapter_map[ch_num] = {
             "chapter_number": ch_num,
             "chapter_label": ch_label or f"CH {ch_num}",
-            "chapter_title": ch_title or f"Chapter {ch_num}",
+            "chapter_title": ch_title or proper_name or f"Chapter {ch_num}",
+            "proper_name": proper_name,
+            "country_or_region": country_or_region,
+            "coordinates_or_context": coordinates_or_context,
             "open_loop_bridge": "",
         }
 
-    fallback_kw = clean_query(raw_beat.get("visual_keyword") or topic, max_words=3, fallback="scenic landscape")
-    exact_q = clean_query(raw_beat.get("exact_query") or fallback_kw, max_words=6, fallback=fallback_kw)
-    broad_q = clean_query(raw_beat.get("broad_query") or exact_q, max_words=3, fallback="scenic landscape")
+    # Combine concrete geographic search queries from beat + locked outline
+    merged_queries: list[str] = []
+    for candidate_list in (raw_beat.get("search_queries"), ol_meta.get("search_queries")):
+        if isinstance(candidate_list, list):
+            for q_item in candidate_list:
+                qs = re.sub(r"\s+", " ", str(q_item or "").strip())[:90]
+                if qs and qs.lower() not in {x.lower() for x in merged_queries}:
+                    merged_queries.append(qs)
+
+    fallback_kw = clean_query(
+        raw_beat.get("visual_keyword") or proper_name or topic,
+        max_words=5,
+        fallback="scenic landscape",
+    )
+    exact_q = clean_query(
+        raw_beat.get("exact_query") or (merged_queries[0] if merged_queries else fallback_kw),
+        max_words=7,
+        fallback=fallback_kw,
+    )
+    broad_q = clean_query(
+        raw_beat.get("broad_query") or (f"{proper_name} {country_or_region}".strip() if proper_name else exact_q),
+        max_words=5,
+        fallback=fallback_kw,
+    )
+    if exact_q and exact_q.lower() not in {x.lower() for x in merged_queries}:
+        merged_queries.insert(0, exact_q)
+    if proper_name and not any(proper_name.lower() in x.lower() for x in merged_queries):
+        merged_queries.insert(0, f"{proper_name} {country_or_region}".strip())
+    merged_queries = merged_queries[:4]
+
     align_note = scrub_banned_fillers(
         str(raw_beat.get("visual_alignment_note") or f"Visual directly matches spoken subject: {exact_q}.")
     )[:180]
@@ -314,7 +431,7 @@ def _normalize_single_beat(
     raw_mode = str(raw_beat.get("visual_mode") or "").strip().lower()
     if raw_mode in ("video_preferred", "photo_motion"):
         visual_mode = raw_mode
-    elif "photo" in raw_mode or "still" in raw_mode or "landmark" in align_note.lower():
+    elif "photo" in raw_mode or "still" in raw_mode or "landmark" in align_note.lower() or proper_name:
         visual_mode = "photo_motion"
     else:
         visual_mode = "photo_motion" if idx % 4 == 0 else "video_preferred"
@@ -325,9 +442,13 @@ def _normalize_single_beat(
         "chapter_number": ch_num,
         "chapter_label": ch_label,
         "chapter_title": ch_title,
+        "proper_name": proper_name,
+        "country_or_region": country_or_region,
+        "coordinates_or_context": coordinates_or_context,
         "narration": narration,
         "exact_query": exact_q,
         "broad_query": broad_q,
+        "search_queries": merged_queries,
         "visual_mode": visual_mode,
         "visual_alignment_note": align_note,
         "pattern_interrupt": interrupt,
@@ -359,12 +480,22 @@ def _enforce_interrupt_cadence(beats: list[dict[str, Any]]) -> None:
             since_last = 0
 
 
-def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
+def normalize_script(
+    raw: dict[str, Any],
+    topic: str,
+    outline: list[dict[str, Any]] | None = None,
+    expected_count: int | None = None,
+) -> dict[str, Any]:
     title = scrub_banned_fillers(str(raw.get("title") or raw.get("video_title") or topic).strip())
     if len(title) > 65:
         title = title[:65].rsplit(" ", 1)[0].rstrip(" ,:-")
     if not title:
         title = topic[:65]
+
+    outline_list = outline if isinstance(outline, list) else []
+    outline_map: dict[int, dict[str, Any]] = {
+        int(entry.get("id") or idx): entry for idx, entry in enumerate(outline_list, start=1)
+    }
 
     chapter_map: dict[int, dict[str, Any]] = {}
     if isinstance(raw.get("chapters"), list):
@@ -372,10 +503,18 @@ def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
             if not isinstance(ch, dict):
                 continue
             ch_num = int(ch.get("chapter_number") or idx)
+            ol_meta = outline_map.get(ch_num, {})
             chapter_map[ch_num] = {
                 "chapter_number": ch_num,
-                "chapter_label": str(ch.get("chapter_label") or f"CH {ch_num}").strip()[:18],
-                "chapter_title": scrub_banned_fillers(str(ch.get("chapter_title") or f"Chapter {ch_num}").strip())[:70],
+                "chapter_label": str(ch.get("chapter_label") or ol_meta.get("chapter_label") or f"CH {ch_num}").strip()[:18],
+                "chapter_title": scrub_banned_fillers(
+                    str(ch.get("chapter_title") or ol_meta.get("chapter_title") or ol_meta.get("proper_name") or f"Chapter {ch_num}").strip()
+                )[:70],
+                "proper_name": str(ch.get("proper_name") or ol_meta.get("proper_name") or "").strip()[:90],
+                "country_or_region": str(ch.get("country_or_region") or ol_meta.get("country_or_region") or "").strip()[:80],
+                "coordinates_or_context": str(
+                    ch.get("coordinates_or_context") or ol_meta.get("coordinates_or_context") or ""
+                ).strip()[:120],
                 "open_loop_bridge": scrub_banned_fillers(str(ch.get("open_loop_bridge") or "").strip())[:180],
             }
 
@@ -388,6 +527,7 @@ def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
             idx=hb_idx,
             topic=topic,
             chapter_map=chapter_map,
+            outline_map=outline_map,
             is_opening=(hb_idx == 1),
             is_hook=True,
         )
@@ -424,6 +564,7 @@ def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
             idx=len(normalized_beats) + 1,
             topic=topic,
             chapter_map=chapter_map,
+            outline_map=outline_map,
             is_opening=(not hook_beats and idx == 1),
             is_hook=False,
         )
@@ -433,12 +574,9 @@ def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
     if not hook_beats and normalized_beats:
         hook_beats = [dict(normalized_beats[0], chapter_number=0, chapter_label="", chapter_title="Cold Open")]
     elif hook_beats:
-        # Ensure hook_beats appear cleanly at the front of the full `scenes` render timeline
-        # without duplicating if the model already repeated them in `beats[0]`.
         first_body_text = normalized_beats[0]["narration"].lower() if normalized_beats else ""
         first_hook_text = hook_beats[0]["narration"].lower()
         if first_body_text and first_body_text == first_hook_text:
-            # Keep model's beats list non-duplicated; mirror hook_beats cleanly from front
             hook_texts = {b["narration"].lower() for b in hook_beats}
             normalized_beats = [b for b in normalized_beats if b["narration"].lower() not in hook_texts]
 
@@ -447,6 +585,24 @@ def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
     total_count = len(hook_beats) + len(normalized_beats)
     if total_count < 5:
         raise ValueError(f"Expected at least 5 usable beats, received {total_count}.")
+
+    # Sanitize every chapter title against its actual section narration & proper_name
+    ch_texts: dict[int, list[str]] = {}
+    for b in normalized_beats:
+        ch_texts.setdefault(int(b.get("chapter_number") or 1), []).append(str(b.get("narration") or ""))
+    for ch_num, ch_obj in chapter_map.items():
+        if ch_num < 1:
+            continue
+        sanitized = sanitize_chapter_title(
+            ch_obj.get("chapter_title") or "",
+            ch_obj.get("proper_name") or "",
+            " ".join(ch_texts.get(ch_num, [])),
+        )
+        ch_obj["chapter_title"] = sanitized
+    for b in normalized_beats:
+        ch_num = int(b.get("chapter_number") or 1)
+        if ch_num in chapter_map:
+            b["chapter_title"] = chapter_map[ch_num]["chapter_title"]
 
     # Build combined render-ready sequence (`scenes`) starting with hook_beats then body beats
     combined_scenes: list[dict[str, Any]] = []
@@ -483,6 +639,8 @@ def normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
     return {
         "title": title,
         "video_title": title,  # backward compatibility
+        "expected_count": expected_count,
+        "outline": outline_list,
         "hook": hook,
         "hook_beats": hook_beats,
         "youtube_description": description,
@@ -519,6 +677,7 @@ def generate_content_with_fallback(
     contents: str,
     primary_model: str,
     fallback_model: str = FALLBACK_MODEL,
+    system_instruction: str = SYSTEM_INSTRUCTION,
 ) -> str:
     models: list[str] = []
     for m in (os.getenv("GEMINI_MODEL", "").strip(), primary_model, fallback_model):
@@ -533,7 +692,7 @@ def generate_content_with_fallback(
                     model=model,
                     contents=contents,
                     config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_INSTRUCTION,
+                        system_instruction=system_instruction,
                         response_mime_type="application/json",
                     ),
                 )
@@ -554,6 +713,51 @@ def generate_content_with_fallback(
                 print(f"Gemini '{model}' error ({err_s[:160]}); trying next fallback...", file=sys.stderr)
                 break
     raise RuntimeError(f"All Gemini models failed: {last_err}")
+
+
+def generate_outline(
+    client: genai.Client,
+    topic_or_niche: str,
+    expected_count: int | None,
+    primary_model: str,
+    past_titles_list: str,
+) -> list[dict[str, Any]]:
+    """Stage 1: Lock a strict entity outline JSON BEFORE writing any narration."""
+    target_n = expected_count if expected_count is not None else 5
+    base_prompt = (
+        f"Topic / Niche: {topic_or_niche}\n"
+        f"Create a locked outline with EXACTLY {target_n} distinct, real-world named entries "
+        "(id, proper_name, country_or_region, coordinates_or_context, search_queries [2-3 concrete geographic queries], "
+        "target_words [160-220], chapter_label, chapter_title, core_hazard_or_subject).\n"
+        "Every entry must be a real verifiable place/entity with exact proper name and coordinates.\n"
+        f"Do NOT repeat topics overlapping these past titles:\n{past_titles_list}\n"
+        "Return ONLY the valid JSON object."
+    )
+    repair_note = ""
+    last_errors: list[str] = []
+    for attempt in range(1, 4):
+        prompt = base_prompt if not repair_note else f"{base_prompt}\n\nFIX THESE PREVIOUS OUTLINE ERRORS:\n{repair_note}"
+        raw_text = generate_content_with_fallback(
+            client,
+            prompt,
+            primary_model=primary_model,
+            system_instruction=OUTLINE_SYSTEM_INSTRUCTION,
+        )
+        parsed = json.loads(strip_json_fences(raw_text))
+        raw_items = parsed.get("outline") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+        outline = normalize_outline_entries(raw_items, expected_count=expected_count or target_n)
+        errors = validate_outline(outline, expected_count=expected_count or target_n)
+        if not errors:
+            print(
+                f"Stage 1 outline locked ({len(outline)} entries): "
+                + ", ".join(e["proper_name"] for e in outline),
+                flush=True,
+            )
+            return outline
+        last_errors = errors
+        repair_note = "\n".join(f"- {err}" for err in errors)
+        print(f"Stage 1 outline validation failed (attempt {attempt}/3): {errors}", file=sys.stderr)
+    raise ValueError(f"Failed to produce a valid entity-locked outline after 3 attempts: {last_errors}")
 
 
 def generate_script(
@@ -581,25 +785,76 @@ def generate_script(
         if titles
         else "None yet."
     )
-    target_beats = max(45, min(110, target_minutes * 10))
-    target_words = max(850, min(1700, target_minutes * 145))
 
-    prompt = (
+    expected_count = extract_listicle_count(topic_or_niche)
+    outline = generate_outline(
+        client=client,
+        topic_or_niche=topic_or_niche,
+        expected_count=expected_count,
+        primary_model=model,
+        past_titles_list=past_titles_list,
+    )
+    outline_total_words = sum(int(e.get("target_words") or 180) for e in outline)
+    target_words = max(outline_total_words + 60, max(850, min(1700, target_minutes * 145)))
+    target_beats = max(len(outline) * 10, max(45, min(110, target_minutes * 10)))
+
+    outline_json_str = json.dumps(outline, indent=2, ensure_ascii=False)
+    base_prompt = (
         f"Topic / Niche: {topic_or_niche}\n"
+        f"LOCKED OUTLINE ({len(outline)} entries — MUST match count exactly and use every `proper_name` explicitly):\n"
+        f"{outline_json_str}\n\n"
         f"Target duration: {target_minutes} minutes (~{target_words} spoken words across 2-3 `hook_beats` + ~{target_beats} short 4-7 second `beats`).\n"
-        "Every sentence must be punchy (8-15 words), spoken-aloud rhythm, zero AI filler words, concrete numbers and sensory details.\n"
-        "Every chapter must end with a natural open-loop bridge into the next chapter.\n"
-        "Every single beat MUST include its own unique `exact_query`, `broad_query`, `visual_alignment_note`, `pattern_interrupt`, and `sfx_tag`.\n"
-        "Place a `pattern_interrupt` every 3-4 beats and end with a crisp payoff resolving the opening hook.\n"
+        "STRICT RULES:\n"
+        f"- Output EXACTLY {len(outline)} entries in `chapters` matching outline ids 1..{len(outline)}.\n"
+        "- Each chapter MUST cover its locked `proper_name` with 160-220 spoken words (10-16 punchy beats) — DO NOT truncate or summarize.\n"
+        "- Mention the exact `proper_name` inside its own chapter's narration. NEVER write generic placeholders like 'this Brazilian rock', 'a Scottish island', 'the island', 'this island', or 'that place'.\n"
+        "- Every chapter title MUST contain or match its `proper_name` and real factual subject (never call an anthrax/sheep site 'radioactive').\n"
+        "- Every beat MUST copy its chapter's `proper_name`, `country_or_region`, `coordinates_or_context`, and provide concrete geographic `exact_query`, `broad_query`, and `search_queries`.\n"
+        "- Every chapter must end with a natural open-loop bridge into the next chapter.\n"
+        "- Place a `pattern_interrupt` every 3-4 beats and end with a crisp payoff resolving the opening hook.\n"
         f"Do NOT repeat or overlap with these previously published titles:\n{past_titles_list}\n"
         "Return ONLY the valid JSON object."
     )
 
-    raw_text = generate_content_with_fallback(client, prompt, primary_model=model)
-    parsed = json.loads(strip_json_fences(raw_text))
-    if not isinstance(parsed, dict):
-        raise ValueError("Gemini script output must be a top-level JSON object.")
-    return normalize_script(parsed, topic=topic_or_niche)
+    repair_note = ""
+    last_validation: dict[str, Any] = {}
+    for attempt in range(1, 4):
+        prompt = base_prompt if not repair_note else f"{base_prompt}\n\nCRITICAL — FIX ALL VALIDATION VIOLATIONS FROM PREVIOUS ATTEMPT:\n{repair_note}"
+        raw_text = generate_content_with_fallback(client, prompt, primary_model=model)
+        parsed = json.loads(strip_json_fences(raw_text))
+        if not isinstance(parsed, dict):
+            repair_note = "- Top-level JSON must be an object."
+            continue
+        try:
+            script = normalize_script(parsed, topic=topic_or_niche, outline=outline, expected_count=expected_count)
+        except Exception as exc:
+            repair_note = f"- Structural parse error: {exc}"
+            print(f"Stage 2 script normalization failed (attempt {attempt}/3): {exc}", file=sys.stderr)
+            continue
+
+        validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
+        script["validation"] = validation
+        last_validation = validation
+        if validation["valid"]:
+            print(
+                f"Stage 2 validation passed (attempt {attempt}/3): "
+                f"{validation['total_words']} total words, {validation['chapter_count']} chapters, 0 violations.",
+                flush=True,
+            )
+            return script
+
+        violations = validation["violations"]
+        repair_note = "\n".join(f"- {v}" for v in violations[:25])
+        print(
+            f"Stage 2 script validation REJECTED (attempt {attempt}/3, {len(violations)} violation(s)): "
+            + " | ".join(violations[:6]),
+            file=sys.stderr,
+        )
+
+    raise ValueError(
+        "Script failed strict entity-lock validation after 3 attempts: "
+        + "; ".join(last_validation.get("violations") or ["unknown validation failure"])
+    )
 
 
 def main() -> int:
@@ -635,12 +890,15 @@ def main() -> int:
     out_path = Path(args.out).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(script, indent=2, ensure_ascii=False), encoding="utf-8")
+    outline_path = out_path.parent / "outline.json"
+    outline_path.write_text(json.dumps(script.get("outline") or [], indent=2, ensure_ascii=False), encoding="utf-8")
     save_past_title(history_path, script["title"])
 
     print(
         f"Saved script '{script['title']}' "
         f"({len(script['hook_beats'])} hook beats, {len(script['chapters'])} chapters, "
-        f"{len(script['beats'])} body beats, music_mood='{script['music_mood']}') to {out_path}"
+        f"{len(script['beats'])} body beats, music_mood='{script['music_mood']}') to {out_path} "
+        f"(outline -> {outline_path})"
     )
     return 0
 

@@ -235,16 +235,23 @@ def main() -> int:
         else:
             log("test_render=true: skipping live YouTube upload so you can inspect the 3-scene render first.")
 
-        log("Step 2/2: Fetching stock media (Pexels -> Pixabay -> Wikimedia) & rendering 1080p@30fps video...")
+        log("Step 2/2: Fetching grounded media (Wikimedia-first -> Pexels -> Pixabay -> Map Card) & rendering 1080p@30fps video...")
         render_proc = subprocess.run(render_cmd)
+        # Always mirror long-form inspection/manifest/credit artifacts to ./output/ even if QA fails
+        for artifact_name in (
+            "credits.txt",
+            "media_manifest.json",
+            "contact_sheet.jpg",
+            "qa_report.json",
+            "chapters.json",
+            "outline.json",
+        ):
+            src_art = out_dir / artifact_name
+            if src_art.is_file():
+                shutil.copyfile(src_art, root_out / artifact_name)
         if render_proc.returncode != 0:
             log(f"Video rendering/upload failed with exit code {render_proc.returncode}.")
             return render_proc.returncode
-
-        # Mirror credits.txt to ./output/credits.txt for consistent artifact collection
-        run_credits = out_dir / "credits.txt"
-        if run_credits.is_file():
-            shutil.copyfile(run_credits, root_out / "credits.txt")
 
     if not dry_run and not test_render:
         try:

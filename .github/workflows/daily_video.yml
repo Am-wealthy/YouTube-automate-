@@ -141,11 +141,20 @@ jobs:
           path: |
             output/credits.txt
             output/beats.json
+            output/media_manifest.json
+            output/contact_sheet.jpg
+            output/qa_report.json
+            output/chapters.json
+            output/outline.json
             output/short_visual.mp4
             output/**/video.mp4
             output/**/beats.json
             output/**/script.json
+            output/**/outline.json
             output/**/chapters.json
+            output/**/media_manifest.json
+            output/**/contact_sheet.jpg
+            output/**/qa_report.json
             output/**/description.txt
             output/**/credits.txt
             output/**/captions.srt

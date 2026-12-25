@@ -18,4 +18,4 @@ Log each file in `../credits_manifest.json` under `"music"`, for example:
   }
 }
 ```
-If no safe local track is listed, the renderer falls back cleanly to a $0 original procedural FFmpeg ambient bed.
+If no safe local track is listed, the renderer omits background music and masters clean voiceover + transition SFX only (no FFmpeg synth pulse).
