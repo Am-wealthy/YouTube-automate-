@@ -86,6 +86,34 @@ KEN_BURNS_MAX_ZOOM = 1.08
 DOC_COLOR_GRADE_FILTER = "eq=contrast=1.06:saturation=1.08,vignette=PI/5"
 TARGET_LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
 
+# Solemn / mysterious documentary voice & audio mastering defaults
+DEFAULT_DOC_VOICE = "en-US-ChristopherNeural"
+DOC_VOICE_OPTIONS: tuple[str, ...] = ("en-US-ChristopherNeural", "en-GB-RyanNeural")
+EDGE_TTS_RATE = "-10%"
+EDGE_TTS_PITCH = "-6Hz"
+SENTENCE_PAUSE_SEC = 0.4
+CHAPTER_PAUSE_SEC = 1.0
+BGM_FADE_IN_SEC = 2.0
+BGM_FADE_OUT_SEC = 3.0
+DEFAULT_BGM_FALLBACK_FILE = "dark_ambient.mp3"
+CHAPTER_BOOM_SFX_FILE = "chapter_boom.mp3"
+MOOD_MUSIC_MAP: dict[str, str] = {
+    "mysterious": "mysterious.mp3",
+    "mystery": "mysterious.mp3",
+    "eerie": "mysterious.mp3",
+    "uncanny": "mysterious.mp3",
+    "solemn": "solemn.mp3",
+    "somber": "solemn.mp3",
+    "melancholic": "solemn.mp3",
+    "serious": "solemn.mp3",
+    "tense": "tense.mp3",
+    "suspense": "tense.mp3",
+    "suspenseful": "tense.mp3",
+    "ominous": "tense.mp3",
+    "dark": "dark_ambient.mp3",
+    "dark_ambient": "dark_ambient.mp3",
+}
+
 _pexels_circuit_open = False
 _pixabay_circuit_open = False
 _freesound_circuit_open = False
@@ -93,11 +121,11 @@ _edge_tts_circuit_open = False
 _edge_tts_consecutive_failures = 0
 
 EDGE_TTS_BACKUP_VOICES: tuple[str, ...] = (
+    "en-US-ChristopherNeural",
+    "en-GB-RyanNeural",
     "en-US-AndrewNeural",
     "en-US-BrianNeural",
-    "en-US-ChristopherNeural",
     "en-US-AndrewMultilingualNeural",
-    "en-GB-RyanNeural",
 )
 
 
@@ -1017,12 +1045,103 @@ def probe_duration(media_path: Path) -> float:
     return max(0.5, float(result.stdout.strip()))
 
 
-def _build_edge_tts_communicate(edge_tts_mod: Any, text: str, voice: str) -> Any:
+def split_narration_sentences(text: str) -> list[str]:
+    """Split documentary narration into clean spoken sentences without breaking abbreviations or decimals."""
+    cleaned = re.sub(r"\s+", " ", str(text or "").strip())
+    if not cleaned:
+        return []
+    # Protect common abbreviations and decimal points so they never trigger an artificial 0.4s pause
+    abbr_pattern = re.compile(
+        r"\b(Mr|Mrs|Ms|Dr|Prof|St|Mt|Jr|Sr|vs|etc|e\.g|i\.e|U\.S|U\.K|No)\.",
+        re.IGNORECASE,
+    )
+    placeholder = "\u2024"
+    protected = abbr_pattern.sub(lambda m: m.group(0)[:-1] + placeholder, cleaned)
+    protected = re.sub(r"(\d)\.(\d)", rf"\1{placeholder}\2", protected)
+    raw_parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])", protected)
+    sentences = [p.replace(placeholder, ".").strip() for p in raw_parts if p.strip()]
+    return sentences or [cleaned]
+
+
+def concat_audio_with_silence(
+    part_files: list[Path],
+    out_mp3: Path,
+    sentence_pause_sec: float = SENTENCE_PAUSE_SEC,
+    leading_silence_sec: float = 0.0,
+) -> list[float]:
+    """Join voiceover parts with exact FFmpeg silence gaps (0.4s between sentences, 1.0s before chapters).
+
+    Returns the exact start offset (seconds) of each voiceover part inside `out_mp3`.
+    """
+    if not part_files:
+        raise ValueError("concat_audio_with_silence requires at least one audio part.")
+
+    durations = [probe_duration(p) for p in part_files]
+    lead = max(0.0, float(leading_silence_sec))
+    gap = max(0.0, float(sentence_pause_sec))
+
+    # Fast path: single sentence with no leading chapter pause
+    if len(part_files) == 1 and lead < 0.01:
+        if part_files[0].resolve() != out_mp3.resolve():
+            shutil.copyfile(part_files[0], out_mp3)
+        return [0.0]
+
+    a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    cmd: list[str] = ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error"]
+    for p in part_files:
+        cmd.extend(["-i", str(p)])
+
+    filter_parts: list[str] = []
+    concat_labels: list[str] = []
+    cursor = 0.0
+    part_offsets: list[float] = []
+
+    if lead >= 0.01:
+        filter_parts.append(
+            f"anullsrc=channel_layout=stereo:sample_rate=48000:d={lead:.3f},{a_norm},asetpts=PTS-STARTPTS[sil_lead]"
+        )
+        concat_labels.append("[sil_lead]")
+        cursor += lead
+
+    for i, (dur) in enumerate(durations):
+        part_offsets.append(cursor)
+        filter_parts.append(f"[{i}:a]{a_norm},asetpts=PTS-STARTPTS[sp{i}]")
+        concat_labels.append(f"[sp{i}]")
+        cursor += dur
+        if i < len(durations) - 1 and gap >= 0.01:
+            filter_parts.append(
+                f"anullsrc=channel_layout=stereo:sample_rate=48000:d={gap:.3f},{a_norm},asetpts=PTS-STARTPTS[sil_{i}]"
+            )
+            concat_labels.append(f"[sil_{i}]")
+            cursor += gap
+
+    filter_parts.append(f"{''.join(concat_labels)}concat=n={len(concat_labels)}:v=0:a=1,{a_norm}[aout]")
+    cmd.extend([
+        "-filter_complex", ";".join(filter_parts),
+        "-map", "[aout]",
+        "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        str(out_mp3),
+    ])
+    run_ffmpeg(cmd, context=f"concat_vo({out_mp3.name})")
+    return part_offsets
+
+
+def _build_edge_tts_communicate(
+    edge_tts_mod: Any,
+    text: str,
+    voice: str,
+    rate: str = EDGE_TTS_RATE,
+    pitch: str = EDGE_TTS_PITCH,
+) -> Any:
     import inspect
 
     kwargs: dict[str, Any] = {"text": text, "voice": voice}
     try:
         params = inspect.signature(edge_tts_mod.Communicate.__init__).parameters
+        if "rate" in params and rate:
+            kwargs["rate"] = rate
+        if "pitch" in params and pitch:
+            kwargs["pitch"] = pitch
         if "max_retries" in params:
             kwargs["max_retries"] = 2
         if "retry_delay" in params:
@@ -1066,8 +1185,10 @@ async def _try_edge_tts_single(
     text: str,
     voice: str,
     out_mp3: Path,
+    rate: str = EDGE_TTS_RATE,
+    pitch: str = EDGE_TTS_PITCH,
 ) -> list[tuple[float, float, str]]:
-    communicator = _build_edge_tts_communicate(edge_tts_mod, text, voice)
+    communicator = _build_edge_tts_communicate(edge_tts_mod, text, voice, rate=rate, pitch=pitch)
     submaker = edge_tts_mod.SubMaker()
     cues: list[tuple[float, float, str]] = []
     tmp_mp3 = out_mp3.with_suffix(".edge.part")
@@ -1114,9 +1235,19 @@ async def synthesize_voiceover_with_cues(
     text: str,
     voice: str,
     out_mp3: Path,
+    rate: str = EDGE_TTS_RATE,
+    pitch: str = EDGE_TTS_PITCH,
+    sentence_pause_sec: float = SENTENCE_PAUSE_SEC,
+    leading_silence_sec: float = 0.0,
 ) -> list[tuple[float, float, str]]:
-    """Generate voiceover via Edge-TTS (multi-voice + retries + IP-block breaker) with free gTTS HTTPS fallback."""
+    """Generate solemn documentary voiceover via Edge-TTS (`-10%` rate, `-6Hz` pitch) with
+    exact FFmpeg silence pauses (`0.4s` between sentences, `1.0s` before new chapters) and gTTS fallback.
+    """
     global _edge_tts_circuit_open, _edge_tts_consecutive_failures
+
+    sentences = split_narration_sentences(text)
+    if not sentences:
+        raise ValueError("Cannot synthesize empty narration text.")
 
     last_err: Exception | None = None
     if not _edge_tts_circuit_open:
@@ -1129,17 +1260,48 @@ async def synthesize_voiceover_with_cues(
                 if c and c not in voices_to_try:
                     voices_to_try.append(c)
 
-            # Try up to 3 distinct voices with 3 retries and backoff each before switching to gTTS
+            # Try up to 3 distinct voices with retries and backoff before switching to gTTS
             for candidate_voice in voices_to_try[:3]:
                 for attempt in range(1, 4):
+                    part_files: list[Path] = []
                     try:
-                        cues = await asyncio.wait_for(
-                            _try_edge_tts_single(edge_tts, text, candidate_voice, out_mp3),
-                            timeout=18,
+                        if len(sentences) == 1 and leading_silence_sec < 0.01:
+                            cues = await asyncio.wait_for(
+                                _try_edge_tts_single(
+                                    edge_tts, sentences[0], candidate_voice, out_mp3, rate=rate, pitch=pitch
+                                ),
+                                timeout=24,
+                            )
+                            _edge_tts_consecutive_failures = 0
+                            await asyncio.sleep(0.4)
+                            return cues
+
+                        per_sentence_cues: list[list[tuple[float, float, str]]] = []
+                        for s_idx, sent in enumerate(sentences):
+                            part_path = out_mp3.with_name(f"{out_mp3.stem}_s{s_idx:02d}.mp3")
+                            part_files.append(part_path)
+                            sc = await asyncio.wait_for(
+                                _try_edge_tts_single(
+                                    edge_tts, sent, candidate_voice, part_path, rate=rate, pitch=pitch
+                                ),
+                                timeout=24,
+                            )
+                            per_sentence_cues.append(sc)
+
+                        offsets = concat_audio_with_silence(
+                            part_files=part_files,
+                            out_mp3=out_mp3,
+                            sentence_pause_sec=sentence_pause_sec,
+                            leading_silence_sec=leading_silence_sec,
                         )
+                        merged_cues: list[tuple[float, float, str]] = []
+                        for off, sc in zip(offsets, per_sentence_cues):
+                            for st, en, txt in sc:
+                                merged_cues.append((off + st, off + en, txt))
+
                         _edge_tts_consecutive_failures = 0
-                        await asyncio.sleep(0.5)
-                        return cues
+                        await asyncio.sleep(0.4)
+                        return merged_cues
                     except Exception as exc:
                         last_err = exc
                         err_short = str(exc).replace("\n", " ")[:160]
@@ -1149,6 +1311,9 @@ async def synthesize_voiceover_with_cues(
                             await asyncio.sleep(wait_s)
                         else:
                             log(f"  [TTS] Edge-TTS '{candidate_voice}' failed after 3 attempts ({err_short}); trying next voice...")
+                    finally:
+                        for pf in part_files:
+                            pf.unlink(missing_ok=True)
         except Exception as exc:
             last_err = exc
 
@@ -1158,8 +1323,18 @@ async def synthesize_voiceover_with_cues(
             log("  [TTS] Edge-TTS appears blocked/rate-limited on this runner IP — switching to free gTTS HTTPS for rest of run.")
 
     log("  [TTS] Using free gTTS HTTPS fallback for narration...")
-    if _synthesize_gtts_fallback(text, out_mp3):
-        return []
+    raw_fallback = out_mp3.with_name(f"{out_mp3.stem}_gtts_raw_joined.mp3")
+    if _synthesize_gtts_fallback(text, raw_fallback):
+        try:
+            concat_audio_with_silence(
+                [raw_fallback],
+                out_mp3,
+                sentence_pause_sec=0.0,
+                leading_silence_sec=leading_silence_sec,
+            )
+            return []
+        finally:
+            raw_fallback.unlink(missing_ok=True)
 
     raise RuntimeError(f"All free TTS providers (Edge-TTS & gTTS) failed. Last Edge-TTS error: {last_err}")
 
@@ -1432,6 +1607,33 @@ def _try_internet_archive_music(
     return None
 
 
+def resolve_local_mood_music(music_dir: Path, mood_tag: str) -> Path | None:
+    """Resolve `assets/music/{mood}.mp3` strictly with safe fallback to `assets/music/dark_ambient.mp3`."""
+    if not (music_dir.exists() and music_dir.is_dir()):
+        return None
+    slug = re.sub(r"[^a-z0-9_]+", "_", str(mood_tag or "").strip().lower()).strip("_")
+    candidates: list[str] = []
+    if slug:
+        if slug in MOOD_MUSIC_MAP:
+            candidates.append(MOOD_MUSIC_MAP[slug])
+        candidates.append(f"{slug}.mp3")
+        # Also match first keyword if a multi-word mood hint was passed (e.g., "mysterious dark drone")
+        for tok in slug.split("_"):
+            if tok in MOOD_MUSIC_MAP:
+                candidates.append(MOOD_MUSIC_MAP[tok])
+    candidates.append(DEFAULT_BGM_FALLBACK_FILE)
+
+    seen: set[str] = set()
+    for fname in candidates:
+        if fname in seen:
+            continue
+        seen.add(fname)
+        cand = music_dir / fname
+        if cand.is_file() and cand.stat().st_size > 4096:
+            return cand
+    return None
+
+
 def select_background_music(
     music_dir: Path,
     music_hint: str,
@@ -1442,13 +1644,25 @@ def select_background_music(
     freesound_key: str = "",
 ) -> tuple[Path | None, dict[str, str] | None]:
     """
-    Zero-Gemini free background music chain:
-      1. Local ./assets/music/ (mood-matched filename)
-      2. Freesound APIv2 (optional, when FREESOUND_API_KEY is set)
-      3. Wikimedia Commons Audio Search (no API key, CC/Public Domain)
-      4. Internet Archive Audio Search (no API key, CC/Public Domain)
-      5. Built-in FFmpeg ambient instrumental bed (offline fallback)
+    Zero-Gemini mood-matched background music chain:
+      1. Exact local mood file `assets/music/{mood}.mp3` (with fallback to `assets/music/dark_ambient.mp3`)
+      2. Token-matched local track in `./assets/music/`
+      3. Freesound APIv2 (optional, when FREESOUND_API_KEY is set)
+      4. Wikimedia Commons Audio Search (no API key, CC/Public Domain)
+      5. Internet Archive Audio Search (no API key, CC/Public Domain)
+      6. Built-in FFmpeg solemn/dark ambient instrumental bed (offline fallback)
     """
+    exact_local = resolve_local_mood_music(music_dir, music_hint)
+    if exact_local is not None:
+        log(f"Selected mood-matched local music track (mood='{music_hint or 'dark_ambient'}'): {exact_local.name}")
+        return exact_local, {
+            "title": exact_local.name,
+            "author": "Local library",
+            "license": "User-supplied",
+            "url": "",
+            "source": "assets/music",
+        }
+
     mood = _infer_music_mood(music_hint, title)
     if music_dir.exists() and music_dir.is_dir():
         tracks = [
@@ -1683,41 +1897,49 @@ def build_chapter_lower_thirds_chain(
 
 
 def ensure_chapter_transition_sfx(sfx_dir: Path, work_dir: Path) -> Path | None:
-    """Return local whoosh/riser SFX if available, or deterministically synthesize a subtle FFmpeg whoosh."""
+    """Return `assets/sfx/chapter_boom.mp3` (or local boom/riser/whoosh) if present,
+    or deterministically synthesize a subtle low bass boom / dark riser via FFmpeg.
+    """
     if sfx_dir.is_dir():
-        for name in ("whoosh", "riser", "transition", "swoosh"):
-            for ext in (".wav", ".mp3", ".ogg", ".m4a"):
+        exact_boom = sfx_dir / CHAPTER_BOOM_SFX_FILE
+        if exact_boom.is_file() and exact_boom.stat().st_size > 1024 and _is_valid_audio_file(exact_boom, min_duration=0.2):
+            return exact_boom
+        for name in ("chapter_boom", "boom", "dark_riser", "riser", "whoosh", "transition", "swoosh"):
+            for ext in (".mp3", ".wav", ".ogg", ".m4a"):
                 cand = sfx_dir / f"{name}{ext}"
                 if cand.is_file() and cand.stat().st_size > 1024 and _is_valid_audio_file(cand, min_duration=0.2):
                     return cand
 
     work_dir.mkdir(parents=True, exist_ok=True)
-    out_wav = ensure_confined(work_dir / "chapter_whoosh.wav", work_dir)
+    out_wav = ensure_confined(work_dir / "chapter_boom.wav", work_dir)
     if out_wav.is_file() and _is_valid_audio_file(out_wav, min_duration=0.2):
         return out_wav
 
-    # Deterministic, $0 offline documentary whoosh/riser: bandpassed pink noise + soft low-end swell
+    # Deterministic, $0 offline documentary low bass boom + dark low-passed riser (1.6s, 48kHz stereo)
     cmd = [
         "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.55:duration=0.75:seed=42:sample_rate=48000",
-        "-f", "lavfi", "-i", "sine=frequency=95:duration=0.75:sample_rate=48000",
+        "-f", "lavfi", "-i", "sine=frequency=48:duration=1.60:sample_rate=48000",
+        "-f", "lavfi", "-i", "sine=frequency=72:duration=1.60:sample_rate=48000",
+        "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.45:duration=1.60:seed=7:sample_rate=48000",
         "-filter_complex",
         (
-            "[0:a]bandpass=f=480:width_type=h:w=620,"
-            "afade=t=in:st=0:d=0.38:curve=esin,afade=t=out:st=0.38:d=0.37:curve=qsin,volume=0.55[n];"
-            "[1:a]lowpass=f=180,"
-            "afade=t=in:st=0:d=0.40:curve=esin,afade=t=out:st=0.40:d=0.35:curve=qsin,volume=0.30[s];"
-            "[n][s]amix=inputs=2:duration=first:normalize=0,"
+            "[0:a]lowpass=f=110,afade=t=in:st=0.25:d=0.20:curve=esin,"
+            "afade=t=out:st=0.45:d=1.15:curve=qsin,volume=0.70[sub];"
+            "[1:a]lowpass=f=140,afade=t=in:st=0.20:d=0.18:curve=esin,"
+            "afade=t=out:st=0.38:d=0.80:curve=qsin,volume=0.30[punch];"
+            "[2:a]lowpass=f=320,highpass=f=45,"
+            "afade=t=in:st=0.0:d=0.48:curve=esin,afade=t=out:st=0.48:d=1.05:curve=qsin,volume=0.38[riser];"
+            "[sub][punch][riser]amix=inputs=3:duration=first:normalize=0,"
             "aformat=sample_fmts=s16:sample_rates=48000:channel_layouts=stereo[out]"
         ),
         "-map", "[out]",
         str(out_wav),
     ]
     try:
-        run_ffmpeg(cmd, context="synth_chapter_whoosh")
+        run_ffmpeg(cmd, context="synth_chapter_boom")
         return out_wav if _is_valid_audio_file(out_wav, min_duration=0.2) else None
     except Exception as exc:
-        log(f"  [sfx] Failed to synthesize chapter whoosh ({str(exc)[:140]}); continuing without transition SFX.")
+        log(f"  [sfx] Failed to synthesize chapter bass boom ({str(exc)[:140]}); continuing without transition SFX.")
         return None
 
 
@@ -2263,7 +2485,7 @@ def finalize_with_subtitles_and_ducked_bgm(
         a_parts.append(f"[0:a]{a_norm},asetpts=PTS-STARTPTS,asplit=2[vo_main][vo_sc]")
         a_parts.append(
             f"[{bgm_idx}:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
-            f"volume={bgm_volume:.3f},afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out_start:.2f}:d=3.0[bgm]"
+            f"volume={bgm_volume:.3f},afade=t=in:st=0:d={BGM_FADE_IN_SEC:.1f},afade=t=out:st={fade_out_start:.2f}:d={BGM_FADE_OUT_SEC:.1f}[bgm]"
         )
         a_parts.append(
             "[bgm][vo_sc]sidechaincompress=threshold=0.04:ratio=2.8:attack=120:release=600:makeup=1[bgm_duck]"
@@ -2547,7 +2769,13 @@ def main() -> int:
     parser.add_argument("--music-dir", default="assets/music", help="Folder containing instrumental loops")
     parser.add_argument("--sfx-dir", default="assets/sfx", help="Folder containing local SFX cues (optional Freesound APIv2 fallback)")
     parser.add_argument("--subtitles", default="", help="Optional external .srt or .ass subtitle file override")
-    parser.add_argument("--voice", default=os.getenv("EDGE_TTS_VOICE", "en-US-AndrewMultilingualNeural"))
+    parser.add_argument(
+        "--voice",
+        default=os.getenv("EDGE_TTS_VOICE", DEFAULT_DOC_VOICE),
+        help=f"Edge-TTS documentary voice (default: {DEFAULT_DOC_VOICE}; option: en-GB-RyanNeural)",
+    )
+    parser.add_argument("--rate", default=os.getenv("EDGE_TTS_RATE", EDGE_TTS_RATE), help="Edge-TTS speaking rate (default: -10%)")
+    parser.add_argument("--pitch", default=os.getenv("EDGE_TTS_PITCH", EDGE_TTS_PITCH), help="Edge-TTS pitch shift (default: -6Hz)")
     parser.add_argument("--bgm-volume", type=float, default=float(os.getenv("BGM_VOLUME", "0.17")))
     parser.add_argument("--xfade", type=float, default=float(os.getenv("XFADE_DURATION", str(INTRA_CHAPTER_XFADE_SEC))))
     parser.add_argument("--chapter-xfade", type=float, default=float(os.getenv("CHAPTER_XFADE_DURATION", str(CHAPTER_XFADE_SEC))))
@@ -2575,7 +2803,7 @@ def main() -> int:
     script = json.loads(Path(args.script).resolve().read_text(encoding="utf-8"))
     title = str(script.get("title") or script.get("video_title") or "Documentary").strip()
     hook = str(script.get("hook") or "").strip()
-    music_hint = str(script.get("music_mood") or "").strip()
+    music_hint = str(script.get("mood") or script.get("music_mood") or "").strip()
     if not music_hint and isinstance(script.get("music_direction"), dict):
         music_hint = str(script["music_direction"].get("mood") or "").strip()
     chapters, scenes = flatten_script_scenes(script)
@@ -2689,9 +2917,24 @@ def main() -> int:
             vo_path = ensure_confined(work_dir / f"vo_{idx:03d}.mp3", out_dir)
             seg_path = ensure_confined(work_dir / f"seg_{idx:03d}.mp4", out_dir)
 
-            log(f"[{idx}/{total}] Voiceover ({len(narration.split())} words)...")
+            leading_chapter_pause = CHAPTER_PAUSE_SEC if (is_new_chapter and ch_num >= 1 and len(rendered_files) > 0) else 0.0
+            log(
+                f"[{idx}/{total}] Voiceover ({len(narration.split())} words, voice={args.voice}, "
+                f"rate={args.rate}, pitch={args.pitch}, lead_pause={leading_chapter_pause:.1f}s)..."
+            )
             scene_cues = asyncio.run(
-                asyncio.wait_for(synthesize_voiceover_with_cues(narration, args.voice, vo_path), timeout=180)
+                asyncio.wait_for(
+                    synthesize_voiceover_with_cues(
+                        narration,
+                        args.voice,
+                        vo_path,
+                        rate=args.rate,
+                        pitch=args.pitch,
+                        sentence_pause_sec=SENTENCE_PAUSE_SEC,
+                        leading_silence_sec=leading_chapter_pause,
+                    ),
+                    timeout=180,
+                )
             )
             dur = probe_duration(vo_path)
 
@@ -2699,7 +2942,8 @@ def main() -> int:
                 for st, en, txt in scene_cues:
                     all_cues.append((elapsed_sec + st, elapsed_sec + en, txt))
             else:
-                all_cues.extend(split_caption_lines(narration, dur, elapsed_sec))
+                spoken_dur = max(0.3, dur - leading_chapter_pause)
+                all_cues.extend(split_caption_lines(narration, spoken_dur, elapsed_sec + leading_chapter_pause))
 
             visual_mode = str(sc.get("visual_mode") or "photo_motion").strip().lower()
             log(

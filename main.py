@@ -61,7 +61,7 @@ def resolve_voice(configured: str) -> str:
     raw = str(configured or "").strip()
     if raw and raw.lower() != "rotate":
         return raw
-    return os.getenv("EDGE_TTS_VOICE", "en-US-AndrewMultilingualNeural").strip()
+    return os.getenv("EDGE_TTS_VOICE", "en-US-ChristopherNeural").strip()
 
 
 def append_history_title(title: str) -> None:
