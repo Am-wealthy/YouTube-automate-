@@ -142,7 +142,8 @@ STRICT RETENTION, ENTITY-LOCK & ALIGNMENT RULES:
    - Every section must end with a natural transition bridge that teases the next item or raises a new question so viewers don't leave between chapters.
 5. Strict Visual-to-Audio Alignment:
    - Break the narration into short 4-7 second beats.
-   - Every single beat MUST carry `proper_name`, `country_or_region`, `coordinates_or_context`, and its own concrete `exact_query`, `broad_query`, and `search_queries` showing the exact noun/place/action being spoken at that moment.
+   - Every single beat MUST pair directly with its own concrete `exact_query` and `broad_query` showing the exact noun/place/action being spoken at that moment.
+   - Do NOT repeat `chapter_label`, `chapter_title`, `country_or_region`, `coordinates_or_context`, or `search_queries` inside every beat (our pipeline attaches those from the locked outline automatically to keep JSON compact and clean).
    - Set `visual_mode` to `"photo_motion"` for real named landmarks/archival geography or `"video_preferred"` for movement/atmosphere.
 6. Pacing & Pattern Interrupts:
    - Include a `pattern_interrupt` cue every 3-4 beats ("cut_to_close_up", "brief_silence_before_reveal", "onscreen_stat_callout", "chapter_card", or "none").
@@ -150,7 +151,7 @@ STRICT RETENTION, ENTITY-LOCK & ALIGNMENT RULES:
 7. Title Constraint:
    - High-curiosity, clickable YouTube title, strictly 65 characters or fewer.
 
-Output valid JSON ONLY (no markdown fences, no commentary) with this exact structure:
+Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no unescaped quotes inside strings, no commentary):
 {
   "title": "Clickable YouTube title (max 65 chars)",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
@@ -158,13 +159,8 @@ Output valid JSON ONLY (no markdown fences, no commentary) with this exact struc
   "hook_beats": [
     {
       "narration": "Eight-to-fifteen word concrete opening sentence confirming the title promise.",
-      "proper_name": "Exact named place or subject if referenced",
-      "country_or_region": "Country or region",
-      "coordinates_or_context": "Coordinates or concise context",
       "exact_query": "specific landmark or subject noun",
       "broad_query": "generic 2-3 word fallback",
-      "search_queries": ["specific geographic query", "alternate geographic query"],
-      "visual_alignment_note": "Matches exact spoken noun/action on screen.",
       "pattern_interrupt": "cut_to_close_up",
       "sfx_tag": "boom"
     }
@@ -175,26 +171,16 @@ Output valid JSON ONLY (no markdown fences, no commentary) with this exact struc
       "chapter_label": "#5",
       "chapter_title": "Proper Name — Concise Accurate Title",
       "proper_name": "Exact Real Name",
-      "country_or_region": "Country or Region",
-      "coordinates_or_context": "Lat/Lon or historical context",
       "open_loop_bridge": "Short teasing bridge line leading into the next chapter."
     }
   ],
   "beats": [
     {
-      "beat_number": 1,
       "chapter_number": 1,
-      "chapter_label": "#5",
-      "chapter_title": "Proper Name — Concise Accurate Title",
-      "proper_name": "Exact Real Name",
-      "country_or_region": "Country or Region",
-      "coordinates_or_context": "Lat/Lon or historical context",
       "narration": "Short punchy spoken line (8-15 words, 4-7 seconds) naming Proper Name explicitly.",
       "exact_query": "specific real-world landmark or action",
       "broad_query": "generic 2-3 word fallback",
-      "search_queries": ["Proper Name geographic query", "Proper Name region aerial"],
       "visual_mode": "photo_motion",
-      "visual_alignment_note": "Explains why this visual matches the spoken noun/action.",
       "pattern_interrupt": "chapter_card",
       "sfx_tag": "whoosh"
     }
@@ -208,6 +194,83 @@ def strip_json_fences(raw_text: str) -> str:
         text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
         text = re.sub(r"\s*```$", "", text)
     return text.strip()
+
+
+def _extract_outer_json(text: str) -> str:
+    """Slice from the first '{' to the matching last '}' (or '['..']') to ignore stray prose."""
+    obj_start = text.find("{")
+    obj_end = text.rfind("}")
+    if obj_start != -1 and obj_end != -1 and obj_end > obj_start:
+        return text[obj_start : obj_end + 1]
+    arr_start = text.find("[")
+    arr_end = text.rfind("]")
+    if arr_start != -1 and arr_end != -1 and arr_end > arr_start:
+        return text[arr_start : arr_end + 1]
+    return text
+
+
+def _remove_trailing_commas(text: str) -> str:
+    """Strip trailing commas before '}' or ']' outside string literals."""
+    out: list[str] = []
+    in_str = False
+    escape = False
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def parse_json_lenient(raw_text: str) -> Any:
+    """Parse Gemini JSON output tolerantly (strips fences, stray prose, and trailing commas)."""
+    cleaned = strip_json_fences(raw_text)
+    attempts: list[str] = [cleaned]
+    extracted = _extract_outer_json(cleaned)
+    if extracted != cleaned:
+        attempts.append(extracted)
+    no_trailing = _remove_trailing_commas(extracted)
+    if no_trailing not in attempts:
+        attempts.append(no_trailing)
+
+    last_err: json.JSONDecodeError | None = None
+    for cand in attempts:
+        try:
+            return json.loads(cand)
+        except json.JSONDecodeError as exc:
+            last_err = exc
+    assert last_err is not None
+    # Surface concise context around the error column for debugging
+    pos = max(0, last_err.pos)
+    snippet = cleaned[max(0, pos - 80) : pos + 80].replace("\n", "\\n")
+    raise json.JSONDecodeError(
+        f"{last_err.msg} (near: '{snippet}')",
+        last_err.doc,
+        last_err.pos,
+    )
 
 
 def clean_query(raw: str, max_words: int = 6, fallback: str = "scenic landscape") -> str:
@@ -678,6 +741,7 @@ def generate_content_with_fallback(
     primary_model: str,
     fallback_model: str = FALLBACK_MODEL,
     system_instruction: str = SYSTEM_INSTRUCTION,
+    max_output_tokens: int = 16384,
 ) -> str:
     models: list[str] = []
     for m in (os.getenv("GEMINI_MODEL", "").strip(), primary_model, fallback_model):
@@ -694,8 +758,17 @@ def generate_content_with_fallback(
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
                         response_mime_type="application/json",
+                        max_output_tokens=max_output_tokens,
                     ),
                 )
+                candidates = getattr(resp, "candidates", None) or []
+                if candidates:
+                    finish_reason = str(getattr(candidates[0], "finish_reason", "") or "")
+                    if "MAX_TOKENS" in finish_reason.upper():
+                        print(
+                            f"Warning: Gemini '{model}' hit MAX_TOKENS (attempt {attempt}); output may be truncated.",
+                            file=sys.stderr,
+                        )
                 text = (resp.text or "").strip()
                 if text:
                     return text
@@ -742,8 +815,15 @@ def generate_outline(
             prompt,
             primary_model=primary_model,
             system_instruction=OUTLINE_SYSTEM_INSTRUCTION,
+            max_output_tokens=8192,
         )
-        parsed = json.loads(strip_json_fences(raw_text))
+        try:
+            parsed = parse_json_lenient(raw_text)
+        except json.JSONDecodeError as exc:
+            last_errors = [f"JSON parse error: {exc}"]
+            repair_note = "- Return strictly valid, complete JSON with double-quoted strings and NO trailing commas."
+            print(f"Stage 1 outline JSON parse failed (attempt {attempt}/3): {exc}", file=sys.stderr)
+            continue
         raw_items = parsed.get("outline") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
         outline = normalize_outline_entries(raw_items, expected_count=expected_count or target_n)
         errors = validate_outline(outline, expected_count=expected_count or target_n)
@@ -760,6 +840,143 @@ def generate_outline(
     raise ValueError(f"Failed to produce a valid entity-locked outline after 3 attempts: {last_errors}")
 
 
+CHAPTER_SYSTEM_INSTRUCTION = """You are a senior YouTube documentary scriptwriter writing ONE compact chapter JSON object.
+Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
+{
+  "open_loop_bridge": "Short teasing transition line to the next chapter.",
+  "beats": [
+    {
+      "narration": "Short punchy spoken line (8-15 words) naming the exact proper_name explicitly.",
+      "exact_query": "specific landmark or subject noun",
+      "broad_query": "generic 2-3 word fallback",
+      "visual_mode": "photo_motion",
+      "pattern_interrupt": "none",
+      "sfx_tag": "none"
+    }
+  ]
+}"""
+
+META_SYSTEM_INSTRUCTION = """You are a senior YouTube documentary scriptwriter.
+Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
+{
+  "title": "Clickable YouTube title (max 65 chars)",
+  "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
+  "tags": ["documentary", "mystery", "history"],
+  "hook_beats": [
+    {
+      "narration": "Short punchy cold-open sentence confirming the title promise.",
+      "exact_query": "specific landmark or subject noun",
+      "broad_query": "generic 2-3 word fallback",
+      "pattern_interrupt": "cut_to_close_up",
+      "sfx_tag": "boom"
+    }
+  ]
+}"""
+
+
+def _generate_script_by_chapter(
+    client: genai.Client,
+    topic_or_niche: str,
+    outline: list[dict[str, Any]],
+    primary_model: str,
+    past_titles_list: str,
+) -> dict[str, Any]:
+    """Resilient fallback: generate metadata + each chapter independently as small JSON payloads
+    so Gemini never truncates mid-document even for long listicles."""
+    print("Falling back to chapter-by-chapter JSON generation to prevent truncation...", flush=True)
+    meta_prompt = (
+        f"Topic: {topic_or_niche}\n"
+        f"Locked entries: {', '.join(e['proper_name'] for e in outline)}\n"
+        "Generate ONLY the title (<=65 chars), youtube_description, tags, and 2-3 punchy hook_beats "
+        "(each with narration, exact_query, broad_query, pattern_interrupt, sfx_tag). "
+        "NEVER use 'this Brazilian rock', 'a Scottish island', 'the island', 'this island', or 'that place'.\n"
+        f"Do NOT repeat past titles:\n{past_titles_list}\n"
+        "Return valid JSON ONLY."
+    )
+    meta_raw = generate_content_with_fallback(
+        client,
+        meta_prompt,
+        primary_model=primary_model,
+        system_instruction=META_SYSTEM_INSTRUCTION,
+        max_output_tokens=4096,
+    )
+    try:
+        meta = parse_json_lenient(meta_raw) if meta_raw else {}
+    except json.JSONDecodeError as exc:
+        print(f"  Metadata JSON parse failed ({exc}); using safe defaults.", file=sys.stderr)
+        meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+
+    chapters: list[dict[str, Any]] = []
+    all_beats: list[dict[str, Any]] = []
+    for idx, entry in enumerate(outline):
+        eid = int(entry.get("id") or idx + 1)
+        pname = entry["proper_name"]
+        region = entry["country_or_region"]
+        next_hint = outline[idx + 1]["proper_name"] if idx + 1 < len(outline) else "the final payoff"
+        target_w = int(entry.get("target_words") or 180)
+        ch_prompt = (
+            f"Write Chapter {eid} ({entry['chapter_label']}) for documentary '{topic_or_niche}'.\n"
+            f"Entity: {pname} ({region}, {entry['coordinates_or_context']}).\n"
+            f"Core factual subject: {entry.get('core_hazard_or_subject') or pname}.\n"
+            f"Target: {target_w} spoken words across 12-15 short punchy beats (8-15 words each).\n"
+            f"STRICT: Mention '{pname}' explicitly multiple times. "
+            "NEVER write 'this Brazilian rock', 'a Scottish island', 'the island', 'this island', 'that island', or 'that place'.\n"
+            f"End with an open_loop_bridge teasing {next_hint}.\n"
+            "Return valid JSON ONLY."
+        )
+        ch_obj: dict[str, Any] = {}
+        for ch_attempt in range(1, 3):
+            raw_ch = generate_content_with_fallback(
+                client,
+                ch_prompt,
+                primary_model=primary_model,
+                system_instruction=CHAPTER_SYSTEM_INSTRUCTION,
+                max_output_tokens=4096,
+            )
+            try:
+                parsed_ch = parse_json_lenient(raw_ch)
+                if isinstance(parsed_ch, dict) and isinstance(parsed_ch.get("beats"), list) and parsed_ch["beats"]:
+                    ch_obj = parsed_ch
+                    break
+            except json.JSONDecodeError as exc:
+                print(f"  Chapter {eid} JSON parse failed (attempt {ch_attempt}/2): {exc}", file=sys.stderr)
+        if not ch_obj:
+            raise ValueError(f"Failed to generate valid JSON for chapter {eid} ('{pname}').")
+
+        chapters.append({
+            "chapter_number": eid,
+            "chapter_label": entry["chapter_label"],
+            "chapter_title": entry["chapter_title"],
+            "proper_name": pname,
+            "country_or_region": region,
+            "coordinates_or_context": entry["coordinates_or_context"],
+            "open_loop_bridge": str(ch_obj.get("open_loop_bridge") or ""),
+        })
+        for b_idx, beat in enumerate(ch_obj["beats"]):
+            if not isinstance(beat, dict):
+                continue
+            item = dict(beat)
+            item["chapter_number"] = eid
+            if b_idx == 0:
+                item.setdefault("pattern_interrupt", "chapter_card")
+            all_beats.append(item)
+
+    hook_beats = meta.get("hook_beats") if isinstance(meta.get("hook_beats"), list) else []
+    if not hook_beats and all_beats:
+        hook_beats = [dict(all_beats[0], pattern_interrupt="cut_to_close_up", sfx_tag="boom")]
+
+    return {
+        "title": str(meta.get("title") or topic_or_niche)[:65],
+        "youtube_description": str(meta.get("youtube_description") or f"Exploring {topic_or_niche}."),
+        "tags": meta.get("tags") if isinstance(meta.get("tags"), list) else ["documentary", "mystery", "history"],
+        "hook_beats": hook_beats,
+        "chapters": chapters,
+        "beats": all_beats,
+    }
+
+
 def generate_script(
     topic_or_niche: str,
     model: str = PRIMARY_MODEL,
@@ -774,7 +991,7 @@ def generate_script(
     try:
         client = genai.Client(
             api_key=api_key,
-            http_options=types.HttpOptions(timeout=120_000),
+            http_options=types.HttpOptions(timeout=180_000),
         )
     except Exception:
         client = genai.Client(api_key=api_key)
@@ -795,8 +1012,8 @@ def generate_script(
         past_titles_list=past_titles_list,
     )
     outline_total_words = sum(int(e.get("target_words") or 180) for e in outline)
-    target_words = max(outline_total_words + 60, max(850, min(1700, target_minutes * 145)))
-    target_beats = max(len(outline) * 10, max(45, min(110, target_minutes * 10)))
+    target_words = max(outline_total_words + 60, max(850, min(1400, target_minutes * 130)))
+    target_beats = max(len(outline) * 11, min(75, target_minutes * 9))
 
     outline_json_str = json.dumps(outline, indent=2, ensure_ascii=False)
     base_prompt = (
@@ -806,22 +1023,54 @@ def generate_script(
         f"Target duration: {target_minutes} minutes (~{target_words} spoken words across 2-3 `hook_beats` + ~{target_beats} short 4-7 second `beats`).\n"
         "STRICT RULES:\n"
         f"- Output EXACTLY {len(outline)} entries in `chapters` matching outline ids 1..{len(outline)}.\n"
-        "- Each chapter MUST cover its locked `proper_name` with 160-220 spoken words (10-16 punchy beats) — DO NOT truncate or summarize.\n"
+        "- Each chapter MUST cover its locked `proper_name` with 160-220 spoken words (11-15 punchy beats) — DO NOT truncate or summarize.\n"
         "- Mention the exact `proper_name` inside its own chapter's narration. NEVER write generic placeholders like 'this Brazilian rock', 'a Scottish island', 'the island', 'this island', or 'that place'.\n"
         "- Every chapter title MUST contain or match its `proper_name` and real factual subject (never call an anthrax/sheep site 'radioactive').\n"
-        "- Every beat MUST copy its chapter's `proper_name`, `country_or_region`, `coordinates_or_context`, and provide concrete geographic `exact_query`, `broad_query`, and `search_queries`.\n"
+        "- Keep each beat object COMPACT: ONLY `chapter_number`, `narration`, `exact_query`, `broad_query`, `visual_mode`, `pattern_interrupt`, `sfx_tag` (entity metadata & search_queries are hydrated automatically from the outline).\n"
         "- Every chapter must end with a natural open-loop bridge into the next chapter.\n"
         "- Place a `pattern_interrupt` every 3-4 beats and end with a crisp payoff resolving the opening hook.\n"
         f"Do NOT repeat or overlap with these previously published titles:\n{past_titles_list}\n"
-        "Return ONLY the valid JSON object."
+        "Return ONLY valid, complete JSON with NO markdown fences and NO trailing commas."
     )
 
     repair_note = ""
     last_validation: dict[str, Any] = {}
+    json_parse_failures = 0
     for attempt in range(1, 4):
-        prompt = base_prompt if not repair_note else f"{base_prompt}\n\nCRITICAL — FIX ALL VALIDATION VIOLATIONS FROM PREVIOUS ATTEMPT:\n{repair_note}"
-        raw_text = generate_content_with_fallback(client, prompt, primary_model=model)
-        parsed = json.loads(strip_json_fences(raw_text))
+        if json_parse_failures >= 2:
+            parsed = _generate_script_by_chapter(
+                client=client,
+                topic_or_niche=topic_or_niche,
+                outline=outline,
+                primary_model=model,
+                past_titles_list=past_titles_list,
+            )
+        else:
+            prompt = (
+                base_prompt
+                if not repair_note
+                else f"{base_prompt}\n\nCRITICAL — FIX ALL VALIDATION VIOLATIONS FROM PREVIOUS ATTEMPT:\n{repair_note}"
+            )
+            raw_text = generate_content_with_fallback(
+                client,
+                prompt,
+                primary_model=model,
+                max_output_tokens=16384,
+            )
+            try:
+                parsed = parse_json_lenient(raw_text)
+            except json.JSONDecodeError as exc:
+                json_parse_failures += 1
+                repair_note = (
+                    f"- Previous output was invalid/truncated JSON ({exc.msg}). "
+                    "Keep every beat compact with only chapter_number, narration, exact_query, broad_query, visual_mode, pattern_interrupt, sfx_tag."
+                )
+                print(
+                    f"Stage 2 JSON parse failed (attempt {attempt}/3, failures={json_parse_failures}): {exc}",
+                    file=sys.stderr,
+                )
+                continue
+
         if not isinstance(parsed, dict):
             repair_note = "- Top-level JSON must be an object."
             continue
