@@ -1459,10 +1459,12 @@ def select_background_music(
 # ---------------------------------------------------------------------------
 
 def build_photo_zoompan_filter(motion: str, duration_sec: float, width: int, height: int) -> str:
-    """Anti-jitter Ken Burns motion: upscale >=2x with Lanczos before zoompan, subtle 1-2% smoothstep ease, vignette."""
+    """Anti-jitter Ken Burns motion: upscale ~1.33x (2560x1440 for 1080p) before zoompan, subtle 1-2% smoothstep ease, vignette."""
     frames = max(FPS, int(round(duration_sec * FPS)))
     denom = max(1, frames - 1)
-    sw, sh = max(3840, width * 2), max(2160, height * 2)
+    # 1.33x canvas (2560x1440 for 1080p) stays silky-smooth for a 2% zoom while >2x faster than 4K on CI CPUs
+    sw = max(2560, int(round(width * 1.33 / 2)) * 2)
+    sh = max(1440, int(round(height * 1.33 / 2)) * 2)
     # Cubic smoothstep ease curve on frame index `on`: p*p*(3 - 2*p)
     p = f"(on/{denom})"
     ease = f"({p}*{p}*(3-2*{p}))"
@@ -1492,7 +1494,7 @@ def build_photo_zoompan_filter(motion: str, duration_sec: float, width: int, hei
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
     return (
-        f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=bicubic,"
         f"crop={sw}:{sh},{zp},setsar=1,vignette=PI/5,format=yuv420p"
     )
 
@@ -1570,7 +1572,7 @@ def render_scene_segment(
             f"[vo][sfx]amix=inputs=2:duration=first:dropout_transition=1:normalize=0,{a_norm}[aout]"
         )
         cmd = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
             *input_args,
             "-i", str(voice_mp3),
             "-i", str(sfx_path),
@@ -1578,7 +1580,7 @@ def render_scene_segment(
             "-filter_complex", fc,
             "-map", "[vout]",
             "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+            "-c:v", "libx264", "-preset", "superfast", "-crf", "19", "-threads", "0",
             "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             str(out_mp4),
@@ -1587,7 +1589,7 @@ def render_scene_segment(
         # Keep voiceover clean, 48kHz stereo fltp & level-consistent before final mix/sidechain/loudnorm=-14 pass
         af = f"{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS"
         cmd = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
             *input_args,
             "-i", str(voice_mp3),
             "-t", f"{total_dur:.3f}",
@@ -1596,7 +1598,7 @@ def render_scene_segment(
             # Strictly exclude input 0 source audio (mutes noisy stock clips)
             "-map", "0:v:0",
             "-map", "1:a:0",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+            "-c:v", "libx264", "-preset", "superfast", "-crf", "19", "-threads", "0",
             "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             str(out_mp4),
@@ -1759,11 +1761,11 @@ def stitch_batch_xfade(
 
     run_ffmpeg(
         [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
             *inputs,
             "-filter_complex", ";".join(parts),
             "-map", cur_v, "-map", cur_a,
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+            "-c:v", "libx264", "-preset", "superfast", "-crf", "19", "-threads", "0",
             "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             str(out_mp4),
@@ -1857,7 +1859,7 @@ def finalize_with_subtitles_and_ducked_bgm(
 
     use_bgm = bgm_path is not None and _is_valid_audio_file(bgm_path)
     if use_bgm:
-        # Audio mastering chain: loop BGM -> trim -> normalize -> gentle sidechaincompress -> amix -> loudnorm (-14 LUFS) -> 48kHz stereo fltp
+        # Trim looped BGM to exact video length before gentle sidechain ducking and loudnorm=-14 LUFS
         fc = (
             f"{v_chain};"
             f"[1:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
@@ -1867,13 +1869,13 @@ def finalize_with_subtitles_and_ducked_bgm(
             f"[vo_main][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,{post_loudnorm}[aout]"
         )
         cmd = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
             "-i", str(stitched_mp4),
             "-stream_loop", "-1", "-i", str(bgm_path),
             "-t", f"{total_dur:.3f}",
             "-filter_complex", fc,
             "-map", "[vout]", "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", "0",
             "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
             "-movflags", "+faststart",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
@@ -1882,17 +1884,20 @@ def finalize_with_subtitles_and_ducked_bgm(
     else:
         fc = f"{v_chain};[0:a]{a_norm},asetpts=PTS-STARTPTS,{post_loudnorm}[aout]"
         cmd = [
-            "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
+            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
             "-i", str(stitched_mp4),
             "-filter_complex", fc,
             "-map", "[vout]", "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "medium", "-crf", "20",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", "0",
             "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
             "-movflags", "+faststart",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             str(out_mp4),
         ]
+    t0 = datetime.now(timezone.utc)
     run_ffmpeg(cmd, context="finalize_master")
+    elapsed_fin = (datetime.now(timezone.utc) - t0).total_seconds()
+    log(f"Final master rendered in {elapsed_fin:.1f}s (duration={total_dur:.1f}s, preset=veryfast).")
 
 
 def cleanup_temp_files(work_dir: Path, assets_dir: Path) -> None:
