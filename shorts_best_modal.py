@@ -122,11 +122,27 @@ BGM_VOLUME = 0.14
 BASS_HIT_VOLUME = 0.55
 LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
 
-# Script pacing constraints
+# Script & duration pacing constraints (strict 45-60s vertical Short; reject/trim >62s pre-mux)
 MIN_SCENES = 7
 MAX_SCENES = 8
-MIN_WORDS = 110
-MAX_WORDS = 135
+MIN_WORDS = 115
+MAX_WORDS = 145
+TARGET_MIN_DURATION_SEC = 45.0
+TARGET_MAX_DURATION_SEC = 60.0
+HARD_MAX_DURATION_SEC = 62.0
+MIN_TRIMMED_SCENES = 5
+MAX_PAD_PER_SCENE_SEC = 0.80
+
+PIPELINE_DESCRIPTION_FOOTER = (
+    "Produced with the Modal T4 GPU 3D keyframe & motion pipeline "
+    "(1080x1920, 30fps, edge-tts narration, sidechain-ducked dark ambient score)."
+)
+LEGACY_RENDERER_PATTERNS = (
+    r"local remotion renderer",
+    r"procedural 3d props?",
+    r"gltf\s*2\.0(?:\s+builder)?",
+    r"tense_disaster",
+)
 
 # Rotating cinematic mystery/physics story pool when no --topic is passed
 DAILY_TOPICS: tuple[str, ...] = (
@@ -190,6 +206,119 @@ def _ensure_shorts_tag(text: str, max_len: int) -> str:
         return clean[:max_len]
     suffix = " #Shorts"
     return f"{clean[: max_len - len(suffix)].rstrip()}{suffix}"
+
+
+def _resolve_privacy_status() -> str:
+    """Default strictly to 'private' during testing/verification."""
+    raw = os.getenv("YOUTUBE_PRIVACY_STATUS", "private").strip().lower()
+    return raw if raw in ("private", "unlisted", "public") else "private"
+
+
+def _build_production_description(raw_desc: str, fallback_title: str) -> str:
+    """Strip any legacy Remotion/glTF references and attach Modal T4 3D attribution."""
+    desc = str(raw_desc or fallback_title).strip()
+    for pat in LEGACY_RENDERER_PATTERNS:
+        desc = re.sub(pat, "", desc, flags=re.IGNORECASE)
+    desc = re.sub(r"[ \t]{2,}", " ", desc)
+    desc = re.sub(r"\n{3,}", "\n\n", desc).strip()
+    if PIPELINE_DESCRIPTION_FOOTER.lower() not in desc.lower():
+        desc = f"{desc}\n\n{PIPELINE_DESCRIPTION_FOOTER}"
+    if "#shorts" not in desc.lower():
+        desc = f"{desc}\n\n#Shorts #3DAnimation #ShortFilm #Documentary"
+    return desc[:5000]
+
+
+def _estimate_stitched_duration(seg_durs: list[float], xfade_sec: float = XFADE_SEC) -> float:
+    if not seg_durs:
+        return 0.0
+    return max(0.0, sum(seg_durs) - xfade_sec * max(0, len(seg_durs) - 1))
+
+
+def _enforce_duration_pacing(
+    scenes: list[dict[str, Any]],
+    vo_paths: list[Path],
+    vo_cues: list[list[tuple[float, float, str]]],
+    vo_durs: list[float],
+    xfade_sec: float = XFADE_SEC,
+    breath_sec: float = BREATH_PAUSE_SEC,
+    target_min: float = TARGET_MIN_DURATION_SEC,
+    target_max: float = TARGET_MAX_DURATION_SEC,
+    hard_max: float = HARD_MAX_DURATION_SEC,
+) -> tuple[list[dict[str, Any]], list[Path], list[list[tuple[float, float, str]]], list[float], float]:
+    """Ensure stitched Short duration stays strictly <= hard_max (62s) before FFmpeg muxing.
+
+    Strategy:
+      1. If > hard_max, tighten breath pause down to 0.12s (never clipping spoken words).
+      2. If still > hard_max, trim middle scene(s) while preserving Scene 1 hook & final outro
+         (minimum MIN_TRIMMED_SCENES kept).
+      3. If still > hard_max, raise RuntimeError to reject the oversized output pre-mux.
+      4. If < target_min (45s), add restrained breath padding (up to +0.80s/scene).
+    """
+    sc_list = [dict(s) for s in scenes]
+    vp_list = list(vo_paths)
+    vc_list = list(vo_cues)
+    vd_list = list(vo_durs)
+
+    def _compute_durs(cur_breath: float) -> list[float]:
+        return [max(2.2, d + cur_breath + xfade_sec) for d in vd_list]
+
+    cur_breath = breath_sec
+    seg_durs = _compute_durs(cur_breath)
+    proj = _estimate_stitched_duration(seg_durs, xfade_sec)
+
+    if proj > hard_max:
+        # Step 1: tighten inter-scene breath pause gently (speech never clipped)
+        cur_breath = 0.12
+        seg_durs = _compute_durs(cur_breath)
+        proj = _estimate_stitched_duration(seg_durs, xfade_sec)
+        if proj <= hard_max:
+            log(f"Pacing tightened breath pause ({breath_sec:.2f}s -> {cur_breath:.2f}s): {proj:.2f}s")
+
+    # Step 2: drop middle filler scene(s) while keeping hook (0) and climax/outro (-1)
+    trimmed_count = 0
+    while proj > hard_max and len(sc_list) > MIN_TRIMMED_SCENES:
+        # Pick the interior scene (never index 0 or -1; prefer non-ai_video scene)
+        candidates = [i for i in range(1, len(sc_list) - 1) if sc_list[i].get("motion_type") != "ai_video"]
+        drop_idx = candidates[-1] if candidates else len(sc_list) - 2
+        dropped = sc_list.pop(drop_idx)
+        vp_list.pop(drop_idx)
+        vc_list.pop(drop_idx)
+        vd_list.pop(drop_idx)
+        trimmed_count += 1
+        seg_durs = _compute_durs(cur_breath)
+        proj = _estimate_stitched_duration(seg_durs, xfade_sec)
+        log(
+            f"Pacing trim #{trimmed_count}: removed middle scene '{dropped.get('narration', '')[:44]}...' "
+            f"-> projected {proj:.2f}s"
+        )
+
+    if proj > hard_max:
+        raise RuntimeError(
+            f"Projected Short duration ({proj:.2f}s) exceeds hard cap ({hard_max:.2f}s) even after trimming. "
+            "Rejecting output before FFmpeg muxing."
+        )
+
+    # Step 3: if slightly under target_min, add gentle breathing room (capped per scene)
+    if proj < target_min and sc_list:
+        needed = target_min - proj
+        extra_each = min(MAX_PAD_PER_SCENE_SEC, needed / len(sc_list))
+        cur_breath += extra_each
+        seg_durs = _compute_durs(cur_breath)
+        proj = _estimate_stitched_duration(seg_durs, xfade_sec)
+        if proj < target_min - 0.05:
+            log(f"Warning: Short projected duration is {proj:.2f}s (below {target_min:.0f}s target).")
+        else:
+            log(f"Pacing padded +{extra_each:.2f}s/scene breath room -> projected {proj:.2f}s")
+
+    # Renumber sequentially and guarantee ai_video strictly on scenes 1-2
+    for idx, sc in enumerate(sc_list):
+        sc["scene_number"] = idx + 1
+        sc["motion_type"] = "ai_video" if idx < MAX_AI_VIDEO_SCENES else "ken_burns"
+
+    if proj > target_max:
+        log(f"Note: projected duration {proj:.2f}s is slightly over {target_max:.0f}s target (within {hard_max:.0f}s hard cap).")
+
+    return sc_list, vp_list, vc_list, seg_durs, round(proj, 2)
 
 
 def _build_locked_prompt(raw_prompt: str, character_profile: str, shot_framing: str) -> str:
@@ -281,9 +410,7 @@ def _normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
 
     raw_title = str(raw.get("title") or topic).strip()
     title = _ensure_shorts_tag(raw_title, max_len=100)
-    desc = str(raw.get("description") or raw_title).strip()
-    if "#shorts" not in desc.lower():
-        desc = f"{desc}\n\n#Shorts #3DAnimation #ShortFilm #Documentary"
+    desc = _build_production_description(str(raw.get("description") or raw_title), title)
 
     tags = ["Shorts", "3DAnimation", "ShortFilm", "Documentary", "Mystery"]
     if isinstance(raw.get("tags"), list):
@@ -355,13 +482,23 @@ def generate_cinema_script(topic: str, gemini_api_key: str) -> dict[str, Any]:
     )
 
     last_err: Exception | None = None
+    best_script: dict[str, Any] | None = None
+    best_dist = 10_000
+    target_mid = (MIN_WORDS + MAX_WORDS) / 2.0
+
     for sweep in range(2):
         for model_name in models:
             try:
                 log(f"Directing script with Gemini '{model_name}' (sweep {sweep + 1})...")
+                nudge = ""
+                if best_script is not None and sweep > 0:
+                    nudge = (
+                        f"\n\nIMPORTANT: Your previous draft had {best_script['total_words']} words. "
+                        f"Adjust tightly to {MIN_WORDS}-{MAX_WORDS} words TOTAL so narration lands strictly between 45 and 60 seconds."
+                    )
                 resp = client.models.generate_content(
                     model=model_name,
-                    contents=prompt,
+                    contents=prompt + nudge,
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
                         response_mime_type="application/json",
@@ -374,11 +511,18 @@ def generate_cinema_script(topic: str, gemini_api_key: str) -> dict[str, Any]:
                     raw_text = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.IGNORECASE | re.DOTALL).strip()
                 parsed = json.loads(raw_text)
                 script = _normalize_script(parsed, topic=topic)
+                wc = int(script["total_words"])
+                dist = 0 if MIN_WORDS <= wc <= MAX_WORDS else min(abs(wc - MIN_WORDS), abs(wc - MAX_WORDS))
+                if best_script is None or dist < best_dist or (dist == best_dist and abs(wc - target_mid) < abs(best_script["total_words"] - target_mid)):
+                    best_script = script
+                    best_dist = dist
                 log(
-                    f"Script locked: '{script['title']}' | {len(script['scenes'])} scenes | "
-                    f"{script['total_words']} words | character='{script['character_profile'][:56]}...'"
+                    f"Script draft: '{script['title']}' | {len(script['scenes'])} scenes | "
+                    f"{wc} words (target {MIN_WORDS}-{MAX_WORDS}) | character='{script['character_profile'][:56]}...'"
                 )
-                return script
+                if MIN_WORDS <= wc <= MAX_WORDS:
+                    return script
+                log(f"  Word count {wc} outside {MIN_WORDS}-{MAX_WORDS}; retrying for tighter 45-60s pacing...")
             except Exception as exc:
                 last_err = exc
                 err_s = str(exc)
@@ -386,9 +530,15 @@ def generate_cinema_script(topic: str, gemini_api_key: str) -> dict[str, Any]:
                 if "404" in err_s or "NOT_FOUND" in err_s:
                     continue
                 time.sleep(2.0 + random.uniform(0.3, 1.2))
+        if best_script is not None and best_dist <= 15:
+            log(f"Using closest script draft ({best_script['total_words']} words); TTS hard cap (62s) will verify exact duration.")
+            return best_script
         if sweep == 0:
             time.sleep(6.0)
 
+    if best_script is not None:
+        log(f"Warning: proceeding with closest script ({best_script['total_words']} words); TTS hard cap ({HARD_MAX_DURATION_SEC:.0f}s) enforced pre-mux.")
+        return best_script
     raise RuntimeError(f"All Gemini models failed during cinema script generation: {last_err}")
 
 
@@ -940,15 +1090,16 @@ def _upload_youtube_private(
         creds.refresh(Request())
 
     youtube = build("youtube", "v3", credentials=creds)
+    privacy_status = _resolve_privacy_status()
     body = {
         "snippet": {
             "title": _ensure_shorts_tag(title, max_len=100),
-            "description": description[:5000],
+            "description": _build_production_description(description, title),
             "tags": tags[:20],
             "categoryId": "27",
         },
         "status": {
-            "privacyStatus": "private",
+            "privacyStatus": privacy_status,
             "selfDeclaredMadeForKids": False,
         },
     }
@@ -965,7 +1116,7 @@ def _upload_youtube_private(
     vid_id = response.get("id")
     return {
         "videoId": vid_id,
-        "privacyStatus": response.get("status", {}).get("privacyStatus", "private"),
+        "privacyStatus": response.get("status", {}).get("privacyStatus", privacy_status),
         "watchUrl": f"https://www.youtube.com/watch?v={vid_id}" if vid_id else None,
     }
 
@@ -1015,20 +1166,32 @@ def run_daily_cinema_short(
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "script.json").write_text(json.dumps(script, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    # Step 2: Voiceover narration (ChristopherNeural, -10%, -6Hz) with 0.35s breath pause between scenes
+    # Step 2: Voiceover narration (ChristopherNeural, -10%, -6Hz) + strict 45-60s (<=62s) pre-mux gate
     log(f"Synthesizing solemn narration ({TTS_VOICE}, rate={TTS_RATE}, pitch={TTS_PITCH})...")
     vo_paths: list[Path] = []
     vo_cues: list[list[tuple[float, float, str]]] = []
-    seg_durs: list[float] = []
+    vo_durs: list[float] = []
     for sc in scenes:
         vo_mp3 = run_dir / f"vo_{sc['scene_number']:02d}.mp3"
         cues = asyncio.run(_synthesize_edge_tts(sc["narration"], vo_mp3))
         raw_dur = _probe_duration(vo_mp3)
-        # Include 0.35s breath pause + 0.35s xfade overlap so speech never clips during fades
-        seg_dur = max(2.4, raw_dur + BREATH_PAUSE_SEC + XFADE_SEC)
         vo_paths.append(vo_mp3)
         vo_cues.append(cues)
-        seg_durs.append(seg_dur)
+        vo_durs.append(raw_dur)
+
+    scenes, vo_paths, vo_cues, seg_durs, projected_dur = _enforce_duration_pacing(
+        scenes=scenes,
+        vo_paths=vo_paths,
+        vo_cues=vo_cues,
+        vo_durs=vo_durs,
+        xfade_sec=XFADE_SEC,
+        breath_sec=BREATH_PAUSE_SEC,
+    )
+    script["scenes"] = scenes
+    script["projected_duration_sec"] = projected_dur
+    script["total_words"] = sum(len(s["narration"].split()) for s in scenes)
+    (run_dir / "script.json").write_text(json.dumps(script, indent=2, ensure_ascii=False), encoding="utf-8")
+    log(f"Pacing gate passed: {len(scenes)} scenes | {script['total_words']} words | projected={projected_dur:.2f}s (cap={HARD_MAX_DURATION_SEC:.0f}s)")
 
     # Step 3: Cohesive 9:16 keyframes on T4 GPU
     seed_base = int(datetime.now(timezone.utc).strftime("%Y%m%d")) * 10
@@ -1074,13 +1237,17 @@ def run_daily_cinema_short(
     # Step 8: Quality Gate — emit frame_start.jpg, frame_mid.jpg, frame_end.jpg + contact_sheet.jpg
     qa_frames = _generate_contact_sheet(final_mp4, out_dir=run_dir)
     final_dur = round(_probe_duration(final_mp4), 2)
+    if final_dur > HARD_MAX_DURATION_SEC:
+        raise RuntimeError(
+            f"Final rendered Short duration ({final_dur:.2f}s) exceeded {HARD_MAX_DURATION_SEC:.0f}s hard cap; aborting upload."
+        )
     final_mb = round(final_mp4.stat().st_size / (1024 * 1024), 2)
     log(
         f"Cinema Short ready: {final_mp4.name} ({OUT_WIDTH}x{OUT_HEIGHT}, {final_dur}s, {final_mb} MB) | "
         f"ai_video={len(hero_clips)} ken_burns={len(scenes) - len(hero_clips)} | qa={list(qa_frames.keys())}"
     )
 
-    # Step 9: Safe private YouTube upload
+    # Step 9: Safe private-by-default YouTube upload
     upload_info: dict[str, Any] | None = None
     if skip_upload:
         log("Skipping YouTube upload (--skip-upload set).")
@@ -1090,7 +1257,8 @@ def run_daily_cinema_short(
                 "YOUTUBE_TOKEN_JSON is missing from Modal secret 'youtube-shorts-secrets'. "
                 "Add it or test with --skip-upload."
             )
-        log(f"Uploading '{script['title']}' to YouTube (privacyStatus='private')...")
+        privacy = _resolve_privacy_status()
+        log(f"Uploading '{script['title']}' to YouTube (privacyStatus='{privacy}')...")
         upload_info = _upload_youtube_private(
             video_path=final_mp4,
             title=script["title"],

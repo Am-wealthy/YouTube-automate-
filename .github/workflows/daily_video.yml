@@ -7,19 +7,18 @@ on:
   workflow_dispatch:
     inputs:
       format:
-        description: "Video format: 'long' (16:9 documentary) or 'short' (9:16 local Remotion explainer)"
+        description: "Video format: 'long' (16:9 documentary only; Shorts run strictly via shorts_best_modal.py)"
         required: true
         type: choice
         options:
           - long
-          - short
         default: long
       topic_override:
-        description: "Optional topic (e.g. '5 Terrifying Places in the World' or 'What If Gravity Stopped For 1 Second?')"
+        description: "Optional topic (e.g. '5 Terrifying Places in the World')"
         required: false
         type: string
       test_render:
-        description: "Fast smoke-test render on first 3 beats/scenes only (skips live YouTube upload)"
+        description: "Fast smoke-test render on first 3 scenes only (skips live YouTube upload)"
         required: false
         type: boolean
         default: false
@@ -56,29 +55,10 @@ jobs:
           cache: "pip"
           cache-dependency-path: pipeline/requirements.txt
 
-      - name: Set up Node 20 (for Remotion Shorts)
-        if: inputs.format == 'short'
-        uses: actions/setup-node@v4
-        with:
-          node-version: "20"
-
-      - name: Cache Remotion node_modules and Chromium browser
-        if: inputs.format == 'short'
-        uses: actions/cache@v4
-        with:
-          path: |
-            remotion_shorts/node_modules
-            assets/models/generated
-            ~/.cache/remotion
-            ~/.cache/ms-playwright
-          key: remotion-shorts-${{ runner.os }}-${{ hashFiles('remotion_shorts/package.json') }}
-          restore-keys: |
-            remotion-shorts-${{ runner.os }}-
-
-      - name: Install FFmpeg, fonts, and headless WebGL libraries
+      - name: Install FFmpeg and fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core libgl1 libgbm1 libglib2.0-0
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
 
       - name: Install Python dependencies
         run: |
@@ -86,19 +66,10 @@ jobs:
           pip install -r pipeline/requirements.txt
           pip install --upgrade edge-tts gTTS
 
-      - name: Install Remotion Shorts dependencies and Chromium
-        if: inputs.format == 'short'
-        working-directory: remotion_shorts
-        run: |
-          if [ ! -d "node_modules/remotion" ]; then
-            npm install --no-audit --no-fund
-          fi
-          npx remotion browser ensure
-
-      - name: Run YouTube pipeline (${{ inputs.format || 'long' }})
+      - name: Run long-form documentary pipeline
         env:
           PYTHONUNBUFFERED: "1"
-          FORMAT: ${{ inputs.format || 'long' }}
+          FORMAT: long
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
@@ -113,7 +84,7 @@ jobs:
           NOTIFY_SUBSCRIBERS_OVERRIDE: ${{ inputs.notify_subscribers }}
           TEST_RENDER: ${{ inputs.test_render }}
           DRY_RUN: ${{ inputs.dry_run }}
-          BGM_VOLUME: ${{ inputs.format == 'short' && '0.14' || '0.17' }}
+          BGM_VOLUME: "0.17"
           XFADE_DURATION: "0.45"
         run: python3 -u main.py
 

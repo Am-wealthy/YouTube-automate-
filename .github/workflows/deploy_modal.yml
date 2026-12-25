@@ -32,8 +32,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install modal
 
-      - name: Deploy Modal app
+      - name: Deploy Modal T4 Shorts app
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
-        run: modal deploy render.py
+        run: modal deploy shorts_best_modal.py

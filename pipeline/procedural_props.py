@@ -1106,13 +1106,14 @@ def resolve_beat_3d_asset(
     rigs_dir: Path,
     generated_cache_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Enforce the exact Shorts asset resolution order:
-      1. Check `./assets/models/<model_id>.glb` (or `.gltf`) first.
-      2. If missing and beat is human/character -> check `./assets/rigs/<id>.glb|.gltf`;
-         if missing, return clean 2D silhouette fallback (NO procedural anatomy).
-      3. If missing and beat is non-human prop/diagram -> call `build_procedural_prop(spec)`.
-      4. Validate vertex/triangle budgets & bbox before allowing render; otherwise fall back to 2D.
+    """QUARANTINED: procedural glTF 2.0 prop generation is disabled.
+
+    All Shorts render strictly via Modal T4 GPU 3D keyframes (`shorts_best_modal.py`).
     """
+    raise RuntimeError(
+        "pipeline/procedural_props.py is quarantined and disabled. "
+        "Use `shorts_best_modal.py` (Modal T4 GPU 3D keyframe & motion pipeline) instead."
+    )
     raw_model_id = str(spec.get("model_id") or "").strip()
     motif_id = str(spec.get("motif_id") or "").strip()
     candidates: list[str] = []

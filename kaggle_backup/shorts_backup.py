@@ -133,8 +133,24 @@ LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
 
 MIN_SCENES = 7
 MAX_SCENES = 8
-MIN_WORDS = 110
-MAX_WORDS = 135
+MIN_WORDS = 115
+MAX_WORDS = 145
+TARGET_MIN_DURATION_SEC = 45.0
+TARGET_MAX_DURATION_SEC = 60.0
+HARD_MAX_DURATION_SEC = 62.0
+MIN_TRIMMED_SCENES = 5
+MAX_PAD_PER_SCENE_SEC = 0.80
+
+PIPELINE_DESCRIPTION_FOOTER = (
+    "Produced with the Modal/Kaggle T4 GPU 3D keyframe & motion pipeline "
+    "(1080x1920, 30fps, edge-tts narration, sidechain-ducked dark ambient score)."
+)
+LEGACY_RENDERER_PATTERNS = (
+    r"local remotion renderer",
+    r"procedural 3d props?",
+    r"gltf\s*2\.0(?:\s+builder)?",
+    r"tense_disaster",
+)
 
 DAILY_TOPICS: tuple[str, ...] = (
     "What happens to you the exact second Earth stops spinning",
@@ -184,6 +200,85 @@ def _ensure_shorts_tag(text: str, max_len: int) -> str:
         return clean[:max_len]
     suffix = " #Shorts"
     return f"{clean[: max_len - len(suffix)].rstrip()}{suffix}"
+
+
+def _resolve_privacy_status() -> str:
+    raw = os.getenv("YOUTUBE_PRIVACY_STATUS", "private").strip().lower()
+    return raw if raw in ("private", "unlisted", "public") else "private"
+
+
+def _build_production_description(raw_desc: str, fallback_title: str) -> str:
+    desc = str(raw_desc or fallback_title).strip()
+    for pat in LEGACY_RENDERER_PATTERNS:
+        desc = re.sub(pat, "", desc, flags=re.IGNORECASE)
+    desc = re.sub(r"[ \t]{2,}", " ", desc)
+    desc = re.sub(r"\n{3,}", "\n\n", desc).strip()
+    if PIPELINE_DESCRIPTION_FOOTER.lower() not in desc.lower():
+        desc = f"{desc}\n\n{PIPELINE_DESCRIPTION_FOOTER}"
+    if "#shorts" not in desc.lower():
+        desc = f"{desc}\n\n#Shorts #3DAnimation #ShortFilm #Documentary"
+    return desc[:5000]
+
+
+def _estimate_stitched_duration(seg_durs: list[float], xfade_sec: float = XFADE_SEC) -> float:
+    if not seg_durs:
+        return 0.0
+    return max(0.0, sum(seg_durs) - xfade_sec * max(0, len(seg_durs) - 1))
+
+
+def _enforce_duration_pacing(
+    scenes: list[dict[str, Any]],
+    vo_paths: list[Path],
+    vo_cues: list[list[tuple[float, float, str]]],
+    vo_durs: list[float],
+    xfade_sec: float = XFADE_SEC,
+    breath_sec: float = BREATH_PAUSE_SEC,
+    target_min: float = TARGET_MIN_DURATION_SEC,
+    target_max: float = TARGET_MAX_DURATION_SEC,
+    hard_max: float = HARD_MAX_DURATION_SEC,
+) -> tuple[list[dict[str, Any]], list[Path], list[list[tuple[float, float, str]]], list[float], float]:
+    sc_list = [dict(s) for s in scenes]
+    vp_list, vc_list, vd_list = list(vo_paths), list(vo_cues), list(vo_durs)
+
+    def _compute_durs(cur_breath: float) -> list[float]:
+        return [max(2.2, d + cur_breath + xfade_sec) for d in vd_list]
+
+    cur_breath = breath_sec
+    seg_durs = _compute_durs(cur_breath)
+    proj = _estimate_stitched_duration(seg_durs, xfade_sec)
+
+    if proj > hard_max:
+        cur_breath = 0.12
+        seg_durs = _compute_durs(cur_breath)
+        proj = _estimate_stitched_duration(seg_durs, xfade_sec)
+
+    while proj > hard_max and len(sc_list) > MIN_TRIMMED_SCENES:
+        candidates = [i for i in range(1, len(sc_list) - 1) if sc_list[i].get("motion_type") != "ai_video"]
+        drop_idx = candidates[-1] if candidates else len(sc_list) - 2
+        sc_list.pop(drop_idx)
+        vp_list.pop(drop_idx)
+        vc_list.pop(drop_idx)
+        vd_list.pop(drop_idx)
+        seg_durs = _compute_durs(cur_breath)
+        proj = _estimate_stitched_duration(seg_durs, xfade_sec)
+
+    if proj > hard_max:
+        raise RuntimeError(
+            f"Projected Short duration ({proj:.2f}s) exceeds hard cap ({hard_max:.2f}s) even after trimming."
+        )
+
+    if proj < target_min and sc_list:
+        cur_breath += min(MAX_PAD_PER_SCENE_SEC, (target_min - proj) / len(sc_list))
+        seg_durs = _compute_durs(cur_breath)
+        proj = _estimate_stitched_duration(seg_durs, xfade_sec)
+
+    for idx, sc in enumerate(sc_list):
+        sc["scene_number"] = idx + 1
+        sc["motion_type"] = "ai_video" if idx < MAX_AI_VIDEO_SCENES else "ken_burns"
+
+    if proj > target_max:
+        log(f"Note: projected duration {proj:.2f}s is slightly over {target_max:.0f}s target (within {hard_max:.0f}s cap).")
+    return sc_list, vp_list, vc_list, seg_durs, round(proj, 2)
 
 
 def _build_locked_prompt(raw_prompt: str, character_profile: str, shot_framing: str) -> str:
@@ -247,19 +342,19 @@ def _normalize_script(raw: dict[str, Any], topic: str) -> dict[str, Any]:
         raise ValueError("No valid scenes after normalization.")
 
     raw_title = str(raw.get("title") or topic).strip()
-    desc = str(raw.get("description") or raw_title).strip()
-    if "#shorts" not in desc.lower():
-        desc = f"{desc}\n\n#Shorts #3DAnimation #ShortFilm #Documentary"
+    title = _ensure_shorts_tag(raw_title, 100)
+    desc = _build_production_description(str(raw.get("description") or raw_title), title)
     tags = ["Shorts", "3DAnimation", "ShortFilm", "Documentary", "Mystery"]
     for t in raw.get("tags") or []:
         c = str(t).strip().lstrip("#")
         if c and c.lower() not in {x.lower() for x in tags}:
             tags.append(c)
     return {
-        "title": _ensure_shorts_tag(raw_title, 100),
-        "description": desc[:5000],
+        "title": title,
+        "description": desc,
         "tags": tags[:20],
         "character_profile": character_profile,
+        "total_words": sum(len(s["narration"].split()) for s in scenes),
         "scenes": scenes,
     }
 
@@ -284,13 +379,23 @@ def generate_cinema_script(topic: str, gemini_api_key: str) -> dict[str, Any]:
         "Return valid JSON only."
     )
     last_err: Exception | None = None
+    best_script: dict[str, Any] | None = None
+    best_dist = 10_000
+    target_mid = (MIN_WORDS + MAX_WORDS) / 2.0
+
     for sweep in range(2):
         for model_name in models:
             try:
                 log(f"Calling Gemini '{model_name}' (sweep {sweep + 1})...")
+                nudge = ""
+                if best_script is not None and sweep > 0:
+                    nudge = (
+                        f"\n\nIMPORTANT: Your previous draft had {best_script['total_words']} words. "
+                        f"Adjust tightly to {MIN_WORDS}-{MAX_WORDS} words TOTAL so narration lands strictly between 45 and 60 seconds."
+                    )
                 resp = client.models.generate_content(
                     model=model_name,
-                    contents=prompt,
+                    contents=prompt + nudge,
                     config=types.GenerateContentConfig(
                         system_instruction=system_instruction,
                         response_mime_type="application/json",
@@ -301,15 +406,26 @@ def generate_cinema_script(topic: str, gemini_api_key: str) -> dict[str, Any]:
                 txt = (resp.text or "").strip()
                 if txt.startswith("```"):
                     txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.IGNORECASE | re.DOTALL).strip()
-                return _normalize_script(json.loads(txt), topic)
+                script = _normalize_script(json.loads(txt), topic)
+                wc = int(script["total_words"])
+                dist = 0 if MIN_WORDS <= wc <= MAX_WORDS else min(abs(wc - MIN_WORDS), abs(wc - MAX_WORDS))
+                if best_script is None or dist < best_dist or (dist == best_dist and abs(wc - target_mid) < abs(best_script["total_words"] - target_mid)):
+                    best_script, best_dist = script, dist
+                if MIN_WORDS <= wc <= MAX_WORDS:
+                    return script
+                log(f"  Word count {wc} outside {MIN_WORDS}-{MAX_WORDS}; retrying for tighter 45-60s pacing...")
             except Exception as exc:
                 last_err = exc
                 log(f"  Model '{model_name}' failed: {str(exc)[:200]}")
                 if "404" in str(exc) or "NOT_FOUND" in str(exc):
                     continue
                 time.sleep(2.0 + random.uniform(0.3, 1.2))
+        if best_script is not None and best_dist <= 15:
+            return best_script
         if sweep == 0:
             time.sleep(6.0)
+    if best_script is not None:
+        return best_script
     raise RuntimeError(f"All Gemini models failed: {last_err}")
 
 
@@ -536,16 +652,17 @@ def _upload_youtube_private(video_path: Path, title: str, description: str, tags
     if not creds.valid and creds.refresh_token:
         creds.refresh(Request())
     yt = build("youtube", "v3", credentials=creds)
+    privacy_status = _resolve_privacy_status()
     body = {
-        "snippet": {"title": _ensure_shorts_tag(title, 100), "description": description[:5000], "tags": tags[:20], "categoryId": "27"},
-        "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False},
+        "snippet": {"title": _ensure_shorts_tag(title, 100), "description": _build_production_description(description, title), "tags": tags[:20], "categoryId": "27"},
+        "status": {"privacyStatus": privacy_status, "selfDeclaredMadeForKids": False},
     }
     req = yt.videos().insert(part="snippet,status", body=body, media_body=MediaFileUpload(str(video_path), mimetype="video/mp4", resumable=True, chunksize=8 * 1024 * 1024), notifySubscribers=False)
     resp = None
     while resp is None:
         _, resp = req.next_chunk()
     vid = resp.get("id")
-    return {"videoId": vid, "privacyStatus": resp.get("status", {}).get("privacyStatus", "private"), "watchUrl": f"https://www.youtube.com/watch?v={vid}" if vid else None}
+    return {"videoId": vid, "privacyStatus": resp.get("status", {}).get("privacyStatus", privacy_status), "watchUrl": f"https://www.youtube.com/watch?v={vid}" if vid else None}
 
 
 def main() -> None:
@@ -564,13 +681,27 @@ def main() -> None:
     scenes = script["scenes"]
     (run_dir / "script.json").write_text(json.dumps(script, indent=2, ensure_ascii=False), encoding="utf-8")
 
-    vo_paths, vo_cues, seg_durs = [], [], []
+    vo_paths, vo_cues, vo_durs = [], [], []
     for sc in scenes:
         vo_mp3 = run_dir / f"vo_{sc['scene_number']:02d}.mp3"
         cues = asyncio.run(_synth_edge_tts(sc["narration"], vo_mp3))
         vo_paths.append(vo_mp3)
         vo_cues.append(cues)
-        seg_durs.append(max(2.4, _probe_duration(vo_mp3) + BREATH_PAUSE_SEC + XFADE_SEC))
+        vo_durs.append(_probe_duration(vo_mp3))
+
+    scenes, vo_paths, vo_cues, seg_durs, proj_dur = _enforce_duration_pacing(
+        scenes=scenes,
+        vo_paths=vo_paths,
+        vo_cues=vo_cues,
+        vo_durs=vo_durs,
+        xfade_sec=XFADE_SEC,
+        breath_sec=BREATH_PAUSE_SEC,
+    )
+    script["scenes"] = scenes
+    script["projected_duration_sec"] = proj_dur
+    script["total_words"] = sum(len(s["narration"].split()) for s in scenes)
+    (run_dir / "script.json").write_text(json.dumps(script, indent=2, ensure_ascii=False), encoding="utf-8")
+    log(f"Pacing gate passed: {len(scenes)} scenes | {script['total_words']} words | projected={proj_dur:.2f}s (cap={HARD_MAX_DURATION_SEC:.0f}s)")
 
     keyframes = render_keyframes(scenes, run_dir, seed_base=int(datetime.now(timezone.utc).strftime("%Y%m%d")) * 10)
     hero_items = [(sc, kf) for sc, kf in zip(scenes, keyframes) if sc["motion_type"] == "ai_video"][:MAX_AI_VIDEO_SCENES]
@@ -625,6 +756,11 @@ def main() -> None:
         _run_ffmpeg(["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{ts:.3f}", "-i", str(final_mp4), "-frames:v", "1", "-q:v", "2", str(run_dir / fname)], f"qa_{fname}")
     _run_ffmpeg(["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", str(run_dir / "frame_start.jpg"), "-i", str(run_dir / "frame_mid.jpg"), "-i", str(run_dir / "frame_end.jpg"), "-filter_complex", "[0:v][1:v][2:v]hstack=inputs=3[out]", "-map", "[out]", "-q:v", "3", str(run_dir / "contact_sheet.jpg")], "qa_sheet")
 
+    final_dur = round(_probe_duration(final_mp4), 2)
+    if final_dur > HARD_MAX_DURATION_SEC:
+        raise RuntimeError(
+            f"Final rendered Short duration ({final_dur:.2f}s) exceeded {HARD_MAX_DURATION_SEC:.0f}s hard cap; aborting upload."
+        )
     if not youtube_token:
         log("YOUTUBE_TOKEN_JSON missing in Kaggle Secrets; saved video locally without uploading.")
         return

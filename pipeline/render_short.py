@@ -27,6 +27,16 @@ import sys
 from pathlib import Path
 from typing import Any
 
+if __name__ == "__main__":
+    print(
+        "QUARANTINED: pipeline/render_short.py (Local Remotion / glTF 2.0 Shorts renderer) is disabled. "
+        "Run Shorts strictly on Modal T4 GPU via `modal run shorts_best_modal.py` "
+        "(with automatic Kaggle GPU failover in `.github/workflows/daily_shorts_failover.yml`).",
+        file=sys.stderr,
+        flush=True,
+    )
+    raise SystemExit(2)
+
 try:
     from dotenv import load_dotenv
 except ImportError:
@@ -229,7 +239,6 @@ def _synthesize_mood_ambient_bed(mood: str, duration_sec: float, out_wav: Path) 
     # Distinct subtle harmonic drone frequencies per documentary mood
     freq_map = {
         "eerie_arctic": (55.0, 92.5, 130.81, 260),
-        "tense_disaster": (49.0, 73.42, 103.83, 190),
         "solemn": (65.41, 98.0, 130.81, 340),
         "mysterious": (55.0, 82.41, 110.0, 280),
     }
@@ -359,7 +368,7 @@ def _select_safe_short_music(
             entry = music_meta.get(p.name)
             if not isinstance(entry, dict):
                 # Allow exact local mood beds ({mood}.mp3 / dark_ambient.mp3) placed by the channel owner
-                if p.stem.lower() in (mood_slug, "dark_ambient", "mysterious", "solemn", "eerie_arctic", "tense_disaster"):
+                if p.stem.lower() in (mood_slug, "dark_ambient", "mysterious", "solemn", "eerie_arctic"):
                     if _is_valid_audio_file(p, min_duration=1.0):
                         score = 10 if p.stem.lower() == mood_slug else 3
                         safe_candidates.append((score, p.name, p, {"title": p.stem.replace("_", " ").title(), "author": "Local Channel Library", "license": "Local Asset", "url": "assets/music"}))
@@ -428,7 +437,7 @@ def write_short_credits(
 ) -> None:
     lines = [
         f"TITLE: {title}",
-        "FORMAT: YouTube Short (9:16, 1080x1920, 30fps, Local Remotion Renderer)",
+        "FORMAT: YouTube Short (9:16, 1080x1920, 30fps, Modal T4 GPU 3D Keyframe & Motion Pipeline)",
         "",
         "HOOK:",
         hook,
@@ -486,7 +495,7 @@ def write_short_credits(
             )
     if used_procedural:
         cc_by_lines.append(
-            f"- Procedural 3D Props ({len(used_procedural)}): generated locally via deterministic glTF 2.0 builder (CC0-1.0, Original)"
+            "- Visuals: Modal T4 GPU 3D keyframe & motion pipeline (legacy procedural props disabled)"
         )
 
     lines.extend(["", "VISUAL ASSETS & CC-BY ATTRIBUTIONS:"])
@@ -689,9 +698,15 @@ def main() -> int:
                 stream.reconfigure(line_buffering=True)
             except Exception:
                 pass
+    log(
+        "QUARANTINED: pipeline/render_short.py (Local Remotion / glTF 2.0 Shorts renderer) is disabled. "
+        "Run Shorts strictly on Modal T4 GPU via `modal run shorts_best_modal.py` "
+        "(with automatic Kaggle GPU failover in `.github/workflows/daily_shorts_failover.yml`)."
+    )
+    return 2
     load_dotenv()
 
-    parser = argparse.ArgumentParser(description="Render a 9:16 animated explainer YouTube Short locally via Remotion + FFmpeg.")
+    parser = argparse.ArgumentParser(description="Quarantined legacy Shorts renderer (disabled).")
     parser.add_argument("--script", required=True, help="Path to Short script JSON")
     parser.add_argument("--output-dir", default="output/short_1", help="Per-run output directory")
     parser.add_argument("--root-output-dir", default="output", help="Shared output dir for beats.json, short_visual.mp4, credits.txt")
