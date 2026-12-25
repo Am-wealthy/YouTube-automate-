@@ -129,7 +129,18 @@ jobs:
           done
           if ! git diff --cached --quiet; then
             git commit -m "chore: update published history and state"
-            git push
+            branch="$(git rev-parse --abbrev-ref HEAD)"
+            for attempt in 1 2 3; do
+              if git pull --rebase --autostash -X theirs origin "$branch" && git push origin "HEAD:$branch"; then
+                echo "Pushed updated state to $branch."
+                exit 0
+              fi
+              git rebase --abort >/dev/null 2>&1 || true
+              echo "Push attempt $attempt failed; retrying in 5s..."
+              sleep 5
+            done
+            echo "Error: could not push updated history and state after 3 attempts."
+            exit 1
           else
             echo "No state changes to commit."
           fi

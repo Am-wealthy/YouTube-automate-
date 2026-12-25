@@ -1762,9 +1762,13 @@ def build_photo_zoompan_filter(motion: str, duration_sec: float, width: int, hei
     frames = max(FPS, int(round(duration_sec * FPS)))
     denom = max(1, frames - 1)
     zoom_delta = KEN_BURNS_MAX_ZOOM - 1.0  # 0.08 (1.0x <-> 1.08x)
-    # 1.33x canvas (2560x1440 for 1080p) keeps 8% zoom smooth while staying fast on CPU runners
-    sw = max(2560, int(round(width * 1.33 / 2)) * 2)
-    sh = max(1440, int(round(height * 1.33 / 2)) * 2)
+    # 1.33x canvas (2560x1440 for 1080p landscape, 1440x2560 for 1080x1920 Shorts) keeps 8% zoom smooth
+    if height > width:
+        sw = max(1440, int(round(width * 1.33 / 2)) * 2)
+        sh = max(2560, int(round(height * 1.33 / 2)) * 2)
+    else:
+        sw = max(2560, int(round(width * 1.33 / 2)) * 2)
+        sh = max(1440, int(round(height * 1.33 / 2)) * 2)
     # Cubic smoothstep ease curve on frame index `on`: p*p*(3 - 2*p)
     p = f"(on/{denom})"
     ease = f"({p}*{p}*(3-2*{p}))"
@@ -2755,6 +2759,10 @@ def upload_to_youtube_private(
 
 def parse_resolution(res_str: str) -> tuple[int, int]:
     cleaned = res_str.strip().lower()
+    if cleaned in ("1080x1920", "9:16", "short", "shorts", "vertical"):
+        return 1080, 1920
+    if cleaned in ("720x1280", "short_720", "vertical_720"):
+        return 720, 1280
     if cleaned in ("1280x720", "720p"):
         return 1280, 720
     return 1920, 1080
