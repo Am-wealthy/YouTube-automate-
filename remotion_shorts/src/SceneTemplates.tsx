@@ -9,7 +9,7 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from 'remotion';
-import {PaletteConfig, ShortBeat} from './types';
+import {HudOverlay, PaletteConfig, ShortBeat, ShotFraming} from './types';
 import {ThreeModelProp} from './ThreeModelProp';
 
 function extractNumberFromText(text: string): {
@@ -196,7 +196,13 @@ const MotifVisual: React.FC<{
     </div>
   );
 
-  if (webglEnabled && beat.model_path) {
+  const framing: ShotFraming = beat.shot_framing || 'medium_subject';
+  const gltfAllowed =
+    webglEnabled &&
+    Boolean(beat.model_path) &&
+    (framing === 'medium_subject' || beat.allow_procedural_gltf === true);
+
+  if (gltfAllowed && beat.model_path) {
     return (
       <ThreeModelProp
         modelPath={beat.model_path}
@@ -913,6 +919,406 @@ export const DiagramCalloutTemplate: React.FC<{
       >
         {subText}
       </div>
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* Shot-Framing Layer Adapter & Full-Bleed Scale Compositors                  */
+/* -------------------------------------------------------------------------- */
+export interface BeatLayerSpec {
+  shotFraming: ShotFraming;
+  backdropLayer: string;
+  foregroundLayer: string;
+  hudOverlay: HudOverlay;
+  allowProceduralGltf: boolean;
+}
+
+export function resolveBeatLayerSpec(beat: ShortBeat): BeatLayerSpec {
+  const shotFraming: ShotFraming = beat.shot_framing || 'medium_subject';
+  const hudOverlay: HudOverlay = beat.hud_overlay || '';
+  const allowProceduralGltf =
+    shotFraming === 'medium_subject'
+      ? Boolean(beat.allow_procedural_gltf ?? true)
+      : beat.allow_procedural_gltf === true;
+
+  if (shotFraming === 'split_scale') {
+    return {
+      shotFraming,
+      backdropLayer: beat.backdrop_layer || 'curved_earth_horizon',
+      foregroundLayer: beat.foreground_layer || 'human_silhouette_experiencing_force',
+      hudOverlay,
+      allowProceduralGltf,
+    };
+  }
+  if (shotFraming === 'wide_earth') {
+    return {
+      shotFraming,
+      backdropLayer: beat.backdrop_layer || 'orbital_earth_backdrop',
+      foregroundLayer: beat.foreground_layer || 'none',
+      hudOverlay,
+      allowProceduralGltf,
+    };
+  }
+  return {
+    shotFraming: 'medium_subject',
+    backdropLayer: beat.backdrop_layer || 'mood_gradient_stage',
+    foregroundLayer: beat.foreground_layer || 'subject_reaction_card',
+    hudOverlay,
+    allowProceduralGltf,
+  };
+}
+
+const ORBITAL_STARS = Array.from({length: 34}, (_, i) => ({
+  x: ((i * 67 + 13) % 98) + 1,
+  y: ((i * 37 + 19) % 58) + 2,
+  r: (i % 3) + 1.2,
+  phase: i * 0.85,
+}));
+
+const CurvedEarthHorizonBackdrop: React.FC<{
+  mode: 'horizon' | 'orbital';
+  accent: string;
+  durationFrames: number;
+  loopSrc: string | null;
+}> = ({mode, accent, durationFrames, loopSrc}) => {
+  const frame = useCurrentFrame();
+  const driftX = interpolate(frame, [0, Math.max(15, durationFrames)], [-18, 18], {
+    extrapolateRight: 'clamp',
+  });
+  const driftScale = interpolate(frame, [0, Math.max(15, durationFrames)], [1.0, 1.06], {
+    extrapolateRight: 'clamp',
+  });
+  const cloudShift = (frame * 1.4) % 1080;
+
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        inset: 0,
+        overflow: 'hidden',
+        background:
+          mode === 'orbital'
+            ? 'radial-gradient(circle at 50% 38%, #0C1F3E 0%, #050B18 65%, #02050B 100%)'
+            : 'linear-gradient(180deg, #040914 0%, #0A1B36 48%, #0F233F 62%, #070C17 100%)',
+      }}
+    >
+      {/* Optional curated local video backdrop underneath lighting washes */}
+      {loopSrc ? (
+        <OffthreadVideo
+          src={loopSrc}
+          muted
+          style={{
+            position: 'absolute',
+            inset: 0,
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            opacity: 0.42,
+            transform: `scale(${driftScale}) translateX(${driftX * 0.6}px)`,
+          }}
+        />
+      ) : null}
+
+      {/* Deep orbital starfield */}
+      <svg viewBox="0 0 1080 1920" style={{position: 'absolute', inset: 0, width: '100%', height: '100%'}}>
+        {ORBITAL_STARS.map((s, idx) => {
+          const twinkle = 0.25 + (Math.sin(frame / 14 + s.phase) * 0.5 + 0.5) * 0.6;
+          return (
+            <circle
+              key={idx}
+              cx={(s.x / 100) * 1080 + driftX * 0.25}
+              cy={(s.y / 100) * 1920}
+              r={s.r}
+              fill="#F8FAFC"
+              opacity={twinkle}
+            />
+          );
+        })}
+
+        {/* Curved luminous Earth limb (wide orbital globe or high-altitude horizon) */}
+        <defs>
+          <radialGradient id="earthBodyGrad" cx="50%" cy="28%" r="72%">
+            <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.92" />
+            <stop offset="45%" stopColor="#1D4ED8" stopOpacity="0.88" />
+            <stop offset="82%" stopColor="#0F172A" stopOpacity="0.96" />
+            <stop offset="100%" stopColor="#020617" stopOpacity="1" />
+          </radialGradient>
+          <radialGradient id="earthAtmoGlow" cx="50%" cy="50%" r="50%">
+            <stop offset="76%" stopColor="#38BDF8" stopOpacity="0.0" />
+            <stop offset="89%" stopColor="#7DD3FC" stopOpacity="0.52" />
+            <stop offset="96%" stopColor={accent} stopOpacity="0.22" />
+            <stop offset="100%" stopColor="#000000" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+
+        <g transform={`translate(${driftX} 0) scale(${driftScale})`} style={{transformOrigin: '540px 960px'}}>
+          {mode === 'orbital' ? (
+            <>
+              <circle cx="540" cy="960" r="460" fill="url(#earthAtmoGlow)" />
+              <circle cx="540" cy="960" r="370" fill="url(#earthBodyGrad)" stroke="#7DD3FC" strokeWidth="4" />
+              {/* Subtle drifting latitude & cloud arcs */}
+              <ellipse cx={540 + (cloudShift % 90) - 45} cy="860" rx="290" ry="38" fill="#E0F2FE" opacity="0.16" />
+              <ellipse cx={540 - (cloudShift % 70) + 35} cy="995" rx="310" ry="28" fill="#BAE6FD" opacity="0.12" />
+              <ellipse cx="540" cy="960" rx="370" ry="120" fill="none" stroke="#93C5FD" strokeWidth="2.5" opacity="0.28" strokeDasharray="16 14" />
+              <path d="M270 780 Q 430 850 510 980 Q 590 1090 710 1190" fill="none" stroke={accent} strokeWidth="3" opacity="0.32" />
+            </>
+          ) : (
+            <>
+              <circle cx="540" cy="1480" r="1080" fill="url(#earthAtmoGlow)" />
+              <circle cx="540" cy="1480" r="950" fill="url(#earthBodyGrad)" stroke="#7DD3FC" strokeWidth="5" />
+              <ellipse cx={520 + (cloudShift % 120) - 60} cy="720" rx="460" ry="52" fill="#E0F2FE" opacity="0.14" />
+              <ellipse cx={600 - (cloudShift % 100) + 50} cy="825" rx="520" ry="34" fill="#BAE6FD" opacity="0.1" />
+              <ellipse cx="540" cy="1480" rx="950" ry="290" fill="none" stroke="#7DD3FC" strokeWidth="2.5" opacity="0.24" strokeDasharray="20 18" />
+            </>
+          )}
+        </g>
+      </svg>
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* Full-Bleed Dual-Layer Template: split_scale                                */
+/* Curved Earth/horizon in back + human/room/city experiencing force in front */
+/* -------------------------------------------------------------------------- */
+export const SplitScaleLayerTemplate: React.FC<{
+  beat: ShortBeat;
+  palette: PaletteConfig;
+  accent: string;
+  webglEnabled?: boolean;
+}> = ({beat, palette, accent}) => {
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  const dur = Math.max(20, Number(beat.duration_frames) || 90);
+  const spec = resolveBeatLayerSpec(beat);
+  const loopSrc = beat.loop_path ? staticFile(beat.loop_path) : null;
+
+  const enter = spring({
+    frame,
+    fps,
+    config: {damping: 12, stiffness: 150},
+  });
+  const forceWave = Math.min(1, frame / Math.max(12, dur * 0.45));
+  const joltEnv = Math.exp(-frame / 16);
+  const joltX = Math.sin(frame * 2.2) * 14 * joltEnv;
+  const tiltDeg = interpolate(forceWave, [0, 1], [0, -5.5], {extrapolateRight: 'clamp'});
+  const isCity = spec.foregroundLayer.includes('city');
+  const isRoom = spec.foregroundLayer.includes('room');
+
+  return (
+    <div style={{position: 'relative', width: 1080, height: 1920, overflow: 'hidden'}}>
+      {/* Back layer: curved Earth horizon & orbital glow */}
+      <CurvedEarthHorizonBackdrop
+        mode="horizon"
+        accent={accent}
+        durationFrames={dur}
+        loopSrc={loopSrc}
+      />
+
+      {/* Horizontal force/wind streak overlay spanning planet -> foreground */}
+      <svg viewBox="0 0 1080 1920" style={{position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none'}}>
+        {[820, 960, 1080, 1210, 1340, 1460].map((y, idx) => {
+          const w = 180 + (idx % 3) * 95;
+          const x = ((frame * (26 + idx * 5) + idx * 210) % (1080 + w)) - w;
+          return (
+            <rect
+              key={idx}
+              x={x}
+              y={y}
+              width={w}
+              height={idx % 2 === 0 ? 7 : 4}
+              rx={4}
+              fill={idx % 2 === 0 ? accent : '#E0F2FE'}
+              opacity={0.32}
+            />
+          );
+        })}
+      </svg>
+
+      {/* Optional compact globe inset HUD (top-right corner) */}
+      {spec.hudOverlay === 'globe_inset' ? (
+        <div
+          style={{
+            position: 'absolute',
+            top: 165,
+            right: 54,
+            width: 196,
+            height: 196,
+            borderRadius: '50%',
+            backgroundColor: 'rgba(6, 13, 28, 0.86)',
+            border: `4px solid ${accent}BB`,
+            boxShadow: `0 0 32px ${accent}44`,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            transform: `scale(${enter})`,
+          }}
+        >
+          <svg viewBox="0 0 120 120" style={{width: 118, height: 118}}>
+            <circle cx="60" cy="60" r="44" fill="#1D4ED8" stroke="#7DD3FC" strokeWidth="3" />
+            <ellipse cx="60" cy="60" rx="44" ry="16" fill="none" stroke="#BAE6FD" strokeWidth="2.5" opacity="0.7" />
+            <path d="M60 16 A 18 44 0 0 1 60 104" fill="none" stroke="#BAE6FD" strokeWidth="2" opacity="0.5" />
+            <path
+              d="M14 60 H104"
+              stroke={accent}
+              strokeWidth="4"
+              strokeDasharray="10 6"
+              transform={`rotate(${frame * 1.1} 60 60)`}
+            />
+          </svg>
+        </div>
+      ) : null}
+
+      {/* Onscreen metric / callout ribbon */}
+      {beat.onscreen_label ? (
+        <div
+          style={{
+            position: 'absolute',
+            top: 230,
+            left: 54,
+            padding: '16px 34px',
+            borderRadius: 18,
+            backgroundColor: 'rgba(6, 13, 28, 0.85)',
+            borderLeft: `8px solid ${accent}`,
+            color: palette.text_primary,
+            fontSize: 52,
+            fontWeight: 900,
+            letterSpacing: 2,
+            textTransform: 'uppercase',
+            transform: `scale(${enter})`,
+          }}
+        >
+          {beat.onscreen_label}
+        </div>
+      ) : null}
+
+      {/* Foreground layer: human silhouette, room interior, or city skyline experiencing physical force */}
+      <svg
+        viewBox="0 0 1080 960"
+        style={{
+          position: 'absolute',
+          left: 0,
+          right: 0,
+          bottom: 0,
+          width: 1080,
+          height: 960,
+          transform: `translateX(${joltX}px)`,
+        }}
+      >
+        <rect x="0" y="760" width="1080" height="220" fill="#050811" />
+        <line x1="0" y1="760" x2="1080" y2="760" stroke={accent} strokeWidth="4" opacity="0.6" />
+
+        {isCity ? (
+          <g transform={`rotate(${tiltDeg * 0.45} 540 760)`}>
+            {[
+              [40, 420, 110, 340], [165, 310, 95, 450], [280, 470, 120, 290],
+              [430, 210, 135, 550], [595, 360, 115, 400], [735, 280, 125, 480],
+              [885, 440, 140, 320],
+            ].map(([x, y, w, h], idx) => (
+              <g key={idx}>
+                <rect x={x} y={y} width={w} height={h} fill="#0B1324" stroke="#334155" strokeWidth="3" />
+                <rect x={x + 18} y={y + 28} width={18} height={24} fill={accent} opacity="0.4" />
+                <rect x={x + w - 36} y={y + 68} width={18} height={24} fill="#38BDF8" opacity="0.35" />
+              </g>
+            ))}
+          </g>
+        ) : isRoom ? (
+          <g transform={`rotate(${tiltDeg * 0.6} 540 760)`}>
+            {/* Dark interior window framing Earth horizon behind */}
+            <path d="M90 120 H990 V760 H90 Z M150 180 V560 H930 V180 Z" fill="#080E1C" fillRule="evenodd" stroke="#1E293B" strokeWidth="6" />
+            {/* Desk + sliding lamp/mug cue */}
+            <rect x="210" y="590" width="380" height="28" fill="#1E293B" stroke="#475569" strokeWidth="3" />
+            <rect x="250" y="618" width="24" height="142" fill="#0F172A" />
+            <rect x="526" y="618" width="24" height="142" fill="#0F172A" />
+            <rect x={430 + forceWave * 65} y="544" width="46" height="46" rx="8" fill={accent} />
+            {/* Leaning human silhouette bracing inside room */}
+            <g transform={`translate(${690 + forceWave * 40} 760) rotate(${tiltDeg * 2.2})`}>
+              <circle cx="0" cy="-295" r="34" fill="#E2E8F0" />
+              <path d="M-26 -255 L26 -255 L46 -110 L18 0 L-12 0 L-4 -105 L-42 0 L-72 0 L-36 -120 Z" fill="#E2E8F0" />
+            </g>
+          </g>
+        ) : (
+          <g transform={`translate(${540 + forceWave * 36} 760) rotate(${tiltDeg * 2.1})`}>
+            <circle cx="0" cy="-350" r="42" fill="#E2E8F0" />
+            <path d="M-36 -298 L36 -298 L62 -125 L26 0 L-14 0 L-4 -120 L-52 0 L-88 0 L-44 -140 Z" fill="#E2E8F0" />
+            {/* Subtle rim light facing the Earth horizon */}
+            <path d="M-36 -298 L36 -298" stroke={accent} strokeWidth="6" strokeLinecap="round" />
+          </g>
+        )}
+      </svg>
+
+      {/* Soft lower vignette so captions always pop cleanly */}
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          background: 'linear-gradient(180deg, rgba(2,6,23,0.45) 0%, transparent 25%, transparent 62%, rgba(2,6,23,0.92) 100%)',
+          pointerEvents: 'none',
+        }}
+      />
+    </div>
+  );
+};
+
+/* -------------------------------------------------------------------------- */
+/* Full-Bleed Orbital Template: wide_earth                                    */
+/* Planetary/orbital establishing backdrop + subtle drift (no random props)   */
+/* -------------------------------------------------------------------------- */
+export const WideEarthBackdropTemplate: React.FC<{
+  beat: ShortBeat;
+  palette: PaletteConfig;
+  accent: string;
+}> = ({beat, palette, accent}) => {
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  const dur = Math.max(20, Number(beat.duration_frames) || 90);
+  const loopSrc = beat.loop_path ? staticFile(beat.loop_path) : null;
+  const enter = spring({
+    frame,
+    fps,
+    config: {damping: 14, stiffness: 130},
+  });
+
+  return (
+    <div style={{position: 'relative', width: 1080, height: 1920, overflow: 'hidden'}}>
+      <CurvedEarthHorizonBackdrop
+        mode="orbital"
+        accent={accent}
+        durationFrames={dur}
+        loopSrc={loopSrc}
+      />
+      {beat.onscreen_label ? (
+        <div
+          style={{
+            position: 'absolute',
+            top: 260,
+            left: '50%',
+            transform: `translateX(-50%) scale(${enter})`,
+            padding: '18px 42px',
+            borderRadius: 18,
+            backgroundColor: 'rgba(6, 13, 28, 0.82)',
+            border: `3px solid ${accent}99`,
+            color: palette.text_primary,
+            fontSize: 48,
+            fontWeight: 900,
+            letterSpacing: 3,
+            textTransform: 'uppercase',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {beat.onscreen_label}
+        </div>
+      ) : null}
+      <div
+        style={{
+          position: 'absolute',
+          inset: 0,
+          background: 'linear-gradient(180deg, rgba(2,6,23,0.4) 0%, transparent 25%, transparent 65%, rgba(2,6,23,0.88) 100%)',
+          pointerEvents: 'none',
+        }}
+      />
     </div>
   );
 };

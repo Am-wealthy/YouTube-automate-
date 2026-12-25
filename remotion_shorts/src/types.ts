@@ -13,6 +13,15 @@ export type LayoutTemplate =
 
 export type CameraMove = 'dolly_in' | 'pan' | 'shake' | 'float';
 
+export type ShotFraming = 'split_scale' | 'wide_earth' | 'medium_subject';
+
+export type HudOverlay =
+  | ''
+  | 'globe_inset'
+  | 'meter_gauge'
+  | 'diagram_callout'
+  | 'ring_pulse';
+
 export type SfxTag = 'whoosh' | 'pop' | 'impact' | 'tick' | 'chime';
 
 export interface PaletteConfig {
@@ -41,6 +50,7 @@ export type AssetSource =
   | 'local_model'
   | 'local_rig'
   | 'procedural_glb'
+  | 'composited_layer_2d'
   | 'rig_missing_silhouette_2d'
   | 'invalid_model_2d_fallback'
   | 'motif_2d_fallback';
@@ -69,6 +79,11 @@ export interface ShortBeat {
   mesh_stats?: MeshValidationStats;
   camera_move?: CameraMove;
   layout?: LayoutTemplate;
+  shot_framing?: ShotFraming;
+  backdrop_layer?: string;
+  foreground_layer?: string;
+  hud_overlay?: HudOverlay;
+  allow_procedural_gltf?: boolean;
   scene_data?: SceneData;
   asset_path?: string;
   asset_data_url?: string;

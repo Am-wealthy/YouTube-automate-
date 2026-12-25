@@ -38,7 +38,9 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from generate_short_script import (
+    build_visual_layer_spec,
     extract_scene_data,
+    infer_shot_framing,
     load_models_manifest,
     load_motif_manifest,
     normalize_camera_move,
@@ -221,18 +223,132 @@ def _is_safe_commercial_music_license(license_str: str) -> bool:
     return any(a in lic for a in allowed_markers)
 
 
+def _synthesize_mood_ambient_bed(mood: str, duration_sec: float, out_wav: Path) -> Path | None:
+    """Synthesize a calm, royalty-free mood-matched ambient bed when ./assets/music/ is empty."""
+    slug = re.sub(r"[^a-z0-9_]+", "_", str(mood or "mysterious").strip().lower()).strip("_")
+    # Distinct subtle harmonic drone frequencies per documentary mood
+    freq_map = {
+        "eerie_arctic": (55.0, 92.5, 130.81, 260),
+        "tense_disaster": (49.0, 73.42, 103.83, 190),
+        "solemn": (65.41, 98.0, 130.81, 340),
+        "mysterious": (55.0, 82.41, 110.0, 280),
+    }
+    f1, f2, f3, lp = freq_map.get(slug, freq_map["mysterious"])
+    dur = max(12.0, float(duration_sec) + 4.0)
+    fc = (
+        f"sine=frequency={f1}:duration={dur:.2f},volume=0.34[s1];"
+        f"sine=frequency={f2}:duration={dur:.2f},volume=0.22[s2];"
+        f"sine=frequency={f3}:duration={dur:.2f},tremolo=f=0.14:d=0.65,volume=0.11[s3];"
+        f"anoisesrc=color=brown:duration={dur:.2f}:amplitude=0.06,lowpass=f={lp}[n];"
+        "[s1][s2][s3][n]amix=inputs=4:normalize=0,"
+        f"lowpass=f={lp + 160},aecho=0.8:0.85:180:0.35,"
+        "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[out]"
+    )
+    try:
+        out_wav.parent.mkdir(parents=True, exist_ok=True)
+        run_ffmpeg(
+            [
+                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                "-filter_complex", fc,
+                "-map", "[out]",
+                "-t", f"{dur:.2f}",
+                str(out_wav),
+            ],
+            context=f"synth_mood_bgm_{slug}",
+        )
+        if _is_valid_audio_file(out_wav, min_duration=1.0):
+            return out_wav
+    except Exception as exc:
+        log(f"  [music] Warning: ambient bed synthesis failed ({exc}).")
+    return None
+
+
+def generate_short_contact_sheet(
+    video_path: Path,
+    out_jpg: Path,
+    duration_sec: float | None = None,
+) -> Path | None:
+    """Emit a 3-frame contact sheet (start, middle, end) before YouTube private upload."""
+    if not video_path.is_file():
+        return None
+    dur = float(duration_sec) if (duration_sec and duration_sec > 0) else float(probe_duration(video_path))
+    dur = max(1.0, dur)
+    t_start = min(max(0.25, dur * 0.05), max(0.25, dur - 0.5))
+    t_mid = dur * 0.5
+    t_end = max(0.5, dur - min(0.6, dur * 0.06))
+    stamps = [("START", t_start), ("MID", t_mid), ("END", t_end)]
+
+    out_jpg.parent.mkdir(parents=True, exist_ok=True)
+    tmp_dir = out_jpg.parent / ".contact_frames_tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    frame_paths: list[Path] = []
+    try:
+        for idx, (label, ts) in enumerate(stamps):
+            fp = tmp_dir / f"frame_{idx}_{label.lower()}.jpg"
+            run_ffmpeg(
+                [
+                    "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                    "-ss", f"{ts:.3f}",
+                    "-i", str(video_path),
+                    "-frames:v", "1",
+                    "-vf", (
+                        "scale=360:640:force_original_aspect_ratio=decrease,"
+                        "pad=360:640:(ow-iw)/2:(oh-ih)/2,"
+                        f"drawtext=text='{label} ({ts:.1f}s)':x=16:y=16:fontsize=22:"
+                        "fontcolor=white:box=1:boxcolor=black@0.65:boxborderw=8"
+                    ),
+                    "-q:v", "3",
+                    str(fp),
+                ],
+                context=f"contact_frame_{label.lower()}",
+            )
+            if fp.is_file() and fp.stat().st_size > 0:
+                frame_paths.append(fp)
+
+        if len(frame_paths) != 3:
+            log("  [qa] Warning: could not extract all 3 contact sheet frames.")
+            return None
+
+        run_ffmpeg(
+            [
+                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(frame_paths[0]),
+                "-i", str(frame_paths[1]),
+                "-i", str(frame_paths[2]),
+                "-filter_complex", "[0:v][1:v][2:v]hstack=inputs=3[out]",
+                "-map", "[out]",
+                "-q:v", "3",
+                str(out_jpg),
+            ],
+            context="short_contact_sheet_hstack",
+        )
+        return out_jpg if out_jpg.is_file() and out_jpg.stat().st_size > 0 else None
+    except Exception as exc:
+        log(f"  [qa] Warning: contact sheet generation failed ({exc}).")
+        return None
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
 def _select_safe_short_music(
     music_dir: Path,
     credits_manifest: dict[str, Any],
     mood: str,
     work_dir: Path | None = None,
+    duration_sec: float = 65.0,
+    allow_empty: bool = False,
 ) -> tuple[Path | None, dict[str, str] | None, str | None]:
-    """Pull ONLY verified CC0 / Public Domain / CC-BY / YouTube Audio Library tracks
-    from ./assets/music/ logged in credits_manifest.json.
-    Rejects CC BY-NC-SA, ND, and unlisted tracks. Never generates an FFmpeg synth pulse.
+    """Pull mood-matched verified tracks from ./assets/music/ (manifest-verified first,
+    then direct `{mood}.mp3` / `dark_ambient.mp3` fallback). If ./assets/music/ is empty
+    and `allow_empty` is False, synthesizes a solemn mood-matched ambient bed so audio is
+    never silently dry unless explicitly requested via --no-bgm.
     """
-    del work_dir  # retained for backwards-compatible call signature
+    if allow_empty:
+        log("  [music] --no-bgm requested: mastering voiceover + SFX without background bed.")
+        return None, None, None
+
     music_meta = credits_manifest.get("music") if isinstance(credits_manifest.get("music"), dict) else {}
+    mood_slug = re.sub(r"[^a-z0-9_]+", "_", str(mood or "mysterious").strip().lower()).strip("_")
     mood_tokens = set(re.findall(r"[a-z]+", mood.lower()))
     safe_candidates: list[tuple[int, str, Path, dict[str, Any]]] = []
 
@@ -242,6 +358,12 @@ def _select_safe_short_music(
                 continue
             entry = music_meta.get(p.name)
             if not isinstance(entry, dict):
+                # Allow exact local mood beds ({mood}.mp3 / dark_ambient.mp3) placed by the channel owner
+                if p.stem.lower() in (mood_slug, "dark_ambient", "mysterious", "solemn", "eerie_arctic", "tense_disaster"):
+                    if _is_valid_audio_file(p, min_duration=1.0):
+                        score = 10 if p.stem.lower() == mood_slug else 3
+                        safe_candidates.append((score, p.name, p, {"title": p.stem.replace("_", " ").title(), "author": "Local Channel Library", "license": "Local Asset", "url": "assets/music"}))
+                        continue
                 log(f"  [music] Skipping unlisted track '{p.name}' (add license to assets/credits_manifest.json to use).")
                 continue
             lic = str(entry.get("license") or "")
@@ -252,12 +374,12 @@ def _select_safe_short_music(
                 log(f"  [music] Skipping invalid audio file '{p.name}'.")
                 continue
             name_tokens = set(re.findall(r"[a-z]+", f"{p.stem} {entry.get('mood', '')}".lower()))
-            safe_candidates.append((len(mood_tokens & name_tokens), p.name, p, entry))
+            safe_candidates.append((len(mood_tokens & name_tokens) + (5 if p.stem.lower() == mood_slug else 0), p.name, p, entry))
 
     if safe_candidates:
         safe_candidates.sort(key=lambda t: (-t[0], t[1]))
         _, fname, chosen, entry = safe_candidates[0]
-        log(f"Selected verified safe Short music: {fname} ({entry.get('license')})")
+        log(f"Selected mood-matched Short music: {fname} (mood='{mood_slug}', license={entry.get('license')})")
         credit = {
             "title": str(entry.get("title") or fname),
             "author": str(entry.get("author") or "Verified Library"),
@@ -266,10 +388,20 @@ def _select_safe_short_music(
         }
         return chosen, credit, fname
 
-    log(
-        "  [music] No verified CC0 / CC BY 4.0 / YouTube Audio Library track found in ./assets/music/; "
-        "mastering clean voiceover + transition SFX only (no FFmpeg synth pulse)."
-    )
+    # Never leave the Short silently dry when ./assets/music/ has no tracks yet
+    synth_dir = work_dir if work_dir is not None else music_dir
+    synth_path = synth_dir / f"ambient_{mood_slug or 'mysterious'}.wav"
+    built = _synthesize_mood_ambient_bed(mood_slug or "mysterious", duration_sec=duration_sec, out_wav=synth_path)
+    if built is not None:
+        log(f"  [music] ./assets/music/ has no valid track; synthesized '{built.name}' mood bed (ducked under narration).")
+        return built, {
+            "title": f"Generated Ambient Bed ({mood_slug or 'mysterious'})",
+            "author": "Pipeline FFmpeg Ambient Synth",
+            "license": "CC0-1.0 (Original)",
+            "source": "local",
+        }, built.name
+
+    log("  [music] No verified track or ambient bed available; mastering voiceover + transition SFX only.")
     return None, None, None
 
 
@@ -578,6 +710,7 @@ def main() -> int:
     parser.add_argument("--test-render", action="store_true", help="Render first 3 beats only")
     parser.add_argument("--gl-mode", default="", choices=["", "swangle", "angle", "egl"], help="Remotion WebGL backend (use angle/egl on Colab T4 GPU)")
     parser.add_argument("--no-procedural-props", action="store_true", help="Skip procedural primitive .glb fallback; use only real local .glb/.gltf models or full-frame 2D motion templates")
+    parser.add_argument("--no-bgm", action="store_true", help="Explicitly disable background music bed (voiceover + SFX only)")
     parser.add_argument("--editorial-palette", action="store_true", help="Lock the entire Short to the unified matte editorial palette")
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate temp files")
     parser.add_argument("--category-id", default=os.getenv("YOUTUBE_CATEGORY_ID", "27"))
@@ -646,7 +779,20 @@ def main() -> int:
         is_human_hint = bool(b.get("is_human") is True)
         layout = normalize_layout(b.get("layout"), narration, label, idx, prev_layout=prev_layout)
         prev_layout = layout
-        camera_move = normalize_camera_move(b.get("camera_move"), layout, idx)
+        raw_camera_move = normalize_camera_move(b.get("camera_move"), layout, idx)
+        shot_framing = infer_shot_framing(b.get("shot_framing"), narration, onscreen_label=label, is_human=is_human_hint)
+        layer_spec = build_visual_layer_spec(
+            shot_framing=shot_framing,
+            narration=narration,
+            layout=layout,
+            camera_move=raw_camera_move,
+            prop_kind=prop_kind_hint,
+            raw_hud_overlay=b.get("hud_overlay"),
+            raw_backdrop=b.get("backdrop_layer"),
+            raw_foreground=b.get("foreground_layer"),
+        )
+        camera_move = layer_spec["camera_move"]
+        effective_prop_kind = prop_kind_hint if layer_spec["allow_procedural_gltf"] else ""
         scene_data = extract_scene_data(b.get("scene_data"), layout, narration, label)
         tr = normalize_transition(b.get("transition"), idx)
         sfx = normalize_sfx(b.get("sfx_tag"), tr)
@@ -655,7 +801,12 @@ def main() -> int:
         prop_spec = {
             "model_id": raw_model_hint,
             "motif_id": mid,
-            "prop_kind": prop_kind_hint,
+            "prop_kind": effective_prop_kind,
+            "shot_framing": layer_spec["shot_framing"],
+            "backdrop_layer": layer_spec["backdrop_layer"],
+            "foreground_layer": layer_spec["foreground_layer"],
+            "hud_overlay": layer_spec["hud_overlay"],
+            "allow_procedural_gltf": layer_spec["allow_procedural_gltf"],
             "is_human": is_human_hint,
             "layout": layout,
             "narration": narration,
@@ -752,6 +903,11 @@ def main() -> int:
             "cache_hit": bool(res_3d.get("cache_hit")),
             "mesh_stats": mesh_stats,
             "motif_id": mid,
+            "shot_framing": layer_spec["shot_framing"],
+            "backdrop_layer": layer_spec["backdrop_layer"],
+            "foreground_layer": layer_spec["foreground_layer"],
+            "hud_overlay": layer_spec["hud_overlay"],
+            "allow_procedural_gltf": layer_spec["allow_procedural_gltf"],
             "layout": layout,
             "camera_move": camera_move,
             "scene_data": scene_data,
@@ -912,6 +1068,11 @@ def main() -> int:
                 "cache_hit": item["cache_hit"],
                 "mesh_stats": item["mesh_stats"],
                 "motif_id": item["motif_id"],
+                "shot_framing": item["shot_framing"],
+                "backdrop_layer": item["backdrop_layer"],
+                "foreground_layer": item["foreground_layer"],
+                "hud_overlay": item["hud_overlay"],
+                "allow_procedural_gltf": item["allow_procedural_gltf"],
                 "layout": item["layout"],
                 "camera_move": item["camera_move"],
                 "scene_data": item["scene_data"],
@@ -964,6 +1125,8 @@ def main() -> int:
             credits_manifest=credits_manifest,
             mood=music_mood,
             work_dir=work_dir,
+            duration_sec=total_dur,
+            allow_empty=bool(args.no_bgm),
         )
 
         final_video = out_dir / "video.mp4"
@@ -976,6 +1139,14 @@ def main() -> int:
             total_dur=total_dur,
             out_mp4=final_video,
         )
+
+        # Pre-upload 3-frame contact sheet (start, middle, end) for immediate framing QA
+        contact_sheet_run = out_dir / "contact_sheet.jpg"
+        contact_sheet_root = root_out / "contact_sheet.jpg"
+        built_sheet = generate_short_contact_sheet(final_video, contact_sheet_run, duration_sec=total_dur)
+        if built_sheet is not None:
+            shutil.copyfile(built_sheet, contact_sheet_root)
+            log(f"Emitted 3-frame pre-upload contact sheet -> {contact_sheet_run}")
 
         write_short_credits(
             credits_path_root, title, hook, music_credit, music_filename,
@@ -1002,6 +1173,7 @@ def main() -> int:
         "beatsPath": str(beats_json_root),
         "creditsPath": str(credits_path_root),
         "captionsPath": str(out_dir / "captions.srt"),
+        "contactSheetPath": str(contact_sheet_run) if contact_sheet_run.is_file() else None,
         "resolution": f"{SHORT_WIDTH}x{SHORT_HEIGHT}",
         "fps": SHORT_FPS,
         "durationSec": round(total_dur, 2),

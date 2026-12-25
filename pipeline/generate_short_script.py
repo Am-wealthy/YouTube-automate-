@@ -79,6 +79,22 @@ ALLOWED_LAYOUTS = ("hero_motion", "split_compare", "meter_stat", "diagram_callou
 ALLOWED_CAMERA_MOVES = ("dolly_in", "pan", "shake", "float")
 ALLOWED_SFX = ("whoosh", "pop", "impact", "tick", "chime")
 ALLOWED_PROP_KINDS = ("globe", "ring", "gauge", "cutaway", "terrain", "tower", "diagram_cube")
+ALLOWED_SHOT_FRAMINGS = ("split_scale", "wide_earth", "medium_subject")
+ALLOWED_HUD_OVERLAYS = ("", "globe_inset", "meter_gauge", "diagram_callout", "ring_pulse")
+ALLOWED_EXPLICIT_HUD_PROPS = frozenset({"gauge", "cutaway", "diagram_cube", "ring"})
+
+_EARTH_SCALE_TERMS = (
+    "earth", "planet", "globe", "world", "atmosphere", "orbit", "orbital",
+    "equator", "hemisphere", "rotation", "spin", "spinning", "crust", "mantle",
+    "horizon", "continents", "ocean", "space", "solar", "gravity", "magnetic field",
+)
+_HUMAN_EXPERIENCE_TERMS = (
+    "you", "your", "people", "person", "human", "humans", "room", "rooms",
+    "house", "homes", "city", "cities", "street", "streets", "building", "buildings",
+    "floor", "wall", "walls", "window", "coffee", "chair", "bed", "car", "cars",
+    "train", "sky", "feet", "ground", "body", "feel", "feels", "flung", "thrown",
+    "step", "stand", "standing", "walk", "everyone", "everybody", "anyone", "we",
+)
 
 
 def log(msg: str) -> None:
@@ -152,6 +168,103 @@ def normalize_prop_kind(raw: Any) -> str:
     if cleaned in ALLOWED_PROP_KINDS:
         return cleaned
     return ""
+
+
+def infer_shot_framing(
+    raw_framing: Any,
+    narration: str,
+    onscreen_label: str = "",
+    is_human: bool = False,
+) -> str:
+    """Resolve every beat to `split_scale`, `wide_earth`, or `medium_subject`.
+
+    - `split_scale`: narration mentions planetary scale (Earth/globe/horizon) AND
+      human-scale experience (people/rooms/cities/streets/you).
+    - `wide_earth`: planetary/orbital establishing beat with no close human subject.
+    - `medium_subject`: tight character/object reaction shot.
+    """
+    cleaned = re.sub(r"[\s-]+", "_", str(raw_framing or "").strip().lower()).strip("_")
+    text = f"{onscreen_label} {narration}".lower()
+    has_earth = any(re.search(rf"\b{re.escape(term)}\b", text) for term in _EARTH_SCALE_TERMS)
+    has_human = is_human or any(re.search(rf"\b{re.escape(term)}\b", text) for term in _HUMAN_EXPERIENCE_TERMS)
+
+    if cleaned in ALLOWED_SHOT_FRAMINGS:
+        # Enforce dual-layer scale rule when a planetary beat also describes human impact
+        if cleaned == "wide_earth" and has_human:
+            return "split_scale"
+        if cleaned == "medium_subject" and has_earth and has_human:
+            return "split_scale"
+        return cleaned
+
+    if has_earth and has_human:
+        return "split_scale"
+    if has_earth:
+        return "wide_earth"
+    return "medium_subject"
+
+
+def build_visual_layer_spec(
+    shot_framing: str,
+    narration: str,
+    layout: str,
+    camera_move: str,
+    prop_kind: str = "",
+    raw_hud_overlay: Any = "",
+    raw_backdrop: Any = "",
+    raw_foreground: Any = "",
+) -> dict[str, Any]:
+    """Lock each beat's narration + shot_framing to explicit compositor layers.
+
+    Procedural glTF props are strictly disallowed on `split_scale` and `wide_earth`
+    beats unless the beat explicitly requests a named HUD/diagram overlay.
+    """
+    text = narration.lower()
+    hud_clean = re.sub(r"[\s-]+", "_", str(raw_hud_overlay or "").strip().lower()).strip("_")
+    if hud_clean not in ALLOWED_HUD_OVERLAYS:
+        if layout == "meter_stat":
+            hud_clean = "meter_gauge"
+        elif layout == "diagram_callout":
+            hud_clean = "diagram_callout"
+        elif shot_framing == "split_scale" and any(w in text for w in ("orbit", "spin", "rotation", "equator", "mph", "km/h")):
+            hud_clean = "globe_inset"
+        else:
+            hud_clean = ""
+
+    explicit_hud_gltf = bool(
+        hud_clean in ("meter_gauge", "diagram_callout", "ring_pulse")
+        and prop_kind in ALLOWED_EXPLICIT_HUD_PROPS
+    )
+
+    if shot_framing == "split_scale":
+        backdrop = str(raw_backdrop or "").strip() or "curved_earth_horizon"
+        if any(w in text for w in ("city", "cities", "street", "building", "tower", "bridge", "car")):
+            fg_default = "city_silhouette_experiencing_force"
+        elif any(w in text for w in ("room", "house", "home", "wall", "window", "coffee", "chair", "bed")):
+            fg_default = "room_interior_experiencing_force"
+        else:
+            fg_default = "human_silhouette_experiencing_force"
+        foreground = str(raw_foreground or "").strip() or fg_default
+        locked_cam = camera_move if camera_move in ("shake", "dolly_in", "pan") else "shake"
+        allow_gltf = explicit_hud_gltf
+    elif shot_framing == "wide_earth":
+        backdrop = str(raw_backdrop or "").strip() or "orbital_earth_backdrop"
+        foreground = str(raw_foreground or "").strip() or "none"
+        locked_cam = "float" if camera_move not in ("dolly_in", "pan") else camera_move
+        allow_gltf = explicit_hud_gltf
+    else:
+        backdrop = str(raw_backdrop or "").strip() or "mood_gradient_stage"
+        foreground = str(raw_foreground or "").strip() or "subject_reaction_card"
+        locked_cam = camera_move
+        allow_gltf = True if (prop_kind and hud_clean in ("", "meter_gauge", "diagram_callout", "ring_pulse")) else False
+
+    return {
+        "shot_framing": shot_framing,
+        "backdrop_layer": backdrop,
+        "foreground_layer": foreground,
+        "camera_move": locked_cam,
+        "hud_overlay": hud_clean,
+        "allow_procedural_gltf": allow_gltf,
+    }
 
 
 def resolve_motif_id(
@@ -355,8 +468,16 @@ STRICT RULES:
 {model_line}
    - Keep `onscreen_label` optional, 2-4 crisp words (stats, numbers, key terms) — leave empty on roughly half the beats so visuals breathe.
    - `layout` must be one of: "hero_motion", "split_compare", "meter_stat", "diagram_callout" (vary across consecutive beats).
+   - `shot_framing` (REQUIRED on every beat) must be one of:
+     * "split_scale": Dual-layer composition showing the curved Earth/horizon/globe in the background or inset AND a foreground subject/room/city silhouette experiencing the physical force (MANDATORY whenever narration mentions Earth/planet + people/rooms/cities/you).
+     * "wide_earth": Planetary/orbital establishing shot (curated/generated backdrop + subtle camera drift; NO random procedural 3D props).
+     * "medium_subject": Tight character/object reaction shot with consistent lighting and mood.
+   - Explicit layer fields (locked to `shot_framing`):
+     * `backdrop_layer`: "curved_earth_horizon" | "orbital_earth_backdrop" | "mood_gradient_stage"
+     * `foreground_layer`: "human_silhouette_experiencing_force" | "room_interior_experiencing_force" | "city_silhouette_experiencing_force" | "none" | "subject_reaction_card"
+     * `hud_overlay`: "" | "globe_inset" | "meter_gauge" | "diagram_callout" | "ring_pulse"
    - `camera_move` must be one of: "dolly_in", "pan", "shake", "float".
-   - Optional `prop_kind` for missing non-human props/diagrams: one of ["globe", "ring", "gauge", "cutaway", "terrain", "tower", "diagram_cube"] or "" (NEVER ask for procedural human anatomy).
+   - Optional `prop_kind` for explicitly named HUD/diagram overlays ONLY: one of ["globe", "ring", "gauge", "cutaway", "terrain", "tower", "diagram_cube"] or "" (NEVER assign generic glTF props on "split_scale" or "wide_earth" beats, and NEVER ask for procedural human anatomy).
    - Optional `is_human`: true if the beat's main subject is a human/character (pipeline checks ./assets/rigs/ or falls back to a clean 2D silhouette scene); otherwise false.
    - Provide optional `scene_data`:
      - For `meter_stat`: {{"stat_value": 1000, "stat_unit": "MPH"}}
@@ -379,23 +500,27 @@ Output valid JSON ONLY (no markdown fences, no commentary) with this exact struc
   "tags": ["shorts", "mystery", "documentary"],
   "beats": [
     {{
-      "narration": "Beneath Antarctica's Taylor Glacier, iron-rich water seeps across the ice.",
-      "visual_source": "stock",
-      "stock_queries": ["antarctica glacier ice", "frozen cliff aerial", "polar snowfield mist"],
-      "must_include_any": ["glacier", "ice", "antarctica"],
-      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
-      "ai_prompt": "",
+      "narration": "If Earth stopped spinning for one second, you would fly sideways across the room.",
+      "shot_framing": "split_scale",
+      "backdrop_layer": "curved_earth_horizon",
+      "foreground_layer": "room_interior_experiencing_force",
+      "hud_overlay": "globe_inset",
+      "visual_source": "ai",
+      "stock_queries": [],
+      "must_include_any": [],
+      "reject_if_any": [],
+      "ai_prompt": "Curved sunlit Earth horizon seen through dark window behind a room jolting sideways, dramatic cinematic lighting, vertical 9:16, no text",
       "model_id": "",
-      "prop_kind": "globe",
-      "is_human": false,
-      "motif_id": "clock",
+      "prop_kind": "",
+      "is_human": true,
+      "motif_id": "earth",
       "layout": "hero_motion",
-      "camera_move": "dolly_in",
-      "onscreen_label": "TAYLOR GLACIER",
+      "camera_move": "shake",
+      "onscreen_label": "1,000 MPH",
       "scene_data": {{}},
       "transition": "zoom_in",
       "sfx_tag": "chapter_boom",
-      "mood": "eerie_arctic"
+      "mood": "tense_disaster"
     }}
   ]
 }}"""
@@ -427,7 +552,21 @@ def normalize_short_script(
         is_human = bool(b.get("is_human") is True)
         layout = normalize_layout(b.get("layout"), narration, label, idx, prev_layout=prev_layout)
         prev_layout = layout
-        camera_move = normalize_camera_move(b.get("camera_move"), layout, idx)
+        raw_camera_move = normalize_camera_move(b.get("camera_move"), layout, idx)
+        shot_framing = infer_shot_framing(b.get("shot_framing"), narration, onscreen_label=label, is_human=is_human)
+        layer_spec = build_visual_layer_spec(
+            shot_framing=shot_framing,
+            narration=narration,
+            layout=layout,
+            camera_move=raw_camera_move,
+            prop_kind=prop_kind,
+            raw_hud_overlay=b.get("hud_overlay"),
+            raw_backdrop=b.get("backdrop_layer"),
+            raw_foreground=b.get("foreground_layer"),
+        )
+        camera_move = layer_spec["camera_move"]
+        # Suppress non-HUD procedural prop hints on scale/orbital framing beats
+        effective_prop_kind = prop_kind if layer_spec["allow_procedural_gltf"] else ""
         scene_data = extract_scene_data(b.get("scene_data"), layout, narration, label)
         transition = normalize_transition(b.get("transition"), idx)
         sfx_tag = "chapter_boom" if str(b.get("sfx_tag") or "").strip().lower() == "chapter_boom" else normalize_sfx(b.get("sfx_tag"), transition)
@@ -441,6 +580,11 @@ def normalize_short_script(
         beats.append({
             "beat_number": len(beats) + 1,
             "narration": narration,
+            "shot_framing": layer_spec["shot_framing"],
+            "backdrop_layer": layer_spec["backdrop_layer"],
+            "foreground_layer": layer_spec["foreground_layer"],
+            "hud_overlay": layer_spec["hud_overlay"],
+            "allow_procedural_gltf": layer_spec["allow_procedural_gltf"],
             "visual_source": visual_source,
             "stock_queries": stock_qs,
             "must_include_any": must_any,
@@ -448,7 +592,7 @@ def normalize_short_script(
             "ai_prompt": ai_prompt if visual_source == "ai" else "",
             "mood": beat_mood,
             "model_id": model_id,
-            "prop_kind": prop_kind,
+            "prop_kind": effective_prop_kind,
             "is_human": is_human,
             "motif_id": motif_id,
             "layout": layout,

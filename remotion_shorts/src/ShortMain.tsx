@@ -13,6 +13,9 @@ import {
   HeroMotionTemplate,
   MeterStatTemplate,
   SplitCompareTemplate,
+  SplitScaleLayerTemplate,
+  WideEarthBackdropTemplate,
+  resolveBeatLayerSpec,
 } from './SceneTemplates';
 import {
   BeatsPayload,
@@ -209,6 +212,11 @@ const BeatScene: React.FC<{
     enterTransform = `${cameraTransform} scale(${interpolate(enterSpring, [0, 1], [0.85, 1])})`;
   }
 
+  const layerSpec = resolveBeatLayerSpec(beat);
+  const isFullBleedScale =
+    layerSpec.shotFraming === 'split_scale' ||
+    layerSpec.shotFraming === 'wide_earth';
+
   return (
     <AbsoluteFill
       style={{
@@ -218,9 +226,31 @@ const BeatScene: React.FC<{
         opacity: containerOpacity,
       }}
     >
+      {/* Full-bleed dual-layer Earth+human or orbital establishing backdrop */}
+      {layerSpec.shotFraming === 'split_scale' ? (
+        <AbsoluteFill style={{pointerEvents: 'none', zIndex: 0}}>
+          <SplitScaleLayerTemplate
+            beat={beat}
+            palette={palette}
+            accent={accent}
+            webglEnabled={webglEnabled}
+          />
+        </AbsoluteFill>
+      ) : layerSpec.shotFraming === 'wide_earth' ? (
+        <AbsoluteFill style={{pointerEvents: 'none', zIndex: 0}}>
+          <WideEarthBackdropTemplate
+            beat={beat}
+            palette={palette}
+            accent={accent}
+          />
+        </AbsoluteFill>
+      ) : null}
+
       {/* Top subtle beat tag */}
       <div
         style={{
+          position: 'relative',
+          zIndex: 4,
           display: 'flex',
           alignItems: 'center',
           gap: 14,
@@ -249,34 +279,42 @@ const BeatScene: React.FC<{
           : `BEAT ${beat.beat_number} / ${totalBeats}`}
       </div>
 
-      {/* Full-frame reusable scene template */}
-      <div
-        style={{
-          width: '100%',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          transform: enterTransform,
-        }}
-      >
-        {layout === 'split_compare' ? (
-          <SplitCompareTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
-        ) : layout === 'meter_stat' ? (
-          <MeterStatTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
-        ) : layout === 'diagram_callout' ? (
-          <DiagramCalloutTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
-        ) : (
-          <HeroMotionTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
-        )}
-      </div>
+      {/* Medium-subject templates (skipped on full-bleed split_scale/wide_earth beats) */}
+      {isFullBleedScale ? (
+        <div style={{flex: 1}} />
+      ) : (
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 3,
+            width: '100%',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            transform: enterTransform,
+          }}
+        >
+          {layout === 'split_compare' ? (
+            <SplitCompareTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
+          ) : layout === 'meter_stat' ? (
+            <MeterStatTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
+          ) : layout === 'diagram_callout' ? (
+            <DiagramCalloutTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
+          ) : (
+            <HeroMotionTemplate beat={beat} palette={palette} accent={accent} webglEnabled={webglEnabled} />
+          )}
+        </div>
+      )}
 
       {/* Kinetic word-by-word captions (strictly 3-4 words visible at a time) */}
-      <KineticCaptions
-        narration={beat.narration}
-        durationFrames={dur}
-        accent={accent}
-        isPayoff={beat.is_payoff}
-      />
+      <div style={{position: 'relative', zIndex: 5, width: '100%', display: 'flex', justifyContent: 'center'}}>
+        <KineticCaptions
+          narration={beat.narration}
+          durationFrames={dur}
+          accent={accent}
+          isPayoff={beat.is_payoff}
+        />
+      </div>
     </AbsoluteFill>
   );
 };

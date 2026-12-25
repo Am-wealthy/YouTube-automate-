@@ -1189,7 +1189,26 @@ def resolve_beat_3d_asset(
             "reason": "Human/character beat has no rigged template in ./assets/rigs/; using layered 2D silhouette motif scene.",
         }
 
-    # Step 3: Non-human prop/diagram -> deterministic cached procedural builder
+    # Step 3: Guard against generic procedural glTF props on scale/orbital framing beats
+    shot_framing = str(spec.get("shot_framing") or "").strip().lower()
+    allow_gltf = spec.get("allow_procedural_gltf")
+    if shot_framing in ("split_scale", "wide_earth") and allow_gltf is not True:
+        return {
+            "model_file": None,
+            "model_id": "",
+            "asset_source": "composited_layer_2d",
+            "is_human_beat": is_human_character_beat(spec),
+            "prop_kind": None,
+            "prop_hash": "",
+            "cache_hit": False,
+            "mesh_stats": {},
+            "reason": (
+                f"shot_framing='{shot_framing}' suppresses generic procedural glTF props; "
+                "using full-bleed composited backdrop/foreground layers."
+            ),
+        }
+
+    # Step 4: Non-human prop/diagram -> deterministic cached procedural builder
     proc_dir = generated_cache_dir if generated_cache_dir is not None else (models_dir / "generated")
     built = build_procedural_prop(spec, cache_dir=proc_dir)
     if built.get("ok") and built.get("path") is not None:
