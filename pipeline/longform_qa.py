@@ -432,6 +432,15 @@ def build_topic_blocklist(context_text: str) -> set[str]:
     return blocked
 
 
+def _term_matches_normalized(term: str, cand_norm: str) -> bool:
+    cleaned = re.sub(r"[^a-z0-9-]+", " ", _fold_ascii(str(term or "").lower())).strip()
+    if not cleaned:
+        return False
+    if " " in cleaned or "-" in cleaned:
+        return cleaned in cand_norm
+    return bool(re.search(rf"\b{re.escape(cleaned)}\b", cand_norm))
+
+
 def evaluate_media_candidate(
     candidate_text: str,
     proper_name: str = "",
@@ -440,8 +449,11 @@ def evaluate_media_candidate(
     narration: str = "",
     source: str = "",
     min_score: float = 2.0,
+    must_include_any: list[str] | None = None,
+    reject_if_any: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Score a stock/Wikimedia candidate against entity + region + narration terms and negative blocklist.
+    """Score a stock/Wikimedia candidate against entity + region + narration terms,
+    dynamic negative blocklist, and optional per-beat `must_include_any` / `reject_if_any`.
 
     Returns:
       {
@@ -458,39 +470,59 @@ def evaluate_media_candidate(
     cand_tokens = set(_tokens(cand_norm))
 
     blocklist = build_topic_blocklist(f"{proper_name} {country_or_region} {query} {narration}")
+    if isinstance(reject_if_any, list):
+        for term in reject_if_any:
+            t_clean = re.sub(r"\s+", " ", str(term or "").strip().lower())
+            if t_clean and len(t_clean) >= 2:
+                blocklist.add(t_clean)
+
     for bad in blocklist:
-        if " " in bad:
-            if bad in cand_norm:
-                return {
-                    "accepted": False,
-                    "score": -100.0,
-                    "reason": f"Blocked off-topic term '{bad}'",
-                    "matched_terms": [],
-                }
-        else:
-            if re.search(rf"\b{re.escape(bad)}\b", cand_norm):
-                return {
-                    "accepted": False,
-                    "score": -100.0,
-                    "reason": f"Blocked off-topic term '{bad}'",
-                    "matched_terms": [],
-                }
+        if _term_matches_normalized(bad, cand_norm):
+            return {
+                "accepted": False,
+                "score": -100.0,
+                "reason": f"Blocked off-topic term '{bad}'",
+                "matched_terms": [],
+            }
 
     score = 0.0
     matched: list[str] = []
 
     pname_l = re.sub(r"\s+", " ", str(proper_name or "").strip().lower())
     pname_norm = re.sub(r"[^a-z0-9]+", " ", _fold_ascii(pname_l)).strip()
+    exact_entity_match = False
     if pname_l:
         if pname_l in cand_low or (pname_norm and pname_norm in cand_norm):
             score += 10.0
             matched.append(proper_name)
+            exact_entity_match = True
         else:
             p_tokens = _distinctive_tokens(pname_l)
             p_hits = sorted(p_tokens & cand_tokens)
             if p_hits:
                 score += 3.5 * len(p_hits)
                 matched.extend(p_hits)
+
+    # Enforce per-beat literal visual guard (`must_include_any`), allowing verified exact entity matches through
+    clean_must = [
+        str(t).strip().lower()
+        for t in (must_include_any or [])
+        if str(t or "").strip() and len(str(t).strip()) >= 2
+    ]
+    if clean_must:
+        must_hits = [t for t in clean_must if _term_matches_normalized(t, cand_norm)]
+        if must_hits:
+            score += min(4.0, 2.0 * len(must_hits))
+            for mh in must_hits[:3]:
+                if mh not in matched:
+                    matched.append(mh)
+        elif not exact_entity_match:
+            return {
+                "accepted": False,
+                "score": 0.0,
+                "reason": f"Missing required visual keyword (must_include_any: {clean_must[:5]})",
+                "matched_terms": matched,
+            }
 
     region_l = str(country_or_region or "").strip().lower()
     if region_l:

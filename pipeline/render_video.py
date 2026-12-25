@@ -12,11 +12,14 @@ Features:
 2. Audio Mixing & Voiceover:
    - Edge-TTS narration generated FIRST with exact probed duration (ffprobe) & synced SRT cues per scene
    - Loads mood-matched instrumental loop from ./assets/music/ (or synthesizes gentle mood bed if empty)
-   - Loops music to full length and ducks to ~16% (-16 dB) with sidechain compression below narrator
-3. Anti-Static Video Assembly (FFmpeg, 1280x720 or 1920x1080 @ 30fps):
-   - VIDEO clips: scale/crop to fill 16:9, muted original audio, trim/loop to exact narration duration
-   - PHOTO assets: smooth zoompan (1%-2% gentle zoom or horizontal pan) + subtle dark vignette
-   - Brief crossfades (chunked for large scene counts), crisp burned-in subtitles, clean chapter/rank title cards
+   - Loads mood-matched instrumental loop from ./assets/music/ (or synthesizes gentle mood bed if empty)
+   - Loops music to full length with sidechain compression ducking below narrator + chapter transition whoosh/riser SFX
+   - Finishes with loudnorm=I=-16:TP=-1.5:LRA=11 resampled to 48kHz stereo
+3. Anti-Static Documentary Video Assembly (FFmpeg, 1280x720 or 1920x1080 @ 30fps, yuv420p):
+   - VIDEO clips: normalized scale/crop to fill 16:9 @ 30fps yuv420p, muted original audio
+   - PHOTO / AI fallback assets: smooth Ken Burns zoompan (1.0x -> 1.08x gentle zoom or pan)
+   - Smooth xfade transitions (fade 0.4s intra-chapter, fadeblack 0.6s on new chapters) with exact offset math
+   - Chapter lower-thirds (3.5s fade-in/out with dark translucent box) & unified documentary grade (eq + vignette)
    - Outputs ./output/video.mp4 and ./output/credits.txt (plus captions.srt, chapters.json, result.json)
 """
 
@@ -56,7 +59,7 @@ from longform_qa import (  # noqa: E402
 )
 
 ALLOWED_MOTIONS = ("zoom_in", "zoom_out", "pan_left", "pan_right")
-ALLOWED_TRANSITIONS = ("fade", "dissolve", "wipeleft", "smoothup", "cut")
+ALLOWED_TRANSITIONS = ("fade", "fadeblack", "dissolve", "wipeleft", "smoothup", "cut")
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".ogg"}
@@ -65,6 +68,15 @@ HTTP_TIMEOUT: tuple[int, int] = (10, 30)
 FPS = 30
 XFADE_BATCH_SIZE = 6
 SFX_VOLUME = 0.22
+TRANSITION_SFX_VOLUME = 0.32
+INTRA_CHAPTER_XFADE = "fade"
+INTRA_CHAPTER_XFADE_SEC = 0.4
+CHAPTER_XFADE = "fadeblack"
+CHAPTER_XFADE_SEC = 0.6
+CHAPTER_LOWER_THIRD_SEC = 3.5
+KEN_BURNS_MAX_ZOOM = 1.08
+DOC_COLOR_GRADE_FILTER = "eq=contrast=1.06:saturation=1.08,vignette=PI/5"
+TARGET_LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
 
 _pexels_circuit_open = False
 _pixabay_circuit_open = False
@@ -346,6 +358,8 @@ def _try_pexels_video(
     proper_name: str = "",
     country_or_region: str = "",
     narration: str = "",
+    must_include_any: list[str] | None = None,
+    reject_if_any: list[str] | None = None,
 ) -> dict[str, Any] | None:
     if not api_key or _pexels_circuit_open:
         return None
@@ -390,6 +404,8 @@ def _try_pexels_video(
             query=query,
             narration=narration,
             source="pexels",
+            must_include_any=must_include_any,
+            reject_if_any=reject_if_any,
         )
         if not ev["accepted"]:
             log(f"  [filter] Rejected pexels video {vid_id}: {ev['reason']}")
@@ -431,6 +447,8 @@ def _try_pexels_photo(
     proper_name: str = "",
     country_or_region: str = "",
     narration: str = "",
+    must_include_any: list[str] | None = None,
+    reject_if_any: list[str] | None = None,
 ) -> dict[str, Any] | None:
     if not api_key or _pexels_circuit_open:
         return None
@@ -468,6 +486,8 @@ def _try_pexels_photo(
             query=query,
             narration=narration,
             source="pexels",
+            must_include_any=must_include_any,
+            reject_if_any=reject_if_any,
         )
         if not ev["accepted"]:
             log(f"  [filter] Rejected pexels photo {pid}: {ev['reason']}")
@@ -509,6 +529,8 @@ def _try_pixabay_video(
     proper_name: str = "",
     country_or_region: str = "",
     narration: str = "",
+    must_include_any: list[str] | None = None,
+    reject_if_any: list[str] | None = None,
 ) -> dict[str, Any] | None:
     if not api_key or _pixabay_circuit_open:
         return None
@@ -549,6 +571,8 @@ def _try_pixabay_video(
             query=query,
             narration=narration,
             source="pixabay",
+            must_include_any=must_include_any,
+            reject_if_any=reject_if_any,
         )
         if not ev["accepted"]:
             log(f"  [filter] Rejected pixabay video {vid_id} ({tags[:40]}): {ev['reason']}")
@@ -590,6 +614,8 @@ def _try_pixabay_photo(
     proper_name: str = "",
     country_or_region: str = "",
     narration: str = "",
+    must_include_any: list[str] | None = None,
+    reject_if_any: list[str] | None = None,
 ) -> dict[str, Any] | None:
     if not api_key or _pixabay_circuit_open:
         return None
@@ -632,6 +658,8 @@ def _try_pixabay_photo(
             query=query,
             narration=narration,
             source="pixabay",
+            must_include_any=must_include_any,
+            reject_if_any=reject_if_any,
         )
         if not ev["accepted"]:
             log(f"  [filter] Rejected pixabay photo {pid} ({tags[:40]}): {ev['reason']}")
@@ -672,6 +700,8 @@ def _try_wikimedia_photo(
     proper_name: str = "",
     country_or_region: str = "",
     narration: str = "",
+    must_include_any: list[str] | None = None,
+    reject_if_any: list[str] | None = None,
 ) -> dict[str, Any] | None:
     ck = f"wikimedia:{query.lower()}"
     data = _cached_get_json(
@@ -735,6 +765,8 @@ def _try_wikimedia_photo(
             query=query,
             narration=narration,
             source="wikimedia",
+            must_include_any=must_include_any,
+            reject_if_any=reject_if_any,
         )
         if not ev["accepted"]:
             log(f"  [filter] Rejected wikimedia '{title[:48]}': {ev['reason']}")
@@ -791,12 +823,15 @@ def fetch_scene_media(
     beat_number: int = 1,
     target_height: int = 1080,
     font_path: str | None = None,
+    must_include_any: list[str] | None = None,
+    reject_if_any: list[str] | None = None,
+    stock_queries: list[str] | None = None,
 ) -> dict[str, Any] | None:
     """
     Grounded copyright-safe media resolver with negative topic filtering:
       - When `proper_name` is set (named real-world place/entity), prioritizes Wikimedia Commons
-        FIRST, then scored Pexels/Pixabay candidates passing relevance + blocklist checks.
-      - Never accepts unrelated stock visuals (e.g., COVID/pills/medical on wildlife/island beats).
+        FIRST, then scored Pexels/Pixabay candidates passing relevance + blocklist + `must_include_any` / `reject_if_any`.
+      - Never accepts unrelated stock visuals (e.g., COVID/pills/medical/fruit/autumn leaves).
       - If no verified match passes the gate, renders a clean labeled map/coordinate fallback
         card (`source='map_card'`) with Ken Burns motion rather than attaching a random clip.
     """
@@ -806,31 +841,33 @@ def fetch_scene_media(
         if country_or_region:
             candidate_qs.append(f"{proper_name} {country_or_region}".strip())
         candidate_qs.append(proper_name.strip())
+    if isinstance(stock_queries, list):
+        candidate_qs.extend(str(x).strip() for x in stock_queries if str(x).strip())
     if isinstance(search_queries, list):
         candidate_qs.extend(str(x).strip() for x in search_queries if str(x).strip())
     candidate_qs.extend([exact_query.strip(), broad_query.strip()])
     for q in candidate_qs:
         if q and q.lower() not in {x.lower() for x in queries}:
             queries.append(q)
-    queries = queries[:5]
+    queries = queries[:6]
 
     mode = str(visual_mode or "video_preferred").strip().lower()
     if proper_name or mode == "photo_motion":
         # Named real-world places: Wikimedia Commons FIRST for geographic accuracy
         tier_plan = (
-            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
-            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
-            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
-            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration),
-            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
+            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
         )
     else:
         tier_plan = (
-            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration),
-            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
-            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
-            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
-            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration),
+            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
         )
 
     for finder in tier_plan:
@@ -1459,10 +1496,14 @@ def select_background_music(
 # ---------------------------------------------------------------------------
 
 def build_photo_zoompan_filter(motion: str, duration_sec: float, width: int, height: int) -> str:
-    """Anti-jitter Ken Burns motion: upscale ~1.33x (2560x1440 for 1080p) before zoompan, subtle 1-2% smoothstep ease, vignette."""
+    """Anti-jitter Ken Burns motion (1.0x -> 1.08x): upscale ~1.33x before zoompan with smoothstep easing.
+
+    Vignette & color grading are applied once at final assembly so still images and stock video match uniformly.
+    """
     frames = max(FPS, int(round(duration_sec * FPS)))
     denom = max(1, frames - 1)
-    # 1.33x canvas (2560x1440 for 1080p) stays silky-smooth for a 2% zoom while >2x faster than 4K on CI CPUs
+    zoom_delta = KEN_BURNS_MAX_ZOOM - 1.0  # 0.08 (1.0x <-> 1.08x)
+    # 1.33x canvas (2560x1440 for 1080p) keeps 8% zoom smooth while staying fast on CPU runners
     sw = max(2560, int(round(width * 1.33 / 2)) * 2)
     sh = max(1440, int(round(height * 1.33 / 2)) * 2)
     # Cubic smoothstep ease curve on frame index `on`: p*p*(3 - 2*p)
@@ -1471,31 +1512,92 @@ def build_photo_zoompan_filter(motion: str, duration_sec: float, width: int, hei
 
     if motion == "zoom_out":
         zp = (
-            f"zoompan=z='1.02-0.02*{ease}':"
+            f"zoompan=z='{KEN_BURNS_MAX_ZOOM:.2f}-{zoom_delta:.2f}*{ease}':"
             "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
     elif motion == "pan_left":
         zp = (
-            "zoompan=z='1.02':"
+            f"zoompan=z='{KEN_BURNS_MAX_ZOOM:.2f}':"
             f"x='(iw-iw/zoom)*(1-{ease})':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
     elif motion == "pan_right":
         zp = (
-            "zoompan=z='1.02':"
+            f"zoompan=z='{KEN_BURNS_MAX_ZOOM:.2f}':"
             f"x='(iw-iw/zoom)*{ease}':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
-    else:  # zoom_in (subtle 0% -> 2% documentary push)
+    else:  # zoom_in (smooth 1.0x -> 1.08x documentary push)
         zp = (
-            f"zoompan=z='1.0+0.02*{ease}':"
+            f"zoompan=z='1.0+{zoom_delta:.2f}*{ease}':"
             "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
     return (
         f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=bicubic,"
-        f"crop={sw}:{sh},{zp},setsar=1,vignette=PI/5,format=yuv420p"
+        f"crop={sw}:{sh},{zp},fps={FPS},setsar=1,format=yuv420p"
+    )
+
+
+def format_chapter_lower_third(
+    chapter_number: int,
+    chapter_title: str,
+    country_or_region: str = "",
+    proper_name: str = "",
+) -> str:
+    """Format a clean uppercase documentary chapter lower-third (e.g., '02. LAKE NYOS — CAMEROON')."""
+    base = str(chapter_title or proper_name or f"Chapter {chapter_number}").strip()
+    # Strip any leading "02." / "CH 02" prefix so we never duplicate chapter numbering
+    base = re.sub(r"^(?:CH(?:APTER)?\s*)?\d+\s*[.:—–-]\s*", "", base, flags=re.IGNORECASE).strip()
+    region = str(country_or_region or "").strip()
+    if region and region.lower() not in base.lower():
+        text = f"{base} — {region}"
+    else:
+        text = base
+    if chapter_number >= 1:
+        text = f"{chapter_number:02d}. {text}"
+    return text.upper()[:72]
+
+
+def _build_timed_lower_third_drawtext(
+    title_text: str,
+    start_sec: float,
+    display_sec: float,
+    font_path: str | None,
+    height: int = 1080,
+) -> str:
+    """Return a single drawtext filter showing a faded documentary lower-third with a dark translucent box."""
+    clean = str(title_text or "").strip()
+    if not clean or display_sec <= 0.4:
+        return ""
+    safe_font = escape_subtitles_path(Path(font_path)) if font_path else ""
+    font_arg = f"fontfile='{safe_font}':" if safe_font else ""
+    esc_text = escape_drawtext(clean)
+
+    st = max(0.0, float(start_sec))
+    dur = max(0.5, float(display_sec))
+    end = st + dur
+    fade_in = min(0.4, dur * 0.25)
+    fade_out = min(0.5, dur * 0.25)
+    fade_out_start = end - fade_out
+
+    # Escape commas inside FFmpeg expressions (`\,`) so filtergraph parser keeps them inside alpha/enable
+    alpha_expr = (
+        f"if(lt(t\\,{st + fade_in:.2f})\\,(t-{st:.2f})/{fade_in:.2f}\\,"
+        f"if(lt(t\\,{fade_out_start:.2f})\\,1\\,"
+        f"max(0\\,({end:.2f}-t)/{fade_out:.2f})))"
+    )
+    enable_expr = f"between(t\\,{st:.2f}\\,{end:.2f})"
+    font_size = max(22, int(round(height * 0.032)))  # ~35px @ 1080p, ~23px @ 720p
+    x_pos = max(36, int(round(height * 0.056)))      # ~60px @ 1080p
+    y_offset = max(120, int(round(height * 0.19)))   # Positioned cleanly above burned-in captions
+    border_w = max(10, int(round(height * 0.016)))   # ~17px @ 1080p
+
+    return (
+        f"drawtext={font_arg}text='{esc_text}':fontsize={font_size}:fontcolor=white:"
+        f"box=1:boxcolor=0x0B1120@0.76:boxborderw={border_w}:"
+        f"x={x_pos}:y=h-{y_offset}:alpha='{alpha_expr}':enable='{enable_expr}'"
     )
 
 
@@ -1505,29 +1607,133 @@ def build_chapter_card_filter(
     duration_sec: float,
     show_full_card: bool,
     font_path: str | None,
+    chapter_number: int = 0,
+    country_or_region: str = "",
+    height: int = 1080,
 ) -> str:
-    if not (chapter_label or chapter_title):
+    """Build a 3.5s faded documentary lower-third drawtext filter for a single scene segment."""
+    if not show_full_card or not (chapter_title or chapter_label):
         return ""
-    safe_font = escape_subtitles_path(Path(font_path)) if font_path else ""
-    font_arg = f"fontfile='{safe_font}':" if safe_font else ""
-    parts: list[str] = []
+    if chapter_number >= 1:
+        display_text = format_chapter_lower_third(chapter_number, chapter_title or chapter_label, country_or_region)
+    else:
+        lbl = str(chapter_label or "").strip()
+        ttl = str(chapter_title or "").strip()
+        display_text = f"{lbl} — {ttl}".strip(" —") if (lbl and ttl and lbl.lower() not in ttl.lower()) else (ttl or lbl)
+        display_text = display_text.upper()[:72]
+    card_dur = min(CHAPTER_LOWER_THIRD_SEC, max(1.0, duration_sec - 0.1))
+    return _build_timed_lower_third_drawtext(display_text, 0.0, card_dur, font_path, height=height)
 
-    if chapter_label:
-        lbl = escape_drawtext(chapter_label)
-        parts.append(
-            f"drawtext={font_arg}text='{lbl}':fontsize=34:fontcolor=white:"
-            "box=1:boxcolor=0xD97706@0.92:boxborderw=14:x=48:y=42"
-        )
-    if show_full_card and chapter_title:
-        ttl = escape_drawtext(chapter_title)
-        card_dur = min(3.4, max(1.8, duration_sec * 0.75))
-        enable_expr = f"between(t\\,0.15\\,{card_dur:.2f})"
-        x_pos = 168 if chapter_label else 48
-        parts.append(
-            f"drawtext={font_arg}text='{ttl}':fontsize=38:fontcolor=white:"
-            f"box=1:boxcolor=0x0F172A@0.78:boxborderw=16:x={x_pos}:y=40:enable={enable_expr}"
-        )
+
+def build_chapter_lower_thirds_chain(
+    lower_thirds: list[dict[str, Any]] | None,
+    font_path: str | None,
+    height: int = 1080,
+) -> str:
+    """Build chained drawtext filters for every chapter start timestamp on the final master timeline."""
+    if not lower_thirds:
+        return ""
+    parts: list[str] = []
+    for item in lower_thirds:
+        text = str(item.get("text") or "").strip()
+        if not text:
+            continue
+        start_s = max(0.0, float(item.get("start_sec") or 0.0))
+        disp_s = max(1.0, min(CHAPTER_LOWER_THIRD_SEC, float(item.get("duration_sec") or CHAPTER_LOWER_THIRD_SEC)))
+        flt = _build_timed_lower_third_drawtext(text, start_s, disp_s, font_path, height=height)
+        if flt:
+            parts.append(flt)
     return ",".join(parts)
+
+
+def ensure_chapter_transition_sfx(sfx_dir: Path, work_dir: Path) -> Path | None:
+    """Return local whoosh/riser SFX if available, or deterministically synthesize a subtle FFmpeg whoosh."""
+    if sfx_dir.is_dir():
+        for name in ("whoosh", "riser", "transition", "swoosh"):
+            for ext in (".wav", ".mp3", ".ogg", ".m4a"):
+                cand = sfx_dir / f"{name}{ext}"
+                if cand.is_file() and cand.stat().st_size > 1024 and _is_valid_audio_file(cand, min_duration=0.2):
+                    return cand
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    out_wav = ensure_confined(work_dir / "chapter_whoosh.wav", work_dir)
+    if out_wav.is_file() and _is_valid_audio_file(out_wav, min_duration=0.2):
+        return out_wav
+
+    # Deterministic, $0 offline documentary whoosh/riser: bandpassed pink noise + soft low-end swell
+    cmd = [
+        "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.55:duration=0.75:seed=42:sample_rate=48000",
+        "-f", "lavfi", "-i", "sine=frequency=95:duration=0.75:sample_rate=48000",
+        "-filter_complex",
+        (
+            "[0:a]bandpass=f=480:width_type=h:w=620,"
+            "afade=t=in:st=0:d=0.38:curve=esin,afade=t=out:st=0.38:d=0.37:curve=qsin,volume=0.55[n];"
+            "[1:a]lowpass=f=180,"
+            "afade=t=in:st=0:d=0.40:curve=esin,afade=t=out:st=0.40:d=0.35:curve=qsin,volume=0.30[s];"
+            "[n][s]amix=inputs=2:duration=first:normalize=0,"
+            "aformat=sample_fmts=s16:sample_rates=48000:channel_layouts=stereo[out]"
+        ),
+        "-map", "[out]",
+        str(out_wav),
+    ]
+    try:
+        run_ffmpeg(cmd, context="synth_chapter_whoosh")
+        return out_wav if _is_valid_audio_file(out_wav, min_duration=0.2) else None
+    except Exception as exc:
+        log(f"  [sfx] Failed to synthesize chapter whoosh ({str(exc)[:140]}); continuing without transition SFX.")
+        return None
+
+
+def compute_xfade_offsets(
+    durations: list[float],
+    transitions: list[str],
+    transition_durations: list[float] | None = None,
+    default_fade_sec: float = INTRA_CHAPTER_XFADE_SEC,
+) -> tuple[list[dict[str, Any]], float]:
+    """Compute exact, deterministic FFmpeg xfade offsets and final cumulative timeline duration.
+
+    `transitions[i]` and `transition_durations[i]` describe the transition *entering* clip `i` (i >= 1).
+    """
+    if not durations:
+        return [], 0.0
+    if len(durations) == 1:
+        return [], max(0.1, float(durations[0]))
+
+    cumulative = max(0.1, float(durations[0]))
+    steps: list[dict[str, Any]] = []
+    for idx in range(1, len(durations)):
+        clip_dur = max(0.1, float(durations[idx]))
+        trans = str(transitions[idx] if idx < len(transitions) else INTRA_CHAPTER_XFADE).lower()
+        req_fade = (
+            float(transition_durations[idx])
+            if transition_durations and idx < len(transition_durations)
+            else (CHAPTER_XFADE_SEC if trans == CHAPTER_XFADE else default_fade_sec)
+        )
+        # Never let an xfade exceed 35% of either adjacent stream to guarantee valid FFmpeg offsets
+        safe_fade = min(max(0.0, req_fade), max(0.0, min(cumulative, clip_dur) * 0.35))
+        if trans == "cut" or safe_fade < 0.08:
+            steps.append({
+                "index": idx,
+                "transition": "cut",
+                "duration": 0.0,
+                "offset": round(cumulative, 3),
+                "cumulative_after": round(cumulative + clip_dur, 3),
+            })
+            cumulative += clip_dur
+        else:
+            xf = trans if trans in ("fade", "fadeblack", "dissolve", "wipeleft", "smoothup") else INTRA_CHAPTER_XFADE
+            offset = max(0.05, cumulative - safe_fade)
+            new_cum = cumulative + clip_dur - safe_fade
+            steps.append({
+                "index": idx,
+                "transition": xf,
+                "duration": round(safe_fade, 3),
+                "offset": round(offset, 3),
+                "cumulative_after": round(new_cum, 3),
+            })
+            cumulative = max(0.1, new_cum)
+    return steps, round(cumulative, 3)
 
 
 def render_scene_segment(
@@ -1545,15 +1751,26 @@ def render_scene_segment(
     show_full_card: bool,
     font_path: str | None,
     sfx_path: Path | None = None,
+    chapter_number: int = 0,
+    country_or_region: str = "",
 ) -> None:
-    """Normalize every scene to exact H.264/yuv420p/30fps/1920x1080 + 48kHz stereo AAC before stitching."""
+    """Normalize every scene to exact H.264/yuv420p/30fps/widthxheight + 48kHz stereo AAC before stitching."""
     total_dur = max(0.8, duration_sec + tail_pad_sec)
-    card_vf = build_chapter_card_filter(chapter_label, chapter_title, total_dur, show_full_card, font_path)
+    card_vf = build_chapter_card_filter(
+        chapter_label=chapter_label,
+        chapter_title=chapter_title,
+        duration_sec=total_dur,
+        show_full_card=show_full_card,
+        font_path=font_path,
+        chapter_number=chapter_number,
+        country_or_region=country_or_region,
+        height=height,
+    )
 
     if media_type == "video":
         base_vf = (
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
-            f"crop={width}:{height},fps={FPS},setsar=1,vignette=PI/6,format=yuv420p"
+            f"crop={width}:{height},fps={FPS},setsar=1,format=yuv420p"
         )
         input_args = ["-stream_loop", "-1", "-i", str(media_path)]
     else:
@@ -1586,7 +1803,7 @@ def render_scene_segment(
             str(out_mp4),
         ]
     else:
-        # Keep voiceover clean, 48kHz stereo fltp & level-consistent before final mix/sidechain/loudnorm=-14 pass
+        # Keep voiceover clean, 48kHz stereo fltp & level-consistent before final mix/sidechain/loudnorm=-16 pass
         af = f"{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS"
         cmd = [
             "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
@@ -1707,11 +1924,16 @@ def stitch_batch_xfade(
     transitions: list[str],
     out_mp4: Path,
     fade_sec: float,
-) -> None:
-    """Join normalized scenes using timebase-locked xfade dissolves or hard concat cuts."""
-    if len(scene_files) == 1:
+    transition_durations: list[float] | None = None,
+    dip_in_black: bool = False,
+    dip_out_black: bool = False,
+) -> dict[str, Any]:
+    """Join normalized scenes using timebase-locked xfade transitions (fade / fadeblack) or hard concat cuts."""
+    if len(scene_files) == 1 and not (dip_in_black or dip_out_black):
         shutil.copyfile(scene_files[0], out_mp4)
-        return
+        dur0 = _probe_stream_info(scene_files[0])["duration"]
+        return {"offsets": [], "total_duration": round(float(dur0), 3)}
+
     infos = [_probe_stream_info(p) for p in scene_files]
     durs = [float(meta["duration"]) for meta in infos]
     target_w = max(2, int(infos[0]["width"]) - (int(infos[0]["width"]) % 2))
@@ -1720,7 +1942,7 @@ def stitch_batch_xfade(
     for p in scene_files:
         inputs.extend(["-i", str(p)])
 
-    # Critical for FFmpeg 6/7: normalize dimensions (even), SAR, fps, pix_fmt, timebase, and 48kHz stereo audio
+    # Normalize dimensions (even), SAR, fps, pix_fmt, timebase, and 48kHz stereo audio
     # (with anullsrc fallback for silent clips) on EVERY input and AFTER every concat/xfade.
     v_in_norm = (
         f"scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
@@ -1739,25 +1961,41 @@ def stitch_batch_xfade(
                 f"{a_norm},asetpts=PTS-STARTPTS[in_a{i}]"
             )
 
+    steps, total_est = compute_xfade_offsets(
+        durations=durs,
+        transitions=transitions,
+        transition_durations=transition_durations,
+        default_fade_sec=fade_sec,
+    )
+
     cur_v = "[in_v0]"
     cur_a = "[in_a0]"
-    cumulative = durs[0]
-    for idx in range(1, len(scene_files)):
+    for step in steps:
+        idx = int(step["index"])
         nv = f"[v{idx}]"
         na = f"[a{idx}]"
-        trans = str(transitions[idx] if idx < len(transitions) else "fade").lower()
-        safe_fade = min(fade_sec, max(0.0, min(cumulative, durs[idx]) * 0.35))
-        if trans == "cut" or safe_fade < 0.08:
+        xf = str(step["transition"])
+        safe_fade = float(step["duration"])
+        offset = float(step["offset"])
+        if xf == "cut" or safe_fade < 0.08:
             parts.append(f"{cur_v}[in_v{idx}]concat=n=2:v=1:a=0,{v_norm}{nv}")
             parts.append(f"{cur_a}[in_a{idx}]concat=n=2:v=0:a=1,{a_norm},asetpts=PTS-STARTPTS{na}")
-            cumulative += durs[idx]
         else:
-            xf = trans if trans in ("fade", "dissolve", "wipeleft", "smoothup") else "fade"
-            offset = max(0.05, cumulative - safe_fade)
-            parts.append(f"{cur_v}[in_v{idx}]xfade=transition={xf}:duration={safe_fade:.2f}:offset={offset:.3f},{v_norm}{nv}")
-            parts.append(f"{cur_a}[in_a{idx}]acrossfade=d={safe_fade:.2f},{a_norm},asetpts=PTS-STARTPTS{na}")
-            cumulative += max(0.1, durs[idx] - safe_fade)
+            parts.append(
+                f"{cur_v}[in_v{idx}]xfade=transition={xf}:duration={safe_fade:.3f}:offset={offset:.3f},{v_norm}{nv}"
+            )
+            parts.append(f"{cur_a}[in_a{idx}]acrossfade=d={safe_fade:.3f},{a_norm},asetpts=PTS-STARTPTS{na}")
         cur_v, cur_a = nv, na
+
+    # Optional dip-to-black at chunk edges when a chunk split lands on a chapter boundary
+    edge_fades: list[str] = []
+    if dip_in_black and total_est > 0.6:
+        edge_fades.append("fade=t=in:st=0:d=0.30")
+    if dip_out_black and total_est > 0.6:
+        edge_fades.append(f"fade=t=out:st={max(0.05, total_est - 0.30):.3f}:d=0.30")
+    if edge_fades:
+        parts.append(f"{cur_v}{','.join(edge_fades)},{v_norm}[vfinal]")
+        cur_v = "[vfinal]"
 
     run_ffmpeg(
         [
@@ -1772,6 +2010,7 @@ def stitch_batch_xfade(
         ],
         context=f"stitch_batch({out_mp4.name})",
     )
+    return {"offsets": steps, "total_duration": round(float(probe_duration(out_mp4)), 3)}
 
 
 def _fallback_hard_cut_stitch(batch: list[Path], out_mp4: Path, work_dir: Path) -> None:
@@ -1784,31 +2023,105 @@ def _fallback_hard_cut_stitch(batch: list[Path], out_mp4: Path, work_dir: Path) 
         _concat_demuxer_copy(batch, out_mp4, work_dir)
 
 
+def _plan_xfade_chunks(
+    total_scenes: int,
+    transitions: list[str],
+    max_batch: int = XFADE_BATCH_SIZE,
+) -> list[tuple[int, int]]:
+    """Split scenes into chunks of <= max_batch, preferring not to break right on a fadeblack chapter boundary."""
+    chunks: list[tuple[int, int]] = []
+    start = 0
+    while start < total_scenes:
+        end = min(total_scenes, start + max_batch)
+        if end < total_scenes and end - start > 2:
+            if str(transitions[end] if end < len(transitions) else "").lower() == CHAPTER_XFADE:
+                end -= 1
+        chunks.append((start, end))
+        start = end
+    return chunks
+
+
 def stitch_all_scenes(
     scene_files: list[Path],
     transitions: list[str],
     work_dir: Path,
     out_mp4: Path,
-    fade_sec: float,
-) -> None:
-    if len(scene_files) <= XFADE_BATCH_SIZE:
+    fade_sec: float = INTRA_CHAPTER_XFADE_SEC,
+    transition_durations: list[float] | None = None,
+) -> dict[str, Any]:
+    """Stitch all scenes with chunked xfade math and return exact measured transition offsets on the master timeline."""
+    n = len(scene_files)
+    t_durs = transition_durations or [
+        CHAPTER_XFADE_SEC if str(t).lower() == CHAPTER_XFADE else fade_sec
+        for t in transitions
+    ]
+
+    if n <= XFADE_BATCH_SIZE:
         try:
-            stitch_batch_xfade(scene_files, transitions, out_mp4, fade_sec)
+            meta = stitch_batch_xfade(scene_files, transitions, out_mp4, fade_sec, transition_durations=t_durs)
+            return {"total_duration": meta["total_duration"], "offsets": meta["offsets"]}
         except Exception as exc:
             log(f"  [stitch fallback] xfade batch failed ({str(exc)[:220]}); falling back to hard-cut concat pass...")
             _fallback_hard_cut_stitch(scene_files, out_mp4, work_dir)
-        return
+            durs = [float(_probe_stream_info(p)["duration"]) for p in scene_files]
+            fb_steps, total_fb = compute_xfade_offsets(durs, ["cut"] * n, [0.0] * n, 0.0)
+            return {"total_duration": total_fb, "offsets": fb_steps}
 
+    chunk_ranges = _plan_xfade_chunks(n, transitions, XFADE_BATCH_SIZE)
     chunks: list[Path] = []
-    for i in range(0, len(scene_files), XFADE_BATCH_SIZE):
-        batch = scene_files[i:i + XFADE_BATCH_SIZE]
-        batch_tr = transitions[i:i + XFADE_BATCH_SIZE]
-        chunk_out = ensure_confined(work_dir / f"chunk_{i // XFADE_BATCH_SIZE:02d}.mp4", work_dir)
+    all_offsets: list[dict[str, Any]] = []
+    base_offset = 0.0
+
+    for c_idx, (s_idx, e_idx) in enumerate(chunk_ranges):
+        batch = scene_files[s_idx:e_idx]
+        batch_tr = transitions[s_idx:e_idx]
+        batch_td = t_durs[s_idx:e_idx]
+        chunk_out = ensure_confined(work_dir / f"chunk_{c_idx:02d}.mp4", work_dir)
+        dip_in = c_idx > 0 and str(transitions[s_idx] if s_idx < n else "").lower() == CHAPTER_XFADE
+        dip_out = e_idx < n and str(transitions[e_idx] if e_idx < n else "").lower() == CHAPTER_XFADE
+
+        if c_idx > 0:
+            all_offsets.append({
+                "index": s_idx,
+                "transition": str(transitions[s_idx] if s_idx < n else "cut").lower(),
+                "duration": 0.6 if dip_in else 0.0,
+                "offset": round(max(0.0, base_offset - (0.3 if dip_in else 0.0)), 3),
+                "cumulative_after": round(base_offset, 3),
+            })
+
         try:
-            stitch_batch_xfade(batch, batch_tr, chunk_out, fade_sec)
+            meta = stitch_batch_xfade(
+                batch,
+                batch_tr,
+                chunk_out,
+                fade_sec,
+                transition_durations=batch_td,
+                dip_in_black=dip_in,
+                dip_out_black=dip_out,
+            )
+            for st in meta["offsets"]:
+                all_offsets.append({
+                    "index": s_idx + int(st["index"]),
+                    "transition": st["transition"],
+                    "duration": st["duration"],
+                    "offset": round(base_offset + float(st["offset"]), 3),
+                    "cumulative_after": round(base_offset + float(st["cumulative_after"]), 3),
+                })
+            base_offset += float(meta["total_duration"])
         except Exception as exc:
             log(f"  [stitch fallback] {chunk_out.name} xfade failed ({str(exc)[:220]}); falling back to hard-cut concat...")
             _fallback_hard_cut_stitch(batch, chunk_out, work_dir)
+            durs = [float(_probe_stream_info(p)["duration"]) for p in batch]
+            fb_steps, fb_dur = compute_xfade_offsets(durs, ["cut"] * len(batch), [0.0] * len(batch), 0.0)
+            for st in fb_steps:
+                all_offsets.append({
+                    "index": s_idx + int(st["index"]),
+                    "transition": st["transition"],
+                    "duration": st["duration"],
+                    "offset": round(base_offset + float(st["offset"]), 3),
+                    "cumulative_after": round(base_offset + float(st["cumulative_after"]), 3),
+                })
+            base_offset += fb_dur
         chunks.append(chunk_out)
 
     concat_txt = ensure_confined(work_dir / "concat_list.txt", work_dir)
@@ -1824,6 +2137,7 @@ def stitch_all_scenes(
         ],
         context="concat_chunks",
     )
+    return {"total_duration": round(float(probe_duration(out_mp4)), 3), "offsets": all_offsets}
 
 
 def build_subtitle_filter(sub_path: Path | None) -> str:
@@ -1847,57 +2161,127 @@ def finalize_with_subtitles_and_ducked_bgm(
     bgm_path: Path | None,
     bgm_volume: float,
     out_mp4: Path,
+    chapter_lower_thirds: list[dict[str, Any]] | None = None,
+    chapter_transition_times: list[float] | None = None,
+    transition_sfx_path: Path | None = None,
+    font_path: str | None = None,
+    apply_color_grade: bool = True,
 ) -> None:
-    """Burn .srt/.ass subtitles if present, loop BGM, gentle sidechain ducking, amix, and loudnorm=-14 (resampled to 48kHz) last."""
-    total_dur = probe_duration(stitched_mp4)
+    """Apply unified documentary color grade, chapter lower-thirds, burned-in subtitles,
+    sidechain-ducked BGM, chapter-transition whoosh/riser SFX, and loudnorm=-16 LUFS (48kHz stereo).
+    """
+    stream_meta = _probe_stream_info(stitched_mp4)
+    total_dur = max(0.5, float(stream_meta["duration"]))
+    height = int(stream_meta["height"])
     fade_out_start = max(0.5, total_dur - 3.0)
+
+    # Video chain: unified documentary grade FIRST, then crisp lower-thirds & subtitles on top
+    v_filters: list[str] = []
+    if apply_color_grade:
+        v_filters.append(DOC_COLOR_GRADE_FILTER)
+    lt_filter = build_chapter_lower_thirds_chain(chapter_lower_thirds, font_path=font_path, height=height)
+    if lt_filter:
+        v_filters.append(lt_filter)
     sub_filter = build_subtitle_filter(srt_path)
-    v_chain = f"[0:v]{sub_filter}[vout]" if sub_filter else "[0:v]null[vout]"
-    # Always normalize sample rate/format/layout before sidechaincompress/amix and AFTER loudnorm (loudnorm outputs 192kHz!).
+    if sub_filter:
+        v_filters.append(sub_filter)
+    v_chain = f"[0:v]{','.join(v_filters)}[vout]" if v_filters else "[0:v]null[vout]"
+
+    # Always normalize sample rate/format/layout before sidechaincompress/amix and AFTER loudnorm (loudnorm outputs 192kHz!)
     a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
-    post_loudnorm = "loudnorm=I=-14:TP=-1.5:LRA=11,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    post_loudnorm = f"{TARGET_LOUDNORM_FILTER},aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+
+    cmd: list[str] = ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", str(stitched_mp4)]
+    next_input_idx = 1
 
     use_bgm = bgm_path is not None and _is_valid_audio_file(bgm_path)
+    bgm_idx: int | None = None
     if use_bgm:
-        # Trim looped BGM to exact video length before gentle sidechain ducking and loudnorm=-14 LUFS
-        fc = (
-            f"{v_chain};"
-            f"[1:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
-            f"volume={bgm_volume:.3f},afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out_start:.2f}:d=3.0[bgm];"
-            f"[0:a]{a_norm},asetpts=PTS-STARTPTS,asplit=2[vo_main][vo_sc];"
-            "[bgm][vo_sc]sidechaincompress=threshold=0.04:ratio=2.8:attack=120:release=600:makeup=1[bgm_duck];"
-            f"[vo_main][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,{post_loudnorm}[aout]"
+        bgm_idx = next_input_idx
+        cmd.extend(["-stream_loop", "-1", "-i", str(bgm_path)])
+        next_input_idx += 1
+
+    valid_trans_times = sorted(
+        {
+            round(max(0.0, float(t)), 3)
+            for t in (chapter_transition_times or [])
+            if 0.0 <= float(t) < max(0.0, total_dur - 0.15)
+        }
+    )[:25]
+    use_sfx = (
+        transition_sfx_path is not None
+        and _is_valid_audio_file(transition_sfx_path, min_duration=0.15)
+        and bool(valid_trans_times)
+    )
+    sfx_idx: int | None = None
+    if use_sfx:
+        sfx_idx = next_input_idx
+        cmd.extend(["-i", str(transition_sfx_path)])
+        next_input_idx += 1
+
+    a_parts: list[str] = []
+    mix_labels: list[str] = []
+
+    if use_bgm and bgm_idx is not None:
+        # Split narration so sidechaincompress automatically ducks BGM whenever narrator speaks
+        a_parts.append(f"[0:a]{a_norm},asetpts=PTS-STARTPTS,asplit=2[vo_main][vo_sc]")
+        a_parts.append(
+            f"[{bgm_idx}:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+            f"volume={bgm_volume:.3f},afade=t=in:st=0:d=1.5,afade=t=out:st={fade_out_start:.2f}:d=3.0[bgm]"
         )
-        cmd = [
-            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-            "-i", str(stitched_mp4),
-            "-stream_loop", "-1", "-i", str(bgm_path),
-            "-t", f"{total_dur:.3f}",
-            "-filter_complex", fc,
-            "-map", "[vout]", "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", "0",
-            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
-            "-movflags", "+faststart",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-            str(out_mp4),
-        ]
+        a_parts.append(
+            "[bgm][vo_sc]sidechaincompress=threshold=0.04:ratio=2.8:attack=120:release=600:makeup=1[bgm_duck]"
+        )
+        mix_labels.extend(["[vo_main]", "[bgm_duck]"])
     else:
-        fc = f"{v_chain};[0:a]{a_norm},asetpts=PTS-STARTPTS,{post_loudnorm}[aout]"
-        cmd = [
-            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-            "-i", str(stitched_mp4),
-            "-filter_complex", fc,
-            "-map", "[vout]", "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", "0",
-            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
-            "-movflags", "+faststart",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-            str(out_mp4),
-        ]
+        a_parts.append(f"[0:a]{a_norm},asetpts=PTS-STARTPTS[vo_main]")
+        mix_labels.append("[vo_main]")
+
+    if use_sfx and sfx_idx is not None:
+        # Place a short whoosh/riser SFX right at every chapter transition timestamp via integer-ms adelay
+        n_cues = len(valid_trans_times)
+        if n_cues == 1:
+            split_labels = ["[sfx_raw0]"]
+            a_parts.append(f"[{sfx_idx}:a]{a_norm},volume={TRANSITION_SFX_VOLUME:.2f}[sfx_raw0]")
+        else:
+            split_labels = [f"[sfx_raw{i}]" for i in range(n_cues)]
+            a_parts.append(
+                f"[{sfx_idx}:a]{a_norm},volume={TRANSITION_SFX_VOLUME:.2f},asplit={n_cues}{''.join(split_labels)}"
+            )
+        for i, ts in enumerate(valid_trans_times):
+            delay_ms = max(0, int(round(max(0.0, ts - 0.15) * 1000)))
+            lbl = f"[sfx_cue{i}]"
+            a_parts.append(f"{split_labels[i]}adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{lbl}")
+            mix_labels.append(lbl)
+
+    if len(mix_labels) == 1:
+        a_parts.append(f"{mix_labels[0]}{post_loudnorm}[aout]")
+    else:
+        a_parts.append(
+            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=2:normalize=0,"
+            f"{post_loudnorm}[aout]"
+        )
+
+    fc = f"{v_chain};{';'.join(a_parts)}"
+    cmd.extend([
+        "-t", f"{total_dur:.3f}",
+        "-filter_complex", fc,
+        "-map", "[vout]", "-map", "[aout]",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", "0",
+        "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
+        "-movflags", "+faststart",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        str(out_mp4),
+    ])
+
     t0 = datetime.now(timezone.utc)
     run_ffmpeg(cmd, context="finalize_master")
     elapsed_fin = (datetime.now(timezone.utc) - t0).total_seconds()
-    log(f"Final master rendered in {elapsed_fin:.1f}s (duration={total_dur:.1f}s, preset=veryfast).")
+    log(
+        f"Final master rendered in {elapsed_fin:.1f}s "
+        f"(duration={total_dur:.1f}s, grade={apply_color_grade}, "
+        f"lower_thirds={len(chapter_lower_thirds or [])}, trans_sfx={len(valid_trans_times) if use_sfx else 0}, loudnorm=-16 LUFS)."
+    )
 
 
 def cleanup_temp_files(work_dir: Path, assets_dir: Path) -> None:
@@ -2127,7 +2511,8 @@ def main() -> int:
     parser.add_argument("--subtitles", default="", help="Optional external .srt or .ass subtitle file override")
     parser.add_argument("--voice", default=os.getenv("EDGE_TTS_VOICE", "en-US-AndrewMultilingualNeural"))
     parser.add_argument("--bgm-volume", type=float, default=float(os.getenv("BGM_VOLUME", "0.17")))
-    parser.add_argument("--xfade", type=float, default=float(os.getenv("XFADE_DURATION", "0.45")))
+    parser.add_argument("--xfade", type=float, default=float(os.getenv("XFADE_DURATION", str(INTRA_CHAPTER_XFADE_SEC))))
+    parser.add_argument("--chapter-xfade", type=float, default=float(os.getenv("CHAPTER_XFADE_DURATION", str(CHAPTER_XFADE_SEC))))
     parser.add_argument("--resolution", default="1920x1080", help="Output resolution: 1920x1080 (default) or 1280x720")
     parser.add_argument("--max-scenes", type=int, default=0, help="Limit render to first N scenes (0 = all)")
     parser.add_argument("--test-render", action="store_true", help="Fast smoke-test render on first 3 scenes")
@@ -2223,6 +2608,7 @@ def main() -> int:
     beat_timing_log: list[dict[str, Any]] = []
     rendered_files: list[Path] = []
     rendered_transitions: list[str] = []
+    rendered_transition_durs: list[float] = []
     all_cues: list[tuple[float, float, str]] = []
     seen_chapters: set[int] = set()
     elapsed_sec = 0.0
@@ -2275,6 +2661,9 @@ def main() -> int:
                 f"[{idx}/{total}] Grounded media lookup ({visual_mode}) "
                 f"entity='{proper_name or '-'}' exact='{exact_q}'..."
             )
+            must_include_any = sc.get("must_include_any") if isinstance(sc.get("must_include_any"), list) else None
+            reject_if_any = sc.get("reject_if_any") if isinstance(sc.get("reject_if_any"), list) else None
+            stock_queries = sc.get("stock_queries") if isinstance(sc.get("stock_queries"), list) else None
             media = fetch_scene_media(
                 exact_query=exact_q,
                 broad_query=broad_q,
@@ -2295,6 +2684,9 @@ def main() -> int:
                 beat_number=idx,
                 target_height=height,
                 font_path=font_path,
+                must_include_any=must_include_any,
+                reject_if_any=reject_if_any,
+                stock_queries=stock_queries,
             )
             if media is None:
                 media_manifest.append({
@@ -2333,19 +2725,28 @@ def main() -> int:
                 log(f"[{idx}/{total}] Mixing SFX cue '{sfx_tag}' -> {sfx_path.name}")
 
             pattern_interrupt = str(sc.get("pattern_interrupt") or "none").strip().lower()
+            next_is_new_chapter = (
+                idx < total
+                and int(scenes[idx].get("chapter_number") or 1) != ch_num
+                and int(scenes[idx].get("chapter_number") or 1) >= 1
+            )
             next_trans = (
-                str(scenes[idx].get("transition") or "fade").lower()
-                if idx < total
-                else "cut"
+                CHAPTER_XFADE
+                if next_is_new_chapter
+                else (str(scenes[idx].get("transition") or INTRA_CHAPTER_XFADE).lower() if idx < total else "cut")
             )
             silence_pad = 0.35 if pattern_interrupt == "brief_silence_before_reveal" else 0.0
-            tail_pad = (0.0 if next_trans == "cut" else args.xfade) + silence_pad
+            tail_pad = (
+                0.0
+                if next_trans == "cut"
+                else (args.chapter_xfade if next_is_new_chapter else args.xfade)
+            ) + silence_pad
             motion = (
                 "zoom_in"
                 if pattern_interrupt == "cut_to_close_up"
                 else str(sc.get("camera_motion") or ALLOWED_MOTIONS[(idx - 1) % len(ALLOWED_MOTIONS)])
             )
-            show_card = (is_new_chapter and ch_num >= 1) or pattern_interrupt == "chapter_card"
+            # Lower-thirds are applied once on the master timeline after color grading so text stays crisp
             render_scene_segment(
                 media_path=media["path"],
                 media_type=media["media_type"],
@@ -2358,17 +2759,25 @@ def main() -> int:
                 height=height,
                 chapter_label=ch_label,
                 chapter_title=ch_title,
-                show_full_card=show_card,
+                show_full_card=False,
                 font_path=font_path,
                 sfx_path=sfx_path,
+                chapter_number=ch_num,
+                country_or_region=country_or_region,
             )
             rendered_files.append(seg_path)
-            seg_trans = (
-                "cut"
-                if pattern_interrupt in ("cut_to_close_up", "hard_cut", "brief_silence_before_reveal")
-                else str(sc.get("transition") or "fade").lower()
-            )
+            if is_new_chapter and ch_num >= 1 and len(rendered_files) > 1:
+                seg_trans = CHAPTER_XFADE
+                seg_fade_dur = args.chapter_xfade
+            elif pattern_interrupt in ("cut_to_close_up", "hard_cut", "brief_silence_before_reveal"):
+                seg_trans = "cut"
+                seg_fade_dur = 0.0
+            else:
+                raw_t = str(sc.get("transition") or INTRA_CHAPTER_XFADE).lower()
+                seg_trans = INTRA_CHAPTER_XFADE if raw_t not in ("cut", "fade", "fadeblack", "dissolve", "wipeleft", "smoothup") else raw_t
+                seg_fade_dur = 0.0 if seg_trans == "cut" else args.xfade
             rendered_transitions.append(seg_trans)
+            rendered_transition_durs.append(seg_fade_dur)
             actual_seg_dur = probe_duration(seg_path)
             effective_dur = max(0.1, actual_seg_dur - tail_pad)
 
@@ -2377,8 +2786,10 @@ def main() -> int:
                 "chapter_number": ch_num,
                 "chapter_label": ch_label,
                 "chapter_title": ch_title,
+                "country_or_region": country_or_region,
                 "proper_name": proper_name,
                 "narration": narration,
+                "is_chapter_start": bool(is_new_chapter and ch_num >= 1),
                 "start_sec": elapsed_sec,
                 "duration_sec": effective_dur,
             })
@@ -2442,8 +2853,52 @@ def main() -> int:
             sub_to_burn = srt_path
 
         stitched_path = ensure_confined(work_dir / "stitched.mp4", out_dir)
-        print(f"Stitching {len(rendered_files)} normalized scenes ({width}x{height}@{FPS}fps)...")
-        stitch_all_scenes(rendered_files, rendered_transitions, work_dir, stitched_path, fade_sec=args.xfade)
+        print(
+            f"Stitching {len(rendered_files)} normalized scenes ({width}x{height}@{FPS}fps, "
+            f"fade={args.xfade:.2f}s / chapter fadeblack={args.chapter_xfade:.2f}s)..."
+        )
+        stitch_meta = stitch_all_scenes(
+            rendered_files,
+            rendered_transitions,
+            work_dir,
+            stitched_path,
+            fade_sec=args.xfade,
+            transition_durations=rendered_transition_durs,
+        )
+
+        # Build exact master-timeline timestamps for chapter transition SFX & 3.5s lower-thirds
+        offset_by_idx = {int(o["index"]): o for o in stitch_meta.get("offsets") or []}
+        chapter_transition_times: list[float] = []
+        chapter_lower_thirds: list[dict[str, Any]] = []
+        for seg_idx, item in enumerate(beat_timing_log):
+            if not item.get("is_chapter_start"):
+                continue
+            ch_n = int(item["chapter_number"])
+            if seg_idx > 0 and seg_idx in offset_by_idx:
+                off_entry = offset_by_idx[seg_idx]
+                trans_t = float(off_entry["offset"])
+                chapter_transition_times.append(trans_t)
+                lt_start = trans_t + (float(off_entry["duration"]) * 0.5)
+            else:
+                lt_start = float(item["start_sec"])
+            lt_text = format_chapter_lower_third(
+                chapter_number=ch_n,
+                chapter_title=str(item.get("chapter_title") or ""),
+                country_or_region=str(item.get("country_or_region") or ""),
+                proper_name=str(item.get("proper_name") or ""),
+            )
+            chapter_lower_thirds.append({
+                "chapter_number": ch_n,
+                "text": lt_text,
+                "start_sec": round(lt_start, 3),
+                "duration_sec": CHAPTER_LOWER_THIRD_SEC,
+            })
+
+        transition_sfx_path = (
+            ensure_chapter_transition_sfx(sfx_dir, work_dir)
+            if chapter_transition_times
+            else None
+        )
 
         bgm_path, music_credit = select_background_music(
             music_dir=music_dir,
@@ -2455,13 +2910,22 @@ def main() -> int:
             freesound_key=freesound_key,
         )
         final_video = ensure_confined(out_dir / "video.mp4", out_dir)
-        log(f"Burning subtitles ({sub_to_burn.name}) & mastering audio (loudnorm=-14 LUFS) -> {final_video.name}...")
+        log(
+            f"Finalizing master: color grade, {len(chapter_lower_thirds)} chapter lower-thirds, "
+            f"subtitles ({sub_to_burn.name}), sidechain BGM, {len(chapter_transition_times)} transition SFX, "
+            f"loudnorm=-16 LUFS -> {final_video.name}..."
+        )
         finalize_with_subtitles_and_ducked_bgm(
             stitched_mp4=stitched_path,
             srt_path=sub_to_burn,
             bgm_path=bgm_path,
             bgm_volume=max(0.05, min(0.30, args.bgm_volume)),
             out_mp4=final_video,
+            chapter_lower_thirds=chapter_lower_thirds,
+            chapter_transition_times=chapter_transition_times,
+            transition_sfx_path=transition_sfx_path,
+            font_path=font_path,
+            apply_color_grade=True,
         )
 
         final_duration_sec = probe_duration(final_video)

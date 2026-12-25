@@ -1040,6 +1040,348 @@ def _generate_script_by_chapter(
     }
 
 
+# ---------------------------------------------------------------------------
+# Stage 3: Documentary Copy Editor Pass (for edge-tts)
+# ---------------------------------------------------------------------------
+
+COPY_EDITOR_SYSTEM_INSTRUCTION = """You are a documentary copy editor preparing a script for text-to-speech (edge-tts).
+
+Review the JSON narration below and fix:
+1. Spelling and exact proper nouns (places, people, scientific terms). Never invent or swap words.
+2. Awkward phrases or typos so every sentence reads smoothly out loud.
+3. Add phonetic spacing or hyphens ONLY if a foreign proper noun is commonly mispronounced by TTS.
+4. Keep the exact same JSON structure, chapter count, and word count.
+
+Return ONLY valid JSON. No markdown fences, no commentary."""
+
+
+def _count_words(items: list[dict[str, Any]]) -> int:
+    return sum(len(str(b.get("narration") or "").split()) for b in items)
+
+
+def copy_edit_script_for_tts(
+    client: genai.Client,
+    script: dict[str, Any],
+    primary_model: str,
+) -> dict[str, Any]:
+    """Stage 3: Polish narration for edge-tts pronunciation & flow while preserving structure and word count."""
+    hook_beats = list(script.get("hook_beats") or [])
+    chapters = list(script.get("chapters") or [])
+    body_beats = list(script.get("beats") or [])
+    if not body_beats and not hook_beats:
+        return script
+
+    compact_payload = {
+        "title": script.get("title") or "",
+        "hook_beats": [
+            {"beat_number": i + 1, "narration": str(b.get("narration") or "")}
+            for i, b in enumerate(hook_beats)
+        ],
+        "chapters": [
+            {
+                "chapter_number": int(c.get("chapter_number") or i + 1),
+                "chapter_title": str(c.get("chapter_title") or ""),
+                "open_loop_bridge": str(c.get("open_loop_bridge") or ""),
+            }
+            for i, c in enumerate(chapters)
+        ],
+        "beats": [
+            {
+                "beat_number": i + 1,
+                "chapter_number": int(b.get("chapter_number") or 1),
+                "narration": str(b.get("narration") or ""),
+            }
+            for i, b in enumerate(body_beats)
+        ],
+    }
+
+    prompt = (
+        "You are a documentary copy editor preparing a script for text-to-speech (edge-tts).\n\n"
+        "Review the JSON narration below and fix:\n"
+        "1. Spelling and exact proper nouns (places, people, scientific terms). Never invent or swap words.\n"
+        "2. Awkward phrases or typos so every sentence reads smoothly out loud.\n"
+        "3. Add phonetic spacing or hyphens ONLY if a foreign proper noun is commonly mispronounced by TTS.\n"
+        "4. Keep the exact same JSON structure, chapter count, and word count.\n\n"
+        "Return ONLY valid JSON. No markdown fences, no commentary.\n\n"
+        f"Input JSON:\n{json.dumps(compact_payload, indent=2, ensure_ascii=False)}"
+    )
+
+    try:
+        raw_text = generate_content_with_fallback(
+            client,
+            prompt,
+            primary_model=primary_model,
+            system_instruction=COPY_EDITOR_SYSTEM_INSTRUCTION,
+            max_output_tokens=16384,
+        )
+        edited = parse_json_lenient(raw_text)
+    except Exception as exc:
+        print(f"Stage 3 copy-editor skipped due to error ({exc}); keeping Stage 2 script.", file=sys.stderr, flush=True)
+        return script
+
+    if not isinstance(edited, dict):
+        print("Stage 3 copy-editor returned non-object JSON; keeping Stage 2 script.", file=sys.stderr, flush=True)
+        return script
+
+    ed_hooks = edited.get("hook_beats")
+    ed_chapters = edited.get("chapters")
+    ed_beats = edited.get("beats")
+    if (
+        not isinstance(ed_hooks, list)
+        or not isinstance(ed_chapters, list)
+        or not isinstance(ed_beats, list)
+        or len(ed_hooks) != len(hook_beats)
+        or len(ed_chapters) != len(chapters)
+        or len(ed_beats) != len(body_beats)
+    ):
+        print(
+            "Stage 3 copy-editor changed structure/counts; keeping Stage 2 script to preserve entity lock.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return script
+
+    orig_words = _count_words(hook_beats) + _count_words(body_beats)
+    new_words = _count_words(ed_hooks) + _count_words(ed_beats)
+    if orig_words > 0 and not (0.80 <= (new_words / orig_words) <= 1.20):
+        print(
+            f"Stage 3 copy-editor drifted word count ({orig_words} -> {new_words}); keeping Stage 2 script.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return script
+
+    updated = dict(script)
+    new_hooks: list[dict[str, Any]] = []
+    for orig, ed in zip(hook_beats, ed_hooks):
+        item = dict(orig)
+        ed_nar = str(ed.get("narration") or "").strip() if isinstance(ed, dict) else ""
+        if ed_nar:
+            item["narration"] = ed_nar
+        new_hooks.append(item)
+
+    new_chapters: list[dict[str, Any]] = []
+    for orig, ed in zip(chapters, ed_chapters):
+        item = dict(orig)
+        if isinstance(ed, dict):
+            ed_title = str(ed.get("chapter_title") or "").strip()
+            ed_bridge = str(ed.get("open_loop_bridge") or "").strip()
+            if ed_title:
+                item["chapter_title"] = ed_title[:70]
+            if ed_bridge:
+                item["open_loop_bridge"] = ed_bridge[:180]
+        new_chapters.append(item)
+
+    new_body: list[dict[str, Any]] = []
+    for orig, ed in zip(body_beats, ed_beats):
+        item = dict(orig)
+        ed_nar = str(ed.get("narration") or "").strip() if isinstance(ed, dict) else ""
+        if ed_nar:
+            item["narration"] = ed_nar
+        new_body.append(item)
+
+    # Re-build combined render timeline (`scenes`) keeping exact numbering
+    new_scenes: list[dict[str, Any]] = []
+    for seq_idx, beat in enumerate([*new_hooks, *new_body], start=1):
+        item = dict(beat)
+        item["beat_number"] = seq_idx
+        item["scene_number"] = seq_idx
+        new_scenes.append(item)
+
+    updated["hook_beats"] = new_hooks
+    updated["chapters"] = new_chapters
+    updated["beats"] = new_body
+    updated["scenes"] = new_scenes
+    updated["hook"] = " ".join(hb["narration"] for hb in new_hooks[:3]).strip() or script.get("hook", "")
+    updated["tts_copy_edited"] = True
+    print(f"Stage 3 TTS copy-edit passed ({orig_words} -> {new_words} words, {len(new_chapters)} chapters).", flush=True)
+    return updated
+
+
+# ---------------------------------------------------------------------------
+# Stage 4: Literal Stock Footage Query Planner (Pixabay / Pexels guards)
+# ---------------------------------------------------------------------------
+
+STOCK_QUERY_SYSTEM_INSTRUCTION = """You are a video editor choosing stock footage queries for documentary scenes.
+Rules:
+- For every scene narration, generate 3 short, literal search queries (2-4 words each) for Pixabay/Pexels.
+- Use ONLY concrete, filmable nouns (e.g., "antarctica glacier ice", "deep ocean waves", "volcanic crater lake").
+- NEVER use abstract metaphors or words that trigger wrong stock (avoid "blood", "fall", "red", "apple", "fruit", "cells").
+- Include `must_include_any` (literal concrete visual keywords expected in matching clips/photos) and `reject_if_any` (negative keywords that catch wrong stock, e.g. ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay"]).
+Return ONLY valid JSON with no markdown fences and no commentary."""
+
+FORBIDDEN_QUERY_WORDS: frozenset[str] = frozenset({"blood", "fall", "red", "apple", "fruit", "cells"})
+STOCK_QUERY_BATCH_SIZE = 12
+
+
+def _normalize_query_plan(raw_plan: Any, fallback_exact: str = "", fallback_broad: str = "") -> dict[str, Any]:
+    plan = raw_plan if isinstance(raw_plan, dict) else {}
+    queries: list[str] = []
+    for q in (plan.get("queries") if isinstance(plan.get("queries"), list) else []):
+        words = re.findall(r"[A-Za-z0-9'-]+", str(q or ""))
+        filtered = [w for w in words if w.lower() not in FORBIDDEN_QUERY_WORDS]
+        if not filtered:
+            continue
+        cleaned = " ".join(filtered[:4]).strip()
+        if cleaned and cleaned.lower() not in {x.lower() for x in queries}:
+            queries.append(cleaned)
+    for fb in (fallback_exact, fallback_broad):
+        if len(queries) >= 3:
+            break
+        words = [w for w in re.findall(r"[A-Za-z0-9'-]+", str(fb or "")) if w.lower() not in FORBIDDEN_QUERY_WORDS]
+        cleaned = " ".join(words[:4]).strip()
+        if cleaned and cleaned.lower() not in {x.lower() for x in queries}:
+            queries.append(cleaned)
+
+    def _clean_terms(val: Any, limit: int = 10) -> list[str]:
+        out: list[str] = []
+        if isinstance(val, list):
+            for t in val:
+                ts = re.sub(r"\s+", " ", str(t or "").strip().lower())
+                if ts and len(ts) >= 2 and ts not in out:
+                    out.append(ts[:40])
+        return out[:limit]
+
+    must_any = _clean_terms(plan.get("must_include_any"), limit=8)
+    reject_any = _clean_terms(plan.get("reject_if_any"), limit=12)
+    return {
+        "queries": queries[:3],
+        "must_include_any": must_any,
+        "reject_if_any": reject_any,
+    }
+
+
+def plan_scene_stock_queries(
+    client: genai.Client,
+    narration: str,
+    primary_model: str = PRIMARY_MODEL,
+) -> dict[str, Any]:
+    """Single-scene literal stock footage query planner using exact documentary video editor rules."""
+    prompt = (
+        "You are a video editor choosing stock footage queries for a documentary scene.\n"
+        f'Scene narration: "{narration}"\n'
+        "Rules:\n"
+        "- Generate 3 short, literal search queries (2-4 words each) for Pixabay/Pexels.\n"
+        '- Use ONLY concrete, filmable nouns (e.g., "antarctica glacier ice", "deep ocean waves", "volcanic crater lake").\n'
+        '- NEVER use abstract metaphors or words that trigger wrong stock (avoid "blood", "fall", "red", "apple", "fruit", "cells").\n'
+        "- Return a JSON object with:\n"
+        '  {"queries": ["query 1", "query 2", "query 3"], '
+        '"must_include_any": ["glacier", "ice", "antarctica", "snow"], '
+        '"reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay"]}\n'
+        "Return ONLY valid JSON."
+    )
+    raw_text = generate_content_with_fallback(
+        client,
+        prompt,
+        primary_model=primary_model,
+        system_instruction=STOCK_QUERY_SYSTEM_INSTRUCTION,
+        max_output_tokens=1024,
+    )
+    return _normalize_query_plan(parse_json_lenient(raw_text))
+
+
+def plan_stock_queries_for_script(
+    client: genai.Client,
+    script: dict[str, Any],
+    primary_model: str = PRIMARY_MODEL,
+) -> dict[str, Any]:
+    """Stage 4: Attach literal filmable queries + must_include_any + reject_if_any to every scene.
+    Batches 12 scenes per Gemini call to stay fast and quota-safe inside GitHub Actions.
+    """
+    scenes = [dict(s) for s in (script.get("scenes") or []) if isinstance(s, dict)]
+    if not scenes:
+        return script
+
+    planned_by_idx: dict[int, dict[str, Any]] = {}
+    for start in range(0, len(scenes), STOCK_QUERY_BATCH_SIZE):
+        batch = scenes[start : start + STOCK_QUERY_BATCH_SIZE]
+        items_json = json.dumps(
+            [
+                {
+                    "beat_number": int(s.get("beat_number") or start + i + 1),
+                    "narration": str(s.get("narration") or ""),
+                }
+                for i, s in enumerate(batch)
+            ],
+            indent=2,
+            ensure_ascii=False,
+        )
+        prompt = (
+            "For EACH scene below, choose literal stock footage queries and keyword guards for Pixabay/Pexels.\n"
+            "Rules:\n"
+            "- Generate 3 short, literal search queries (2-4 words each) per scene.\n"
+            '- Use ONLY concrete, filmable nouns (e.g., "antarctica glacier ice", "deep ocean waves", "volcanic crater lake").\n'
+            '- NEVER use abstract metaphors or words that trigger wrong stock (avoid "blood", "fall", "red", "apple", "fruit", "cells").\n'
+            "- Return a JSON object ONLY:\n"
+            '  {"plans": [{"beat_number": 1, "queries": ["q1", "q2", "q3"], '
+            '"must_include_any": ["keyword1", "keyword2"], '
+            '"reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay"]}]}\n\n'
+            f"Scenes:\n{items_json}"
+        )
+        try:
+            raw_text = generate_content_with_fallback(
+                client,
+                prompt,
+                primary_model=primary_model,
+                system_instruction=STOCK_QUERY_SYSTEM_INSTRUCTION,
+                max_output_tokens=8192,
+            )
+            parsed = parse_json_lenient(raw_text)
+            plans = parsed.get("plans") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
+            if isinstance(plans, list):
+                for p in plans:
+                    if not isinstance(p, dict):
+                        continue
+                    bnum = int(p.get("beat_number") or 0)
+                    if bnum > 0:
+                        planned_by_idx[bnum] = p
+        except Exception as exc:
+            print(
+                f"Stage 4 batch query planning failed for beats {start + 1}-{start + len(batch)} ({exc}); falling back to existing queries.",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    def _apply_plan(beat: dict[str, Any], seq_num: int) -> dict[str, Any]:
+        updated_b = dict(beat)
+        raw_p = planned_by_idx.get(seq_num)
+        if not raw_p:
+            return updated_b
+        norm_p = _normalize_query_plan(
+            raw_p,
+            fallback_exact=str(beat.get("exact_query") or ""),
+            fallback_broad=str(beat.get("broad_query") or ""),
+        )
+        if norm_p["queries"]:
+            updated_b["stock_queries"] = norm_p["queries"]
+            existing_sq = list(beat.get("search_queries") or []) if isinstance(beat.get("search_queries"), list) else []
+            merged_sq: list[str] = []
+            # Keep exact entity queries first, then add literal filmable queries for stock search
+            for q in [*existing_sq, *norm_p["queries"]]:
+                qs = str(q or "").strip()
+                if qs and qs.lower() not in {x.lower() for x in merged_sq}:
+                    merged_sq.append(qs)
+            updated_b["search_queries"] = merged_sq[:6]
+            updated_b["exact_query"] = norm_p["queries"][0]
+            if len(norm_p["queries"]) > 1:
+                updated_b["broad_query"] = norm_p["queries"][1]
+        if norm_p["must_include_any"]:
+            updated_b["must_include_any"] = norm_p["must_include_any"]
+        if norm_p["reject_if_any"]:
+            updated_b["reject_if_any"] = norm_p["reject_if_any"]
+        return updated_b
+
+    new_scenes = [_apply_plan(s, int(s.get("beat_number") or i + 1)) for i, s in enumerate(scenes)]
+    hook_count = len(script.get("hook_beats") or [])
+    updated = dict(script)
+    updated["scenes"] = new_scenes
+    updated["hook_beats"] = new_scenes[:hook_count]
+    updated["beats"] = new_scenes[hook_count:]
+    applied = sum(1 for b in new_scenes if b.get("stock_queries"))
+    print(f"Stage 4 stock query planner enriched {applied}/{len(new_scenes)} beats.", flush=True)
+    return updated
+
+
 def generate_script(
     topic_or_niche: str,
     model: str = PRIMARY_MODEL,
@@ -1153,6 +1495,10 @@ def generate_script(
                 f"{validation['total_words']} total words, {validation['chapter_count']} chapters, 0 violations.",
                 flush=True,
             )
+            # Stage 3: TTS documentary copy-editor pass (edge-tts flow, spelling & foreign noun pronunciation)
+            script = copy_edit_script_for_tts(client, script, primary_model=model)
+            # Stage 4: Literal filmable stock query planner + must_include_any / reject_if_any guards
+            script = plan_stock_queries_for_script(client, script, primary_model=model)
             return script
 
         violations = validation["violations"]
