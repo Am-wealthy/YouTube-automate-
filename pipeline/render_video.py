@@ -57,6 +57,14 @@ from longform_qa import (  # noqa: E402
     render_map_coordinate_card,
     sanitize_chapter_title,
 )
+from media_fetcher import (  # noqa: E402
+    FLUXNOTE_MAX_PER_VIDEO,
+    MediaFallbackState,
+    build_scene_visual_prompt,
+    normalize_aspect_ratio,
+    resolve_ai_fallback,
+    tag_stock_asset,
+)
 
 ALLOWED_MOTIONS = ("zoom_in", "zoom_out", "pan_left", "pan_right")
 ALLOWED_TRANSITIONS = ("fade", "fadeblack", "dissolve", "wipeleft", "smoothup", "cut")
@@ -826,14 +834,20 @@ def fetch_scene_media(
     must_include_any: list[str] | None = None,
     reject_if_any: list[str] | None = None,
     stock_queries: list[str] | None = None,
+    aspect_ratio: str | None = None,
+    visual_prompt: str = "",
+    fallback_state: MediaFallbackState | None = None,
+    fluxnote_api_key: str | None = None,
 ) -> dict[str, Any] | None:
     """
-    Grounded copyright-safe media resolver with negative topic filtering:
-      - When `proper_name` is set (named real-world place/entity), prioritizes Wikimedia Commons
-        FIRST, then scored Pexels/Pixabay candidates passing relevance + blocklist + `must_include_any` / `reject_if_any`.
-      - Never accepts unrelated stock visuals (e.g., COVID/pills/medical/fruit/autumn leaves).
-      - If no verified match passes the gate, renders a clean labeled map/coordinate fallback
-        card (`source='map_card'`) with Ken Burns motion rather than attaching a random clip.
+    3-tier "stock-first, AI-fallback" media resolver with negative topic filtering:
+      1. Primary (`source: "stock"`): Wikimedia Commons / Pexels / Pixabay candidates passing
+         relevance + blocklist + `must_include_any` / `reject_if_any`.
+      2. Fallback 1 (`source: "fluxnote"`): FluxNote API when `FLUXNOTE_API_KEY` is set
+         (max 5 images/video; silent fallback on 401/403/429/error).
+      3. Fallback 2 (`source: "pollinations"`): Free no-key Pollinations.ai backstop
+         (`time.sleep(46)` rate-limit spacing; cached locally by prompt hash).
+      - Final safety net: clean labeled map/coordinate card (`source: "map_card"`) if offline/all fail.
     """
     queries: list[str] = []
     candidate_qs: list[str] = []
@@ -874,7 +888,29 @@ def fetch_scene_media(
         for q in queries:
             hit = finder(q)
             if hit:
-                return hit
+                return tag_stock_asset(hit)
+
+    # Tiers 2 & 3: FluxNote API (max 5/video, silent fallback) -> Pollinations.ai (46s rate limit)
+    ai_state = fallback_state or MediaFallbackState(
+        cache_dir=assets_dir / "ai_cache",
+        fluxnote_max=FLUXNOTE_MAX_PER_VIDEO,
+        _log_fn=log,
+    )
+    resolved_ar = normalize_aspect_ratio(aspect_ratio, width=target_width, height=target_height)
+    resolved_prompt = (visual_prompt or "").strip() or build_scene_visual_prompt(
+        exact_query=exact_query,
+        narration=narration,
+        proper_name=proper_name,
+        country_or_region=country_or_region,
+    )
+    ai_hit = resolve_ai_fallback(
+        prompt=resolved_prompt,
+        aspect_ratio=resolved_ar,
+        state=ai_state,
+        fluxnote_api_key=fluxnote_api_key,
+    )
+    if ai_hit is not None:
+        return ai_hit
 
     # Clean labeled map/coordinate fallback card (never random off-topic stock!)
     card_dir = (out_dir / "work" / "map_cards") if out_dir else (assets_dir / "map_cards")
@@ -2368,17 +2404,19 @@ def write_credits_file(
     else:
         lines.append("- None used.")
 
-    lines.extend(["", "MEDIA ASSET ATTRIBUTIONS (Wikimedia / Pexels / Pixabay / Map Cards):"])
+    lines.extend(["", "MEDIA ASSET ATTRIBUTIONS (stock / fluxnote / pollinations / map_card):"])
     if asset_credits:
         seen: set[str] = set()
         for item in asset_credits:
-            key = f"{item.get('source', '')}:{item.get('url', '')}:{item.get('title', '')}"
+            key = f"{item.get('source', '')}:{item.get('provider', '')}:{item.get('url', '')}:{item.get('title', '')}"
             if key in seen:
                 continue
             seen.add(key)
             src = item.get("source") or "media"
+            prov = item.get("provider") or ""
+            tag = f"{src}:{prov}" if (prov and prov != src) else src
             lines.append(
-                f"- [{src}] {item.get('title', 'Asset')} by {item.get('author', 'Unknown')} "
+                f"- [{tag}] {item.get('title', 'Asset')} by {item.get('author', 'Unknown')} "
                 f"({item.get('license', 'Free / CC')}) — {item.get('url', '')}"
             )
     else:
@@ -2602,6 +2640,13 @@ def main() -> int:
         raise RuntimeError("ffmpeg and ffprobe must be installed on PATH.")
 
     cache = ApiCache(assets_dir / "api_cache.json")
+    fluxnote_api_key = os.getenv("FLUXNOTE_API_KEY", "").strip()
+    aspect_ratio = normalize_aspect_ratio(width=width, height=height)
+    fallback_state = MediaFallbackState(
+        cache_dir=assets_dir / "ai_cache",
+        fluxnote_max=FLUXNOTE_MAX_PER_VIDEO,
+        _log_fn=log,
+    )
     used_keys: set[str] = set()
     asset_credits: list[dict[str, str]] = []
     media_manifest: list[dict[str, Any]] = []
@@ -2664,6 +2709,7 @@ def main() -> int:
             must_include_any = sc.get("must_include_any") if isinstance(sc.get("must_include_any"), list) else None
             reject_if_any = sc.get("reject_if_any") if isinstance(sc.get("reject_if_any"), list) else None
             stock_queries = sc.get("stock_queries") if isinstance(sc.get("stock_queries"), list) else None
+            scene_visual_prompt = str(sc.get("visual_prompt") or "").strip()
             media = fetch_scene_media(
                 exact_query=exact_q,
                 broad_query=broad_q,
@@ -2687,6 +2733,10 @@ def main() -> int:
                 must_include_any=must_include_any,
                 reject_if_any=reject_if_any,
                 stock_queries=stock_queries,
+                aspect_ratio=aspect_ratio,
+                visual_prompt=scene_visual_prompt,
+                fallback_state=fallback_state,
+                fluxnote_api_key=fluxnote_api_key,
             )
             if media is None:
                 media_manifest.append({
@@ -2715,7 +2765,12 @@ def main() -> int:
             if media.get("credit"):
                 asset_credits.append(media["credit"])
 
-            src_key = f"{media['source']}:{media['media_type']}"
+            prov = str(media.get("provider") or media["source"])
+            src_key = (
+                f"{media['source']}:{prov}:{media['media_type']}"
+                if prov != media["source"]
+                else f"{media['source']}:{media['media_type']}"
+            )
             source_stats[src_key] = source_stats.get(src_key, 0) + 1
             log(f"[{idx}/{total}] Using {src_key} (score={media.get('relevance_score', 0)}) -> {media['path'].name} ({dur:.1f}s)")
 
@@ -2802,6 +2857,7 @@ def main() -> int:
                 "start_sec": round(elapsed_sec, 2),
                 "duration_sec": round(effective_dur, 2),
                 "source": media["source"],
+                "provider": str(media.get("provider") or media["source"]),
                 "media_type": media["media_type"],
                 "source_url": str(media.get("source_url") or ""),
                 "license": str(media.get("license") or ""),
@@ -2969,11 +3025,14 @@ def main() -> int:
         desc_lines.extend(["", "Media Credits:"])
         seen_c: set[str] = set()
         for item in asset_credits:
-            ck = f"{item.get('source','')}:{item.get('title','')}"
+            src_lbl = str(item.get("source") or "media")
+            prov_lbl = str(item.get("provider") or "")
+            credit_tag = f"{src_lbl}/{prov_lbl}" if (prov_lbl and prov_lbl != src_lbl) else src_lbl
+            ck = f"{credit_tag}:{item.get('title','')}"
             if ck in seen_c:
                 continue
             seen_c.add(ck)
-            desc_lines.append(f"[{item.get('source','media')}] {item.get('title','')} — {item.get('author','')} ({item.get('license','')})")
+            desc_lines.append(f"[{credit_tag}] {item.get('title','')} — {item.get('author','')} ({item.get('license','')})")
             if len(seen_c) >= 25:
                 break
     full_description = "\n".join(desc_lines).strip()
