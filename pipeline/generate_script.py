@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -45,6 +46,11 @@ from longform_qa import (  # noqa: E402
 
 PRIMARY_MODEL = "gemini-helium"
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
+FALLBACK_MODELS: tuple[str, ...] = (
+    "gemini-3.5-flash-lite",
+    "gemini-4-hydrogen",
+    "gemini-4-neon",
+)
 ALLOWED_MOTIONS = ["zoom_in", "zoom_out", "pan_left", "pan_right"]
 ALLOWED_TRANSITIONS = ["fade", "dissolve", "wipeleft", "smoothup"]
 ALLOWED_PATTERN_INTERRUPTS = {
@@ -735,6 +741,20 @@ def save_past_title(history_path: Path, title: str) -> None:
     history_path.write_text(json.dumps(titles, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
+def _is_transient_gemini_error(err_s: str) -> bool:
+    upper = err_s.upper()
+    return (
+        "503" in err_s
+        or "429" in err_s
+        or "500" in err_s
+        or "UNAVAILABLE" in upper
+        or "RESOURCE_EXHAUSTED" in upper
+        or "OVERLOADED" in upper
+        or "DEADLINE_EXCEEDED" in upper
+        or "TIMEOUT" in upper
+    )
+
+
 def generate_content_with_fallback(
     client: genai.Client,
     contents: str,
@@ -743,48 +763,91 @@ def generate_content_with_fallback(
     system_instruction: str = SYSTEM_INSTRUCTION,
     max_output_tokens: int = 16384,
 ) -> str:
+    env_fallbacks = [
+        m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "").split(",") if m.strip()
+    ]
     models: list[str] = []
-    for m in (os.getenv("GEMINI_MODEL", "").strip(), primary_model, fallback_model):
+    for m in (
+        os.getenv("GEMINI_MODEL", "").strip(),
+        primary_model,
+        fallback_model,
+        *env_fallbacks,
+        *FALLBACK_MODELS,
+    ):
         if m and m not in models:
             models.append(m)
 
+    unavailable_models: set[str] = set()
     last_err: Exception | None = None
-    for model in models:
-        for attempt in range(1, 4):
-            try:
-                resp = client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system_instruction,
-                        response_mime_type="application/json",
-                        max_output_tokens=max_output_tokens,
-                    ),
-                )
-                candidates = getattr(resp, "candidates", None) or []
-                if candidates:
-                    finish_reason = str(getattr(candidates[0], "finish_reason", "") or "")
-                    if "MAX_TOKENS" in finish_reason.upper():
-                        print(
-                            f"Warning: Gemini '{model}' hit MAX_TOKENS (attempt {attempt}); output may be truncated.",
-                            file=sys.stderr,
-                        )
-                text = (resp.text or "").strip()
-                if text:
-                    return text
-            except Exception as exc:
-                last_err = exc
-                err_s = str(exc)
-                if "404" in err_s or "NOT_FOUND" in err_s.upper():
-                    print(f"Model '{model}' unavailable (404); trying next fallback...", file=sys.stderr)
-                    break
-                if ("429" in err_s or "503" in err_s or "RESOURCE_EXHAUSTED" in err_s.upper()) and attempt < 3:
-                    wait_s = 5 * (2 ** (attempt - 1))
-                    print(f"Gemini '{model}' transient error (attempt {attempt}); retrying in {wait_s}s...", file=sys.stderr)
-                    time.sleep(wait_s)
-                    continue
-                print(f"Gemini '{model}' error ({err_s[:160]}); trying next fallback...", file=sys.stderr)
+    saw_transient = False
+
+    # Up to 2 full sweeps across all candidate models so brief 503 demand spikes recover cleanly
+    for round_idx in range(1, 3):
+        if round_idx > 1:
+            if not saw_transient:
                 break
+            cooldown_s = 25 + random.uniform(0.0, 10.0)
+            print(
+                f"All Gemini models transiently busy (503/429); cooling down {cooldown_s:.0f}s before round {round_idx}/2...",
+                file=sys.stderr,
+                flush=True,
+            )
+            time.sleep(cooldown_s)
+            saw_transient = False
+
+        for model in models:
+            if model in unavailable_models:
+                continue
+            for attempt in range(1, 4):
+                try:
+                    resp = client.models.generate_content(
+                        model=model,
+                        contents=contents,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system_instruction,
+                            response_mime_type="application/json",
+                            max_output_tokens=max_output_tokens,
+                        ),
+                    )
+                    candidates = getattr(resp, "candidates", None) or []
+                    if candidates:
+                        finish_reason = str(getattr(candidates[0], "finish_reason", "") or "")
+                        if "MAX_TOKENS" in finish_reason.upper():
+                            print(
+                                f"Warning: Gemini '{model}' hit MAX_TOKENS (attempt {attempt}); output may be truncated.",
+                                file=sys.stderr,
+                            )
+                    text = (resp.text or "").strip()
+                    if text:
+                        return text
+                except Exception as exc:
+                    last_err = exc
+                    err_s = str(exc)
+                    if "404" in err_s or "NOT_FOUND" in err_s.upper():
+                        print(f"Model '{model}' unavailable (404); skipping for rest of call...", file=sys.stderr)
+                        unavailable_models.add(model)
+                        break
+                    if _is_transient_gemini_error(err_s):
+                        saw_transient = True
+                        if attempt < 3:
+                            wait_s = (6 * (2 ** (attempt - 1))) + random.uniform(0.5, 3.0)
+                            print(
+                                f"Gemini '{model}' transient error (round {round_idx}, attempt {attempt}/3); "
+                                f"retrying in {wait_s:.1f}s...",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                            time.sleep(wait_s)
+                            continue
+                        print(
+                            f"Gemini '{model}' still busy after 3 attempts; trying next fallback model...",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        break
+                    print(f"Gemini '{model}' error ({err_s[:160]}); trying next fallback...", file=sys.stderr)
+                    break
+
     raise RuntimeError(f"All Gemini models failed: {last_err}")
 
 
