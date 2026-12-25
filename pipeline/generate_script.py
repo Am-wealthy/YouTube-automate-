@@ -63,6 +63,7 @@ ALLOWED_PATTERN_INTERRUPTS = {
 }
 ALLOWED_SFX_TAGS = {
     "none",
+    "chapter_boom",
     "whoosh",
     "boom",
     "heartbeat",
@@ -73,6 +74,11 @@ ALLOWED_SFX_TAGS = {
     "stat_ping",
     "camera_click",
 }
+ALLOWED_MOODS: tuple[str, ...] = ("mysterious", "solemn", "eerie_arctic", "tense_disaster")
+MAX_AI_SCENES_PER_VIDEO = 6
+DEFAULT_REJECT_IF_ANY: tuple[str, ...] = (
+    "fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon",
+)
 LOCKED_NEGATIVE_PROMPT = "vocals, singing, lyrics, loud sudden drops, harsh drums, distorted bass"
 
 BANNED_OPENER_PATTERNS = (
@@ -128,67 +134,81 @@ Output valid JSON ONLY (no markdown fences, no commentary):
   ]
 }"""
 
-SYSTEM_INSTRUCTION = """You are an elite YouTube documentary scriptwriter and retention director. Write a script designed to keep viewers watching to the very last second—NOT an encyclopedia essay.
+SYSTEM_INSTRUCTION = """You are the Head Scriptwriter and Visual Director for my automated documentary YouTube channel.
 
-STRICT RETENTION, ENTITY-LOCK & ALIGNMENT RULES:
-1. Promise Confirmation & Cold Open (0:00-0:15):
-   - The FIRST sentence must immediately confirm the title's promise with a striking, concrete detail or tension.
-   - BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
-2. Conversational, Anti-AI Voice:
-   - Write short, punchy sentences meant to be spoken aloud (8-15 words each).
-   - Prefer concrete numbers, sensory details, and cause->effect over vague adjectives.
-   - BANNED filler words: "basically", "it is important to note", "delve", "nestled", "testament", "fascinating", "tapestry", "in today's world".
-3. STRICT ENTITY LOCK (NO GENERIC PLACEHOLDERS):
-   - When a locked `outline` is provided, cover EVERY single outline entry in exact order (count == N).
-   - Use the exact `proper_name` inside its own chapter narration (multiple times naturally).
-   - NEVER use generic placeholders anywhere in narration: "this Brazilian rock", "a Scottish island", "the island", "this island", "that island", "that place".
-   - Meet each entry's `target_words` budget (160-220 words per item across 12-16 punchy 4-7s beats) so the total documentary is truly long-form, never truncated.
-   - Keep every `chapter_title` factually faithful to that section's actual narration (never label an anthrax/sheep site as "radioactive").
-4. Open Loops (No Exit Points):
-   - Every section must end with a natural transition bridge that teases the next item or raises a new question so viewers don't leave between chapters.
-5. Strict Visual-to-Audio Alignment:
-   - Break the narration into short 4-7 second beats.
-   - Every single beat MUST pair directly with its own concrete `exact_query` and `broad_query` showing the exact noun/place/action being spoken at that moment.
-   - Do NOT repeat `chapter_label`, `chapter_title`, `country_or_region`, `coordinates_or_context`, or `search_queries` inside every beat (our pipeline attaches those from the locked outline automatically to keep JSON compact and clean).
-   - Set `visual_mode` to `"photo_motion"` for real named landmarks/archival geography or `"video_preferred"` for movement/atmosphere.
-6. Pacing & Pattern Interrupts:
-   - Include a `pattern_interrupt` cue every 3-4 beats ("cut_to_close_up", "brief_silence_before_reveal", "onscreen_stat_callout", "chapter_card", or "none").
-   - End on a crisp payoff/reflection that resolves the opening hook—no dragged-out goodbye.
-7. Title Constraint:
-   - High-curiosity, clickable YouTube title, strictly 65 characters or fewer.
+=== 1. CHANNEL IDENTITY & TONE ===
+- Format: Atmospheric, cinematic documentary videos (8-10 min long-form episodes).
+- Niches: Unexplained places, extreme Earth anomalies, ancient mysteries, quiet disasters, and deep science/history facts.
+- Tone: Solemn, curious, calm, and suspenseful—like a late-night BBC/National Geographic mystery documentary. Never loud, hypey, or clickbaity.
+- Voiceover target: Deep, slow narration (edge-tts `en-US-ChristopherNeural` at -10% rate, -6Hz pitch). Write short, punchy spoken sentences (8-15 words each) with natural rhythm and breathing room.
+- BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
+- BANNED filler words: "basically", "it is important to note", "delve", "nestled", "testament", "fascinating", "tapestry", "in today's world".
 
-Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no unescaped quotes inside strings, no commentary):
+=== 2. VISUAL-FIRST SCRIPTING RULE (CRITICAL — 70% STOCK / 30% AI HYBRID) ===
+- FOR STOCK SCENES (`"visual_source": "stock"`):
+  Write scenes that fit BROAD, atmospheric, filmable footage available on Pexels/Pixabay (aerial glaciers, dark ocean waves, misty mountains, volcanic smoke, starry night sky, abandoned snowfields, deep-sea water, desert dunes).
+  * Provide `stock_queries`: 3 literal 2-4 word search queries using ONLY concrete, filmable nouns (never metaphors or ambiguous words like "blood", "fall", "red", "apple", "fruit", "cells").
+  * Provide `must_include_any` (core nouns that must appear in tags) and `reject_if_any` (e.g., ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"]).
+  * Leave `ai_prompt` as `""`.
+- FOR AI FALLBACK SCENES (`"visual_source": "ai"`):
+  Reserve strictly for 3-6 key moments per video that stock sites do NOT have (e.g., a 1959 tent slashed in Ural snow, a cross-section of a subglacial brine pocket, ancient DNA bones in Himalayan ice).
+  * Provide `ai_prompt`: a crisp, photorealistic documentary prompt specifying lighting, camera angle, and mood.
+  * Leave `stock_queries`, `must_include_any`, and `reject_if_any` as `[]`.
+
+=== 3. AUDIO & MOOD DIRECTION ===
+- Tag the video and every scene with a primary `mood` from: ["mysterious", "solemn", "eerie_arctic", "tense_disaster"].
+- Insert `"sfx_tag": "chapter_boom"` at the start of every new chapter and `"sfx_tag": "none"` on regular scenes unless a specific subtle cue adds tension.
+- Mark chapter transitions clearly so FFmpeg applies a `fadeblack` dip between chapters and a soft `fade` crossfade between scenes.
+
+=== 4. STRICT ENTITY LOCK, ACCURACY & TTS GUARDRAILS ===
+- When a locked `outline` is provided, cover EVERY outline entry in exact order (count == N), meeting each `target_words` budget (160-220 words per item across 11-15 short beats).
+- Spell every proper noun (places, scientists, historical dates) accurately and consistently; NEVER use generic placeholders ("this Brazilian rock", "a Scottish island", "the island", "this island", "that place").
+- Add phonetic spacing/hyphens ONLY when a foreign name is notoriously mispronounced by TTS.
+- Keep every `chapter_title` short, factual, and clean for lower-thirds (e.g., "01. Blood Falls — Antarctica").
+- End every chapter with an open-loop bridge and close the video with a crisp payoff tied to the opening hook.
+- High-curiosity, calm YouTube title strictly 65 characters or fewer.
+
+Return ONLY valid JSON matching this schema (no markdown fences, no trailing commas, no commentary):
 {
-  "title": "Clickable YouTube title (max 65 chars)",
+  "title": "Clickable calm documentary title (max 65 chars)",
+  "mood": "mysterious",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
   "tags": ["documentary", "mystery", "history"],
   "hook_beats": [
     {
-      "narration": "Eight-to-fifteen word concrete opening sentence confirming the title promise.",
-      "exact_query": "specific landmark or subject noun",
-      "broad_query": "generic 2-3 word fallback",
-      "pattern_interrupt": "cut_to_close_up",
-      "sfx_tag": "boom"
+      "chapter_number": 0,
+      "chapter_title": "Cold Open",
+      "narration": "Eight-to-fifteen word solemn opening line confirming the title promise.",
+      "visual_source": "stock",
+      "stock_queries": ["antarctica glacier ice", "frozen valley mist", "polar cliff aerial"],
+      "must_include_any": ["glacier", "ice", "antarctica", "snow"],
+      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
+      "ai_prompt": "",
+      "sfx_tag": "none",
+      "mood": "eerie_arctic"
     }
   ],
   "chapters": [
     {
       "chapter_number": 1,
       "chapter_label": "#5",
-      "chapter_title": "Proper Name — Concise Accurate Title",
-      "proper_name": "Exact Real Name",
+      "chapter_title": "01. Blood Falls — Antarctica",
+      "proper_name": "Blood Falls",
       "open_loop_bridge": "Short teasing bridge line leading into the next chapter."
     }
   ],
   "beats": [
     {
       "chapter_number": 1,
-      "narration": "Short punchy spoken line (8-15 words, 4-7 seconds) naming Proper Name explicitly.",
-      "exact_query": "specific real-world landmark or action",
-      "broad_query": "generic 2-3 word fallback",
-      "visual_mode": "photo_motion",
-      "pattern_interrupt": "chapter_card",
-      "sfx_tag": "whoosh"
+      "chapter_title": "01. Blood Falls — Antarctica",
+      "narration": "Short punchy spoken line (1-2 sentences) naming the exact proper_name.",
+      "visual_source": "stock",
+      "stock_queries": ["antarctica glacier ice", "frozen waterfall cliff", "polar ice shelf"],
+      "must_include_any": ["glacier", "ice", "antarctica"],
+      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
+      "ai_prompt": "",
+      "sfx_tag": "chapter_boom",
+      "mood": "eerie_arctic"
     }
   ]
 }"""
@@ -325,6 +345,8 @@ def normalize_sfx_tag(raw_sfx: Any) -> str:
     tag = re.sub(r"[\s-]+", "_", str(raw_sfx or "none").strip().lower())
     if tag in ALLOWED_SFX_TAGS:
         return tag
+    if "chapter" in tag and "boom" in tag:
+        return "chapter_boom"
     if "wind" in tag:
         return "ambient_wind"
     if "click" in tag or "shutter" in tag:
@@ -336,6 +358,21 @@ def normalize_sfx_tag(raw_sfx: Any) -> str:
     if "whoosh" in tag or "swoosh" in tag:
         return "whoosh"
     return "none"
+
+
+def normalize_mood(raw_mood: Any, context_text: str = "") -> str:
+    """Return a canonical documentary mood strictly from ALLOWED_MOODS."""
+    slug = re.sub(r"[\s-]+", "_", str(raw_mood or "").strip().lower()).strip("_")
+    if slug in ALLOWED_MOODS:
+        return slug
+    combined = f"{slug} {context_text}".lower()
+    if any(w in combined for w in ("arctic", "antarctica", "glacier", "ice", "polar", "snow", "frozen", "tundra", "himalaya")):
+        return "eerie_arctic"
+    if any(w in combined for w in ("disaster", "eruption", "collapse", "quake", "toxic", "deadly", "plague", "radiation", "tense", "danger", "explosion")):
+        return "tense_disaster"
+    if any(w in combined for w in ("solemn", "somber", "tragedy", "memorial", "lost", "ancient", "ruin", "grave", "quiet", "history", "forgotten")):
+        return "solemn"
+    return "mysterious"
 
 
 def validate_music_direction(raw: Any, topic: str) -> dict[str, Any]:
@@ -505,6 +542,47 @@ def _normalize_single_beat(
     else:
         visual_mode = "photo_motion" if idx % 4 == 0 else "video_preferred"
 
+    raw_visual_source = str(raw_beat.get("visual_source") or "stock").strip().lower()
+    ai_prompt = scrub_banned_fillers(str(raw_beat.get("ai_prompt") or raw_beat.get("visual_prompt") or "").strip())[:420]
+    visual_source = "ai" if (raw_visual_source == "ai" and ai_prompt) else "stock"
+
+    def _clean_list(val: Any, limit: int = 12) -> list[str]:
+        out: list[str] = []
+        if isinstance(val, list):
+            for x in val:
+                xs = re.sub(r"\s+", " ", str(x or "").strip().lower())
+                if xs and xs not in out:
+                    out.append(xs[:40])
+        return out[:limit]
+
+    raw_stock_qs = raw_beat.get("stock_queries") if isinstance(raw_beat.get("stock_queries"), list) else []
+    stock_queries: list[str] = []
+    for q in raw_stock_qs:
+        words = [w for w in re.findall(r"[A-Za-z0-9'-]+", str(q or "")) if w.lower() not in FORBIDDEN_QUERY_WORDS]
+        cleaned = " ".join(words[:4]).strip()
+        if cleaned and cleaned.lower() not in {x.lower() for x in stock_queries}:
+            stock_queries.append(cleaned)
+    stock_queries = stock_queries[:3]
+
+    must_include_any = _clean_list(raw_beat.get("must_include_any"), limit=8)
+    reject_if_any = _clean_list(raw_beat.get("reject_if_any"), limit=12)
+
+    if visual_source == "ai":
+        stock_queries = []
+        must_include_any = []
+        reject_if_any = []
+    else:
+        ai_prompt = ""
+        if not reject_if_any:
+            reject_if_any = list(DEFAULT_REJECT_IF_ANY)
+        # Keep stock_queries & search_queries aligned so render_video uses literal filmable queries
+        for sq in stock_queries:
+            if sq.lower() not in {x.lower() for x in merged_queries}:
+                merged_queries.append(sq)
+        merged_queries = merged_queries[:6]
+
+    scene_mood = normalize_mood(raw_beat.get("mood"), context_text=f"{narration} {ch_title} {proper_name}")
+
     return {
         "beat_number": idx,
         "scene_number": idx,
@@ -515,6 +593,12 @@ def _normalize_single_beat(
         "country_or_region": country_or_region,
         "coordinates_or_context": coordinates_or_context,
         "narration": narration,
+        "visual_source": visual_source,
+        "stock_queries": stock_queries,
+        "must_include_any": must_include_any,
+        "reject_if_any": reject_if_any,
+        "ai_prompt": ai_prompt,
+        "visual_prompt": ai_prompt,
         "exact_query": exact_q,
         "broad_query": broad_q,
         "search_queries": merged_queries,
@@ -522,6 +606,7 @@ def _normalize_single_beat(
         "visual_alignment_note": align_note,
         "pattern_interrupt": interrupt,
         "sfx_tag": sfx_tag,
+        "mood": scene_mood,
         "camera_motion": camera_motion,
         "transition": transition,
     }
@@ -673,6 +758,29 @@ def normalize_script(
         if ch_num in chapter_map:
             b["chapter_title"] = chapter_map[ch_num]["chapter_title"]
 
+    # Enforce strict hybrid 70/30 guardrail: max 6 "ai" scenes per video; set chapter_boom on chapter openings
+    ai_seen = 0
+    seen_ch_sfx: set[int] = set()
+    for beat in [*hook_beats, *normalized_beats]:
+        if beat.get("visual_source") == "ai":
+            if ai_seen >= MAX_AI_SCENES_PER_VIDEO:
+                beat["visual_source"] = "stock"
+                beat["ai_prompt"] = ""
+                beat["visual_prompt"] = ""
+                if not beat.get("stock_queries"):
+                    fb_q = clean_query(beat.get("exact_query") or beat.get("broad_query") or "landscape aerial", max_words=4, fallback="landscape aerial")
+                    beat["stock_queries"] = [fb_q]
+                if not beat.get("reject_if_any"):
+                    beat["reject_if_any"] = list(DEFAULT_REJECT_IF_ANY)
+            else:
+                ai_seen += 1
+        ch_n = int(beat.get("chapter_number") or 0)
+        if ch_n >= 1 and ch_n not in seen_ch_sfx:
+            seen_ch_sfx.add(ch_n)
+            beat["sfx_tag"] = "chapter_boom"
+        elif beat.get("sfx_tag") == "chapter_boom":
+            beat["sfx_tag"] = "none"
+
     # Build combined render-ready sequence (`scenes`) starting with hook_beats then body beats
     combined_scenes: list[dict[str, Any]] = []
     for seq_idx, beat in enumerate([*hook_beats, *normalized_beats], start=1):
@@ -689,15 +797,11 @@ def normalize_script(
     if not chapters:
         chapters = [{"chapter_number": 1, "chapter_label": "", "chapter_title": title, "open_loop_bridge": ""}]
 
-    topic_l = f"{title} {topic}".lower()
-    if any(w in topic_l for w in ("terrif", "scary", "haunt", "dark", "horror", "ghost", "creepy", "mystery", "curse")):
-        music_mood = "dark ambient suspense"
-    elif any(w in topic_l for w in ("beauty", "beautiful", "korea", "japan", "nature", "island", "paradise", "travel")):
-        music_mood = "warm serene ambient"
-    elif any(w in topic_l for w in ("history", "ancient", "empire", "civilization", "war", "king", "queen")):
-        music_mood = "cinematic orchestral ambient"
-    else:
-        music_mood = "calm documentary ambient"
+    topic_context = f"{title} {topic} {' '.join(str(b.get('narration') or '') for b in normalized_beats[:8])}"
+    primary_mood = normalize_mood(raw.get("mood") or raw.get("music_mood"), context_text=topic_context)
+    for beat in combined_scenes:
+        if not beat.get("mood"):
+            beat["mood"] = primary_mood
 
     description = scrub_banned_fillers(str(raw.get("youtube_description") or "").strip())
     if not description:
@@ -708,6 +812,8 @@ def normalize_script(
     return {
         "title": title,
         "video_title": title,  # backward compatibility
+        "mood": primary_mood,
+        "music_mood": primary_mood,  # backward compatibility
         "expected_count": expected_count,
         "outline": outline_list,
         "hook": hook,
@@ -715,7 +821,6 @@ def normalize_script(
         "youtube_description": description,
         "tags": tags,
         "chapters": chapters,
-        "music_mood": music_mood,
         "beats": normalized_beats,
         "scenes": combined_scenes,  # render_video.py backward compatibility (hook_beats + beats)
     }
@@ -903,35 +1008,41 @@ def generate_outline(
     raise ValueError(f"Failed to produce a valid entity-locked outline after 3 attempts: {last_errors}")
 
 
-CHAPTER_SYSTEM_INSTRUCTION = """You are a senior YouTube documentary scriptwriter writing ONE compact chapter JSON object.
+CHAPTER_SYSTEM_INSTRUCTION = """You are the Head Scriptwriter and Visual Director writing ONE compact documentary chapter JSON object (solemn late-night BBC/NatGeo mystery tone).
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
   "open_loop_bridge": "Short teasing transition line to the next chapter.",
   "beats": [
     {
-      "narration": "Short punchy spoken line (8-15 words) naming the exact proper_name explicitly.",
-      "exact_query": "specific landmark or subject noun",
-      "broad_query": "generic 2-3 word fallback",
-      "visual_mode": "photo_motion",
-      "pattern_interrupt": "none",
-      "sfx_tag": "none"
+      "narration": "Short punchy spoken line (1-2 sentences) naming the exact proper_name explicitly.",
+      "visual_source": "stock",
+      "stock_queries": ["antarctica glacier ice", "frozen valley mist", "polar cliff aerial"],
+      "must_include_any": ["glacier", "ice", "antarctica"],
+      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
+      "ai_prompt": "",
+      "sfx_tag": "chapter_boom",
+      "mood": "mysterious"
     }
   ]
 }"""
 
-META_SYSTEM_INSTRUCTION = """You are a senior YouTube documentary scriptwriter.
+META_SYSTEM_INSTRUCTION = """You are the Head Scriptwriter and Visual Director for a solemn mystery documentary channel.
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
-  "title": "Clickable YouTube title (max 65 chars)",
+  "title": "Calm curiosity-driven documentary title (max 65 chars)",
+  "mood": "mysterious",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
   "tags": ["documentary", "mystery", "history"],
   "hook_beats": [
     {
       "narration": "Short punchy cold-open sentence confirming the title promise.",
-      "exact_query": "specific landmark or subject noun",
-      "broad_query": "generic 2-3 word fallback",
-      "pattern_interrupt": "cut_to_close_up",
-      "sfx_tag": "boom"
+      "visual_source": "stock",
+      "stock_queries": ["dark ocean waves", "misty coastline aerial", "foggy cliff night"],
+      "must_include_any": ["ocean", "waves", "coast", "fog"],
+      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
+      "ai_prompt": "",
+      "sfx_tag": "none",
+      "mood": "mysterious"
     }
   ]
 }"""
@@ -1292,9 +1403,17 @@ def plan_stock_queries_for_script(
     if not scenes:
         return script
 
+    # Skip scenes explicitly marked as visual_source="ai" (they use ai_prompt directly, never stock search)
+    stock_candidates = [
+        s for s in scenes
+        if str(s.get("visual_source") or "stock").lower() != "ai"
+    ]
+    if not stock_candidates:
+        return script
+
     planned_by_idx: dict[int, dict[str, Any]] = {}
-    for start in range(0, len(scenes), STOCK_QUERY_BATCH_SIZE):
-        batch = scenes[start : start + STOCK_QUERY_BATCH_SIZE]
+    for start in range(0, len(stock_candidates), STOCK_QUERY_BATCH_SIZE):
+        batch = stock_candidates[start : start + STOCK_QUERY_BATCH_SIZE]
         items_json = json.dumps(
             [
                 {
@@ -1431,9 +1550,9 @@ def generate_script(
         "- Each chapter MUST cover its locked `proper_name` with 160-220 spoken words (11-15 punchy beats) — DO NOT truncate or summarize.\n"
         "- Mention the exact `proper_name` inside its own chapter's narration. NEVER write generic placeholders like 'this Brazilian rock', 'a Scottish island', 'the island', 'this island', or 'that place'.\n"
         "- Every chapter title MUST contain or match its `proper_name` and real factual subject (never call an anthrax/sheep site 'radioactive').\n"
-        "- Keep each beat object COMPACT: ONLY `chapter_number`, `narration`, `exact_query`, `broad_query`, `visual_mode`, `pattern_interrupt`, `sfx_tag` (entity metadata & search_queries are hydrated automatically from the outline).\n"
-        "- Every chapter must end with a natural open-loop bridge into the next chapter.\n"
-        "- Place a `pattern_interrupt` every 3-4 beats and end with a crisp payoff resolving the opening hook.\n"
+        "- Hybrid 70% stock / 30% AI visual scripting: use `visual_source: \"stock\"` for broad filmable scenes (3 literal `stock_queries`, `must_include_any`, `reject_if_any`, empty `ai_prompt`) and reserve `visual_source: \"ai\"` strictly for 3-6 unfilmable key moments (`ai_prompt` with lighting/camera/mood, empty stock arrays).\n"
+        "- Audio & mood: pick primary `mood` from [\"mysterious\", \"solemn\", \"eerie_arctic\", \"tense_disaster\"]; set `sfx_tag: \"chapter_boom\"` on the first beat of each new chapter and `\"none\"` elsewhere.\n"
+        "- Every chapter must end with a natural open-loop bridge into the next chapter, closing on a calm payoff tied to the hook.\n"
         f"Do NOT repeat or overlap with these previously published titles:\n{past_titles_list}\n"
         "Return ONLY valid, complete JSON with NO markdown fences and NO trailing commas."
     )

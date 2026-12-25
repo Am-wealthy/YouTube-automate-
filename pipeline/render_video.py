@@ -102,11 +102,15 @@ MOOD_MUSIC_MAP: dict[str, str] = {
     "mystery": "mysterious.mp3",
     "eerie": "mysterious.mp3",
     "uncanny": "mysterious.mp3",
+    "eerie_arctic": "eerie_arctic.mp3",
+    "arctic": "eerie_arctic.mp3",
     "solemn": "solemn.mp3",
     "somber": "solemn.mp3",
     "melancholic": "solemn.mp3",
     "serious": "solemn.mp3",
     "tense": "tense.mp3",
+    "tense_disaster": "tense_disaster.mp3",
+    "disaster": "tense_disaster.mp3",
     "suspense": "tense.mp3",
     "suspenseful": "tense.mp3",
     "ominous": "tense.mp3",
@@ -864,6 +868,7 @@ def fetch_scene_media(
     stock_queries: list[str] | None = None,
     aspect_ratio: str | None = None,
     visual_prompt: str = "",
+    visual_source: str = "stock",
     fallback_state: MediaFallbackState | None = None,
     fluxnote_api_key: str | None = None,
 ) -> dict[str, Any] | None:
@@ -912,11 +917,13 @@ def fetch_scene_media(
             lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
         )
 
-    for finder in tier_plan:
-        for q in queries:
-            hit = finder(q)
-            if hit:
-                return tag_stock_asset(hit)
+    force_ai = str(visual_source or "stock").strip().lower() == "ai"
+    if not force_ai:
+        for finder in tier_plan:
+            for q in queries:
+                hit = finder(q)
+                if hit:
+                    return tag_stock_asset(hit)
 
     # Tiers 2 & 3: FluxNote API (max 5/video, silent fallback) -> Pollinations.ai (46s rate limit)
     ai_state = fallback_state or MediaFallbackState(
@@ -988,7 +995,9 @@ def resolve_sfx_cue(
 ) -> Path | None:
     """Resolve an SFX cue from local ./assets/sfx/ or optional Freesound APIv2 fallback."""
     tag = re.sub(r"[^a-z0-9_]+", "_", str(sfx_tag or "none").strip().lower()).strip("_")
-    if not tag or tag == "none":
+    # chapter_boom is placed precisely at chapter transition timestamps inside
+    # finalize_with_subtitles_and_ducked_bgm(); skip per-scene mixing to avoid double-play.
+    if not tag or tag in ("none", "chapter_boom"):
         return None
     if sfx_dir.is_dir():
         for ext in (".mp3", ".wav", ".ogg", ".m4a"):
@@ -2953,7 +2962,10 @@ def main() -> int:
             must_include_any = sc.get("must_include_any") if isinstance(sc.get("must_include_any"), list) else None
             reject_if_any = sc.get("reject_if_any") if isinstance(sc.get("reject_if_any"), list) else None
             stock_queries = sc.get("stock_queries") if isinstance(sc.get("stock_queries"), list) else None
-            scene_visual_prompt = str(sc.get("visual_prompt") or "").strip()
+            scene_visual_prompt = str(sc.get("ai_prompt") or sc.get("visual_prompt") or "").strip()
+            scene_visual_source = str(sc.get("visual_source") or "stock").strip().lower()
+            if scene_visual_source == "ai" and not scene_visual_prompt:
+                scene_visual_source = "stock"
             media = fetch_scene_media(
                 exact_query=exact_q,
                 broad_query=broad_q,
@@ -2979,6 +2991,7 @@ def main() -> int:
                 stock_queries=stock_queries,
                 aspect_ratio=aspect_ratio,
                 visual_prompt=scene_visual_prompt,
+                visual_source=scene_visual_source,
                 fallback_state=fallback_state,
                 fluxnote_api_key=fluxnote_api_key,
             )

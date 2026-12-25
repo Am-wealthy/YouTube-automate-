@@ -311,13 +311,21 @@ def clean_onscreen_label(raw: Any) -> str:
     return " ".join(words[:4]).upper()
 
 
-def infer_music_mood(topic: str, title: str) -> str:
-    text = f"{topic} {title}".lower()
-    if any(w in text for w in ("danger", "dead", "collapse", "trap", "terrifying", "mystery", "secret", "warning", "stop")):
-        return "tense minimal pulse"
-    if any(w in text for w in ("space", "quantum", "atom", "physics", "brain", "science", "time", "gravity")):
-        return "curious science ambient"
-    return "upbeat minimal explainer"
+ALLOWED_MOODS: tuple[str, ...] = ("mysterious", "solemn", "eerie_arctic", "tense_disaster")
+
+
+def infer_music_mood(topic: str, title: str, raw_mood: str = "") -> str:
+    slug = re.sub(r"[\s-]+", "_", str(raw_mood or "").strip().lower()).strip("_")
+    if slug in ALLOWED_MOODS:
+        return slug
+    text = f"{slug} {topic} {title}".lower()
+    if any(w in text for w in ("arctic", "antarctica", "glacier", "ice", "polar", "snow", "frozen", "himalaya")):
+        return "eerie_arctic"
+    if any(w in text for w in ("danger", "dead", "collapse", "disaster", "eruption", "toxic", "warning", "tense")):
+        return "tense_disaster"
+    if any(w in text for w in ("history", "ancient", "lost", "quiet", "solemn", "ruin", "tragedy", "forgotten")):
+        return "solemn"
+    return "mysterious"
 
 
 def build_system_instruction(motif_ids: list[str], model_ids: list[str] | None = None) -> str:
@@ -327,11 +335,13 @@ def build_system_instruction(motif_ids: list[str], model_ids: list[str] | None =
         if model_ids
         else '   - Leave `model_id` as "" (no local .glb models registered yet; 2D layered scene templates render cleanly).'
     )
-    return f"""You are an elite YouTube Shorts explainer writer specializing in tight 60-90 second animated thought experiments and cause-and-effect science stories.
+    return f"""You are the Head Scriptwriter and Visual Director for an atmospheric mystery documentary channel writing a tight 45-60 second vertical Short.
 
 STRICT RULES:
-1. Cold Open Hook (first sentence):
-   - Open immediately with a vivid second-person thought experiment ("If you...", "Imagine your...") OR a startling cause-and-effect fact.
+1. Tone & Voiceover:
+   - Solemn, curious, calm, and suspenseful—like a late-night BBC/National Geographic mystery documentary. Never loud, hypey, or clickbaity.
+   - Written for deep, slow narration (edge-tts `en-US-ChristopherNeural` at -10% rate, -6Hz pitch): short, punchy spoken sentences with natural rhythm.
+   - Open immediately with an atmospheric cold-open hook ("If you...", concrete anomaly, or quiet disaster stakes).
    - BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
 2. Conversational, Anti-AI Voice:
    - Write short, punchy spoken lines: 8-15 words per beat (3-6 seconds each).
@@ -353,30 +363,39 @@ STRICT RULES:
      - For `split_compare`: {{"compare_left_label": "BEFORE", "compare_left_value": "STILL", "compare_right_label": "AFTER", "compare_right_value": "1,000 MPH"}}
      - For `diagram_callout`: {{"callout_subtext": "CAUSE -> EFFECT"}}
    - `transition` must be one of: "pop_in", "zoom_in", "slide_up", "morph", "hard_cut".
-   - `sfx_tag` must be one of: "whoosh", "pop", "impact", "tick", "chime".
+   - Tag the Short and every beat with `mood` from: ["mysterious", "solemn", "eerie_arctic", "tense_disaster"].
+   - Set `visual_source` to `"stock"` (include 3 literal `stock_queries`, `must_include_any`, `reject_if_any`, empty `ai_prompt`) or `"ai"` (max 3-5 unfilmable moments per Short, with photorealistic `ai_prompt`).
+   - `sfx_tag` must be one of: "chapter_boom", "whoosh", "pop", "impact", "tick", "chime", "none".
 5. Title Constraint:
-   - High-curiosity YouTube Shorts title, 60 characters or fewer (no hashtags inside title).
+   - Calm, high-curiosity YouTube Shorts title, 60 characters or fewer (no hashtags inside title).
 
 Output valid JSON ONLY (no markdown fences, no commentary) with this exact structure:
 {{
-  "title": "Short Punchy Curiosity Title",
+  "title": "Short Calm Mystery Title",
+  "mood": "mysterious",
   "hook": "Opening first-sentence hook verbatim.",
   "payoff_callback": "Final punchy sentence tying straight back to the hook.",
   "youtube_description": "1-2 sentence curiosity summary with #Shorts and 2 topic hashtags.",
-  "tags": ["shorts", "science", "explainer"],
+  "tags": ["shorts", "mystery", "documentary"],
   "beats": [
     {{
-      "narration": "If you froze time for one second, air would turn solid.",
+      "narration": "Beneath Antarctica's Taylor Glacier, iron-rich water seeps across the ice.",
+      "visual_source": "stock",
+      "stock_queries": ["antarctica glacier ice", "frozen cliff aerial", "polar snowfield mist"],
+      "must_include_any": ["glacier", "ice", "antarctica"],
+      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
+      "ai_prompt": "",
       "model_id": "",
       "prop_kind": "globe",
       "is_human": false,
       "motif_id": "clock",
       "layout": "hero_motion",
       "camera_move": "dolly_in",
-      "onscreen_label": "1 SECOND",
+      "onscreen_label": "TAYLOR GLACIER",
       "scene_data": {{}},
       "transition": "zoom_in",
-      "sfx_tag": "impact"
+      "sfx_tag": "chapter_boom",
+      "mood": "eerie_arctic"
     }}
   ]
 }}"""
@@ -411,10 +430,23 @@ def normalize_short_script(
         camera_move = normalize_camera_move(b.get("camera_move"), layout, idx)
         scene_data = extract_scene_data(b.get("scene_data"), layout, narration, label)
         transition = normalize_transition(b.get("transition"), idx)
-        sfx_tag = normalize_sfx(b.get("sfx_tag"), transition)
+        sfx_tag = "chapter_boom" if str(b.get("sfx_tag") or "").strip().lower() == "chapter_boom" else normalize_sfx(b.get("sfx_tag"), transition)
+        raw_vs = str(b.get("visual_source") or "stock").strip().lower()
+        ai_prompt = scrub_banned_fillers(str(b.get("ai_prompt") or "").strip())[:420]
+        visual_source = "ai" if (raw_vs == "ai" and ai_prompt) else "stock"
+        stock_qs = [str(x).strip() for x in (b.get("stock_queries") or []) if str(x).strip()][:3] if visual_source == "stock" else []
+        must_any = [str(x).strip().lower() for x in (b.get("must_include_any") or []) if str(x).strip()][:8] if visual_source == "stock" else []
+        reject_any = [str(x).strip().lower() for x in (b.get("reject_if_any") or []) if str(x).strip()][:12] if visual_source == "stock" else []
+        beat_mood = infer_music_mood(topic, narration, str(b.get("mood") or raw.get("mood") or ""))
         beats.append({
             "beat_number": len(beats) + 1,
             "narration": narration,
+            "visual_source": visual_source,
+            "stock_queries": stock_qs,
+            "must_include_any": must_any,
+            "reject_if_any": reject_any,
+            "ai_prompt": ai_prompt if visual_source == "ai" else "",
+            "mood": beat_mood,
             "model_id": model_id,
             "prop_kind": prop_kind,
             "is_human": is_human,
@@ -446,12 +478,14 @@ def normalize_short_script(
     if "shorts" not in [t.lower() for t in raw_tags]:
         raw_tags.insert(0, "shorts")
 
+    primary_mood = infer_music_mood(topic, title, str(raw.get("mood") or raw.get("music_mood") or ""))
     return {
         "format": "short",
         "title": title,
+        "mood": primary_mood,
         "hook": hook,
         "payoff_callback": payoff,
-        "music_mood": infer_music_mood(topic, title),
+        "music_mood": primary_mood,
         "youtube_description": desc,
         "tags": raw_tags[:15],
         "beats": beats,
