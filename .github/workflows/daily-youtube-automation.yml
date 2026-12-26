@@ -129,7 +129,28 @@ jobs:
 
           attached_existing = False
           if push.returncode != 0:
-              if "409" in push_out or "conflict" in push_out.lower():
+              push_low = push_out.lower()
+              if "maximum batch gpu session count" in push_low:
+                  print("Kaggle reports 2 GPU sessions are already running — checking if this kernel is one of them...", flush=True)
+                  st0 = subprocess.run(
+                      ["kaggle", "kernels", "status", kernel_id],
+                      env=env,
+                      capture_output=True,
+                      text=True,
+                  )
+                  st0_out = ((st0.stdout or "") + " " + (st0.stderr or "")).strip().replace("\n", " | ")
+                  print(f"[Existing kernel status] {st0_out}", flush=True)
+                  if any(w in st0_out.lower() for w in ("queued", "running", "pending")):
+                      print("This kernel is already running on Kaggle — attaching to wait for it...", flush=True)
+                      attached_existing = True
+                  else:
+                      print(
+                          "Error: You have 2 other GPU sessions running on Kaggle.\n"
+                          "Open Kaggle -> click 'View Active Events' (bottom-left) -> stop the running GPU session(s), then re-run.",
+                          flush=True,
+                      )
+                      sys.exit(push.returncode)
+              elif "409" in push_out or "conflict" in push_low:
                   print("Detected Kaggle 409 Conflict — checking existing kernel status & matching kernels...", flush=True)
                   st0 = subprocess.run(
                       ["kaggle", "kernels", "status", kernel_id],
