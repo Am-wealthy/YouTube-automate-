@@ -112,14 +112,57 @@ jobs:
           meta_path = Path("kaggle_backup/kernel-metadata.json")
           meta = json.loads(meta_path.read_text(encoding="utf-8"))
           slug = meta["id"].split("/", 1)[-1]
-          kernel_id = f"{username}/{slug}"
+          username_slug = username.lower()
+          kernel_id = f"{username_slug}/{slug}"
           meta["id"] = kernel_id
           meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
           print(f"Pushing Blokwise Shorts GPU script to Kaggle ({kernel_id})...", flush=True)
-          push = subprocess.run(["kaggle", "kernels", "push", "-p", "./kaggle_backup"], env=env, text=True)
+          push = subprocess.run(
+              ["kaggle", "kernels", "push", "-p", "./kaggle_backup"],
+              env=env,
+              capture_output=True,
+              text=True,
+          )
+          push_out = ((push.stdout or "") + "\n" + (push.stderr or "")).strip()
+          if push_out:
+              print(push_out, flush=True)
+
+          attached_existing = False
           if push.returncode != 0:
-              sys.exit(push.returncode)
+              if "409" in push_out or "conflict" in push_out.lower():
+                  print("Detected Kaggle 409 Conflict — checking existing kernel status & matching kernels...", flush=True)
+                  st0 = subprocess.run(
+                      ["kaggle", "kernels", "status", kernel_id],
+                      env=env,
+                      capture_output=True,
+                      text=True,
+                  )
+                  st0_out = ((st0.stdout or "") + " " + (st0.stderr or "")).strip().replace("\n", " | ")
+                  print(f"[Existing kernel status] {st0_out}", flush=True)
+                  ls = subprocess.run(
+                      ["kaggle", "kernels", "list", "--mine", "--search", "youtube-shorts"],
+                      env=env,
+                      capture_output=True,
+                      text=True,
+                  )
+                  ls_out = ((ls.stdout or "") + "\n" + (ls.stderr or "")).strip()
+                  if ls_out:
+                      print(f"[Matching kernels on your account]\n{ls_out}", flush=True)
+                  if any(w in st0_out.lower() for w in ("queued", "running", "pending")):
+                      print("Kernel is already queued/running on Kaggle — attaching to wait for it...", flush=True)
+                      attached_existing = True
+                  else:
+                      print(
+                          "Error: Kaggle rejected the push with 409 Conflict. This usually means either:\n"
+                          "  1) A Kaggle Notebook (not Script) or different kernel already uses title 'YouTube Shorts Cinema Backup' or slug 'youtube-shorts-cinema-backup'.\n"
+                          "  2) Your Kaggle username slug in URLs differs from KAGGLE_USERNAME.\n"
+                          "Check the '[Matching kernels on your account]' output above, or open Kaggle -> Code -> delete/rename the conflicting item and re-run.",
+                          flush=True,
+                      )
+                      sys.exit(push.returncode)
+              else:
+                  sys.exit(push.returncode)
 
           out_dir = Path("kaggle_out")
           out_dir.mkdir(parents=True, exist_ok=True)
@@ -128,9 +171,10 @@ jobs:
           poll_sec = 20
           final_state = "timeout"
           last_status_line = ""
-          saw_active = False
+          saw_active = attached_existing
           print("Waiting for Kaggle GPU kernel to finish (so this run never fakes green)...", flush=True)
-          time.sleep(10)
+          if not attached_existing:
+              time.sleep(10)
           while time.time() < deadline:
               st = subprocess.run(
                   ["kaggle", "kernels", "status", kernel_id],
