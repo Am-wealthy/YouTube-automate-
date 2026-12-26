@@ -112,7 +112,9 @@ jobs:
           meta_path = Path("kaggle_backup/kernel-metadata.json")
           meta = json.loads(meta_path.read_text(encoding="utf-8"))
           slug = meta["id"].split("/", 1)[-1]
-          username_slug = username.lower()
+          username_slug = re.sub(r"\s+", "", username).lower()
+          if username_slug != username.lower():
+              print("::warning::KAGGLE_USERNAME secret contained spaces; stripped spaces for the Kaggle kernel slug. Update KAGGLE_USERNAME in GitHub Secrets to remove spaces.", flush=True)
           kernel_id = f"{username_slug}/{slug}"
           meta["id"] = kernel_id
           meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
@@ -183,6 +185,7 @@ jobs:
           print("Waiting for Kaggle GPU kernel to finish (so this run never fakes green)...", flush=True)
           if not attached_existing:
               time.sleep(10)
+          access_errors = 0
           while time.time() < deadline:
               st = subprocess.run(
                   ["kaggle", "kernels", "status", kernel_id],
@@ -197,6 +200,12 @@ jobs:
               low = line.lower()
               if any(w in low for w in ("queued", "running", "pending")):
                   saw_active = True
+                  access_errors = 0
+              elif "cannot access kernel" in low or ("permission" in low and "denied" in low) or "403" in low or "404" in low or "unauthorized" in low:
+                  access_errors += 1
+                  if not saw_active or access_errors >= 3:
+                      final_state = "access_denied"
+                      break
               elif "complete" in low and (saw_active or (time.time() - start_ts) >= 30):
                   final_state = "complete"
                   break
