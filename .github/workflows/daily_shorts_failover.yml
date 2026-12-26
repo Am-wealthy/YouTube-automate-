@@ -1,4 +1,4 @@
-name: Daily YouTube Pipeline (Shorts Modal+Kaggle / Long Documentary)
+name: Daily YouTube Pipeline (Shorts Kaggle GPU / Long Documentary)
 
 on:
   schedule:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       format:
-        description: "Choose pipeline: 'shorts' (Blokwise 3D voxel on Modal T4 + Kaggle backup) or 'long' (16:9 documentary)"
+        description: "Choose pipeline: 'shorts' (Blokwise 3D voxel on Kaggle T4 x2) or 'long' (16:9 documentary)"
         required: true
         type: choice
         options:
@@ -20,12 +20,7 @@ on:
         type: string
         default: ""
       skip_upload:
-        description: "Render & QA only without uploading to YouTube"
-        required: false
-        type: boolean
-        default: false
-      force_kaggle_backup:
-        description: "Simulate Modal failure to test Kaggle T4 x2 backup directly (shorts only)"
+        description: "Render & QA only without uploading to YouTube (long-form)"
         required: false
         type: boolean
         default: false
@@ -52,82 +47,68 @@ jobs:
         with:
           python-version: "3.11"
 
-      # Step 1 (Primary): Modal CPU orchestrator + isolated T4 GPU Blender renderer
-      - name: Primary — Run Modal T4 Blokwise Shorts pipeline
-        id: modal_primary
-        env:
-          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
-          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
-          TOPIC_INPUT: ${{ inputs.topic }}
-          SKIP_UPLOAD_INPUT: ${{ inputs.skip_upload }}
-          FORCE_BACKUP_INPUT: ${{ inputs.force_kaggle_backup }}
-        run: |
-          if [ "$FORCE_BACKUP_INPUT" = "true" ]; then
-            echo "force_kaggle_backup=true: simulating Modal failure to trigger Kaggle backup..."
-            exit 1
-          fi
-          python -m pip install --upgrade pip
-          pip install modal
-          export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n' | xargs)"
-          export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n' | xargs)"
-          MODAL_TOKEN_ID="${MODAL_TOKEN_ID#\"}"; MODAL_TOKEN_ID="${MODAL_TOKEN_ID%\"}"
-          MODAL_TOKEN_SECRET="${MODAL_TOKEN_SECRET#\"}"; MODAL_TOKEN_SECRET="${MODAL_TOKEN_SECRET%\"}"
-          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
-            echo "Error: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET must be set in GitHub Actions secrets."
-            exit 1
-          fi
-          cmd=(modal run shorts_best_modal.py)
-          if [ -n "$TOPIC_INPUT" ]; then
-            cmd+=(--topic "$TOPIC_INPUT")
-          fi
-          if [ "$SKIP_UPLOAD_INPUT" = "true" ]; then
-            cmd+=(--skip-upload)
-          fi
-          "${cmd[@]}"
-
-      # Step 2 (Backup): Kaggle free T4 x2 GPU — runs ONLY if Modal fails or is out of credits
-      - name: Backup — Trigger Kaggle free T4 x2 GPU kernel on Modal failure
-        if: failure()
+      # Primary (temporary while Modal setup is paused): Kaggle free T4 x2 GPU
+      - name: Primary — Trigger Kaggle free T4 x2 GPU Shorts kernel
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
           KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
         run: |
-          if [ -z "$KAGGLE_USERNAME" ]; then
-            echo "Error: KAGGLE_USERNAME must be set in GitHub Actions secrets for failover."
-            exit 1
-          fi
-          if [ -z "$KAGGLE_API_TOKEN" ] && [ -z "$KAGGLE_KEY" ]; then
-            echo "Error: Set either KAGGLE_API_TOKEN (new token) or KAGGLE_KEY (legacy key) in GitHub Actions secrets."
-            exit 1
-          fi
-          python -m pip install --upgrade pip
-          pip install kaggle
-          mkdir -p "$HOME/.kaggle"
-          if [ -n "$KAGGLE_API_TOKEN" ]; then
-            printf '%s' "$KAGGLE_API_TOKEN" > "$HOME/.kaggle/access_token"
-            chmod 600 "$HOME/.kaggle/access_token"
-          else
-            python3 - <<'PY'
-          import json, os
-          from pathlib import Path
-          p = Path.home() / ".kaggle" / "kaggle.json"
-          p.write_text(json.dumps({"username": os.environ["KAGGLE_USERNAME"].strip(), "key": os.environ["KAGGLE_KEY"].strip()}), encoding="utf-8")
-          p.chmod(0o600)
-          PY
-          fi
+          python3 -m pip install --upgrade pip
           python3 - <<'PY'
-          import json, os
+          import json, os, re, subprocess, sys
           from pathlib import Path
+
+          def clean(val: str, var_name: str) -> str:
+              val = val.replace("\r", "").replace("\n", "").replace("\u00a0", "").strip()
+              val = re.sub(rf"^(?:export\s+)?{re.escape(var_name)}\s*=\s*", "", val)
+              while len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                  val = val[1:-1].strip()
+              return val.strip(" \t'\"")
+
+          username = clean(os.environ.get("KAGGLE_USERNAME", ""), "KAGGLE_USERNAME")
+          key = clean(os.environ.get("KAGGLE_KEY", ""), "KAGGLE_KEY")
+          api_token = clean(os.environ.get("KAGGLE_API_TOKEN", ""), "KAGGLE_API_TOKEN")
+
+          if not username:
+              print("Error: KAGGLE_USERNAME must be set in GitHub Actions secrets.")
+              sys.exit(1)
+          if not api_token and key.startswith("KGAT_"):
+              api_token = key
+          if not api_token and not key:
+              print("Error: Set KAGGLE_API_TOKEN (KGAT_...) or KAGGLE_KEY in GitHub Actions secrets.")
+              sys.exit(1)
+
+          kaggle_dir = Path.home() / ".kaggle"
+          kaggle_dir.mkdir(parents=True, exist_ok=True)
+          env = os.environ.copy()
+          env["KAGGLE_USERNAME"] = username
+          if api_token:
+              env["KAGGLE_API_TOKEN"] = api_token
+              env.pop("KAGGLE_KEY", None)
+              subprocess.run([sys.executable, "-m", "pip", "install", "kaggle"], check=True)
+              tok_path = kaggle_dir / "access_token"
+              tok_path.write_text(api_token, encoding="utf-8")
+              tok_path.chmod(0o600)
+              print("Kaggle auth mode: KAGGLE_API_TOKEN (env + ~/.kaggle/access_token)")
+          else:
+              env["KAGGLE_KEY"] = key
+              env.pop("KAGGLE_API_TOKEN", None)
+              subprocess.run([sys.executable, "-m", "pip", "install", "kaggle<2"], check=True)
+              json_path = kaggle_dir / "kaggle.json"
+              json_path.write_text(json.dumps({"username": username, "key": key}), encoding="utf-8")
+              json_path.chmod(0o600)
+              print("Kaggle auth mode: legacy ~/.kaggle/kaggle.json (kaggle<2)")
 
           meta_path = Path("kaggle_backup/kernel-metadata.json")
           meta = json.loads(meta_path.read_text(encoding="utf-8"))
           slug = meta["id"].split("/", 1)[-1]
-          meta["id"] = f"{os.environ['KAGGLE_USERNAME'].strip()}/{slug}"
+          meta["id"] = f"{username}/{slug}"
           meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+          print("Pushing Blokwise Shorts GPU script to Kaggle...", flush=True)
+          sys.exit(subprocess.run(["kaggle", "kernels", "push", "-p", "./kaggle_backup"], env=env).returncode)
           PY
-          echo "Modal run failed — pushing Blokwise backup GPU script to Kaggle..."
-          kaggle kernels push -p ./kaggle_backup
 
   run-long:
     if: github.event_name == 'workflow_dispatch' && inputs.format == 'long'

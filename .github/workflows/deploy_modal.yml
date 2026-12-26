@@ -1,9 +1,8 @@
 name: Deploy Modal YouTube Shorts
 
 on:
-  push:
-    branches:
-      - main
+  # Paused automatic push deploys while Shorts runs on Kaggle GPU.
+  # Re-enable push trigger once Modal account/tokens are configured.
   workflow_dispatch:
 
 permissions:
@@ -37,12 +36,55 @@ jobs:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
         run: |
-          export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n' | xargs)"
-          export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n' | xargs)"
-          MODAL_TOKEN_ID="${MODAL_TOKEN_ID#\"}"; MODAL_TOKEN_ID="${MODAL_TOKEN_ID%\"}"
-          MODAL_TOKEN_SECRET="${MODAL_TOKEN_SECRET#\"}"; MODAL_TOKEN_SECRET="${MODAL_TOKEN_SECRET%\"}"
-          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
-            echo "Error: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET must be set in GitHub Actions secrets."
-            exit 1
-          fi
-          modal deploy shorts_best_modal.py
+          python3 - <<'PY'
+          import os, re, sys
+
+          def clean(val: str, var_name: str) -> str:
+              val = val.replace("\r", "").replace("\n", "").replace("\u00a0", "").strip()
+              val = re.sub(rf"^(?:export\s+)?{re.escape(var_name)}\s*=\s*", "", val)
+              while len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                  val = val[1:-1].strip()
+              return val.strip(" \t'\"")
+
+          def describe(val: str) -> str:
+              if not val:
+                  return "empty"
+              if val.startswith("ak-"):
+                  prefix = "ak-"
+              elif val.startswith("as-"):
+                  prefix = "as-"
+              elif "modal token" in val.lower():
+                  prefix = "modal-cli-command"
+              else:
+                  prefix = "other"
+              flags = []
+              if any(ch.isspace() for ch in val):
+                  flags.append("has-whitespace")
+              if "=" in val:
+                  flags.append("has-equals")
+              if any(ch in val for ch in ("'", '"')):
+                  flags.append("has-quotes")
+              extra = f", {', '.join(flags)}" if flags else ""
+              return f"prefix={prefix}, len={len(val)}{extra}"
+
+          tid = clean(os.environ.get("MODAL_TOKEN_ID", ""), "MODAL_TOKEN_ID")
+          tsec = clean(os.environ.get("MODAL_TOKEN_SECRET", ""), "MODAL_TOKEN_SECRET")
+
+          if not tid or not tsec:
+              print(f"Error: MODAL_TOKEN_ID ({describe(tid)}) and MODAL_TOKEN_SECRET ({describe(tsec)}) must both be set in GitHub Actions secrets.")
+              sys.exit(1)
+          if tid.startswith("as-") and tsec.startswith("ak-"):
+              print("Error: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET are swapped! Put the 'ak-...' value in MODAL_TOKEN_ID and the 'as-...' value in MODAL_TOKEN_SECRET.")
+              sys.exit(1)
+          if not re.fullmatch(r"ak-[A-Za-z0-9_-]+", tid):
+              print(f"Error: MODAL_TOKEN_ID is malformed ({describe(tid)}). Paste only the plain Token ID starting with 'ak-' (no quotes, spaces, or 'modal token set' command).")
+              sys.exit(1)
+          if not re.fullmatch(r"as-[A-Za-z0-9_-]+", tsec):
+              print(f"Error: MODAL_TOKEN_SECRET is malformed ({describe(tsec)}). Paste only the plain Token Secret starting with 'as-' (no quotes, spaces, or 'modal token set' command).")
+              sys.exit(1)
+
+          env = os.environ.copy()
+          env["MODAL_TOKEN_ID"] = tid
+          env["MODAL_TOKEN_SECRET"] = tsec
+          os.execvpe("modal", ["modal", "deploy", "shorts_best_modal.py"], env)
+          PY
