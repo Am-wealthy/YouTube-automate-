@@ -311,7 +311,7 @@ jobs:
           NOTIFY_SUBSCRIBERS_OVERRIDE: ${{ inputs.notify_subscribers }}
           TEST_RENDER: ${{ inputs.test_render }}
           DRY_RUN: ${{ inputs.dry_run }}
-          BGM_VOLUME: "0.17"
+          BGM_VOLUME: "0.09"
           XFADE_DURATION: "0.45"
         run: python3 -u main.py
 

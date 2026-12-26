@@ -315,7 +315,7 @@ jobs:
           NOTIFY_SUBSCRIBERS_OVERRIDE: ${{ inputs.notify_subscribers }}
           TEST_RENDER: ${{ inputs.test_render }}
           DRY_RUN: ${{ inputs.dry_run }}
-          BGM_VOLUME: "0.17"
+          BGM_VOLUME: "0.09"
           XFADE_DURATION: "0.45"
         run: python3 -u main.py
 
@@ -324,7 +324,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for f in history.json dashboard_state.json data/published_titles.json; do
+          for f in history.json dashboard_state.json data/published_titles.json data/used_music.json; do
             if [ -f "$f" ]; then
               git add "$f"
             fi

@@ -75,28 +75,89 @@ WIKIMEDIA_USER_AGENT = "AutoDocVideoPipeline/1.0 (educational-youtube-automation
 HTTP_TIMEOUT: tuple[int, int] = (10, 30)
 FPS = 30
 XFADE_BATCH_SIZE = 6
-SFX_VOLUME = 0.22
-TRANSITION_SFX_VOLUME = 0.32
+SFX_VOLUME = 0.07
+TRANSITION_SFX_VOLUME = 0.18
 INTRA_CHAPTER_XFADE = "fade"
-INTRA_CHAPTER_XFADE_SEC = 0.4
+INTRA_CHAPTER_XFADE_SEC = 0.45
 CHAPTER_XFADE = "fadeblack"
-CHAPTER_XFADE_SEC = 0.6
-CHAPTER_LOWER_THIRD_SEC = 3.5
-KEN_BURNS_MAX_ZOOM = 1.08
-DOC_COLOR_GRADE_FILTER = "eq=contrast=1.06:saturation=1.08,vignette=PI/5"
-TARGET_LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
+CHAPTER_XFADE_SEC = 0.75
+CHAPTER_LOWER_THIRD_SEC = 3.8
+KEN_BURNS_MAX_ZOOM = 1.09
+DOC_COLOR_GRADE_FILTER = (
+    "eq=contrast=1.08:brightness=-0.015:saturation=0.88,"
+    "colorbalance=rs=-0.025:gs=-0.01:bs=0.03:rh=0.02:gh=0.01:bh=-0.015,"
+    "unsharp=3:3:0.35:3:3:0.0,noise=alls=3:allf=t,vignette=PI/4.6"
+)
+TARGET_LOUDNORM_FILTER = "loudnorm=I=-15:TP=-1.5:LRA=8"
+BGM_DEFAULT_VOLUME = 0.09
+BGM_HISTORY_FILE = Path(__file__).resolve().parent.parent / "data" / "used_music.json"
+BGM_HISTORY_MAX = 25
 
 # Solemn / mysterious documentary voice & audio mastering defaults
 DEFAULT_DOC_VOICE = "en-US-ChristopherNeural"
 DOC_VOICE_OPTIONS: tuple[str, ...] = ("en-US-ChristopherNeural", "en-GB-RyanNeural")
 EDGE_TTS_RATE = "-10%"
 EDGE_TTS_PITCH = "-6Hz"
-SENTENCE_PAUSE_SEC = 0.4
-CHAPTER_PAUSE_SEC = 1.0
-BGM_FADE_IN_SEC = 2.0
-BGM_FADE_OUT_SEC = 3.0
+SENTENCE_PAUSE_SEC = 0.42
+CHAPTER_PAUSE_SEC = 1.1
+BGM_FADE_IN_SEC = 2.5
+BGM_FADE_OUT_SEC = 3.5
 DEFAULT_BGM_FALLBACK_FILE = "dark_ambient.mp3"
 CHAPTER_BOOM_SFX_FILE = "chapter_boom.mp3"
+
+# Strict solemn music filter: blocks upbeat, rhythmic, vocal, or distracting SFX tracks
+NON_SOLEMN_MUSIC_TERMS: tuple[str, ...] = (
+    "upbeat", "happy", "cheerful", "uplifting", "funky", "funk", "pop", "rock",
+    "hip hop", "hiphop", "rap", "edm", "dance", "party", "techno", "house",
+    "trance", "dubstep", "metal", "punk", "jazz", "swing", "comedy", "funny",
+    "trap", "reggae", "disco", "sfx", "sound effect", "speech", "podcast",
+    "interview", "vocal", "singing", "lyric", "lecture", "alarm", "siren",
+    "ringtone", "jingle", "applause", "crowd", "drum loop", "drums", "percussion",
+    "beat", "trailer hit", "explosion", "scream", "laugh", "cartoon", "arcade",
+    "retro game", "8bit", "8-bit", "chiptune", "energetic", "workout", "corporate",
+)
+SOLEMN_SEARCH_QUERIES: tuple[str, ...] = (
+    "solemn cello piano ambient",
+    "somber dark orchestral underscore",
+    "melancholic strings drone instrumental",
+    "reflective minimal piano ambient",
+    "solemn atmospheric pad documentary",
+    "slow tragic cello ambient",
+    "mysterious deep strings underscore",
+)
+# Five distinct 64-second solemn minor harmonic progressions for offline fallback (no harsh repeating beeps)
+SOLEMN_SCORE_PROFILES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "d_minor_requiem",
+        "label": "Solemn D-minor cathedral cello requiem",
+        "chords": ((73.42, 110.00, 174.61), (65.41, 98.00, 146.83), (58.27, 87.31, 130.81), (55.00, 82.41, 110.00)),
+        "lpf": 620,
+    },
+    {
+        "id": "c_minor_lament",
+        "label": "Solemn C-minor contrabass lament",
+        "chords": ((65.41, 98.00, 155.56), (51.91, 77.78, 130.81), (58.27, 87.31, 146.83), (49.00, 73.42, 116.54)),
+        "lpf": 560,
+    },
+    {
+        "id": "a_minor_elegy",
+        "label": "Solemn A-minor minimal strings elegy",
+        "chords": ((55.00, 82.41, 130.81), (43.65, 65.41, 110.00), (65.41, 98.00, 130.81), (49.00, 73.42, 123.47)),
+        "lpf": 680,
+    },
+    {
+        "id": "e_minor_cathedral",
+        "label": "Solemn E-minor stone-hall organ pad",
+        "chords": ((82.41, 123.47, 196.00), (65.41, 98.00, 164.81), (73.42, 110.00, 146.83), (61.74, 92.50, 146.83)),
+        "lpf": 590,
+    },
+    {
+        "id": "f_minor_nocturne",
+        "label": "Solemn F-minor midnight documentary underscore",
+        "chords": ((87.31, 130.81, 207.65), (69.30, 103.83, 174.61), (77.78, 116.54, 155.56), (65.41, 98.00, 155.56)),
+        "lpf": 540,
+    },
+)
 MOOD_MUSIC_MAP: dict[str, str] = {
     "mysterious": "mysterious.mp3",
     "mystery": "mysterious.mp3",
@@ -1348,21 +1409,93 @@ async def synthesize_voiceover_with_cues(
     raise RuntimeError(f"All free TTS providers (Edge-TTS & gTTS) failed. Last Edge-TTS error: {last_err}")
 
 
+def _wrap_balanced_caption(text: str, max_chars_per_line: int = 42) -> str:
+    """Wrap caption text cleanly into 1 or 2 balanced lines with no awkward 1-word orphans."""
+    clean = re.sub(r"\s+", " ", str(text or "").strip())
+    if len(clean) <= max_chars_per_line:
+        return clean
+    words = clean.split()
+    if len(words) <= 2:
+        return clean
+    mid = len(clean) / 2.0
+    best_idx = max(1, len(words) // 2)
+    best_score = float("inf")
+    running = 0
+    for i in range(1, len(words)):
+        running += len(words[i - 1]) + (1 if i > 1 else 0)
+        left_len = running
+        right_len = len(clean) - running - 1
+        # Prefer balanced lines and natural punctuation breaks
+        punct_bonus = -10.0 if words[i - 1].endswith((",", ";", ":", "—", "–", ".")) else 0.0
+        overflow_pen = 50.0 if max(left_len, right_len) > max_chars_per_line else 0.0
+        score = abs(left_len - mid) + abs(left_len - right_len) * 0.5 + punct_bonus + overflow_pen
+        if score < best_score:
+            best_score = score
+            best_idx = i
+    left = " ".join(words[:best_idx]).strip()
+    right = " ".join(words[best_idx:]).strip()
+    if not right:
+        return left
+    return f"{left}\n{right}"
+
+
 def split_caption_lines(narration: str, duration_sec: float, start_offset: float) -> list[tuple[float, float, str]]:
-    words = narration.split()
-    if not words:
+    """Split narration on natural clause/word boundaries for calm, readable documentary captions."""
+    clean = re.sub(r"\s+", " ", str(narration or "").strip())
+    if not clean:
         return []
-    chunk_size = 8
-    chunks = [" ".join(words[i:i + chunk_size]) for i in range(0, len(words), chunk_size)]
+    words = clean.split()
     total_words = len(words)
+    # Build phrases of ~6–12 words targeting <= 78 chars per cue, breaking preferentially at punctuation
+    chunks: list[str] = []
+    cur: list[str] = []
+    for w in words:
+        cand = " ".join([*cur, w])
+        if cur and (len(cur) >= 11 or len(cand) > 76):
+            chunks.append(" ".join(cur))
+            cur = [w]
+            continue
+        cur.append(w)
+        if len(cur) >= 6 and w.endswith((".", "!", "?", ";", ":", "—")):
+            chunks.append(" ".join(cur))
+            cur = []
+    if cur:
+        # Avoid leaving a tiny 1–2 word orphan cue at the end of a sentence
+        if chunks and len(cur) <= 2 and len(chunks[-1]) + 1 + len(" ".join(cur)) <= 84:
+            chunks[-1] = f"{chunks[-1]} {' '.join(cur)}"
+        else:
+            chunks.append(" ".join(cur))
+
     cursor = start_offset
+    end_cap = start_offset + duration_sec
     out: list[tuple[float, float, str]] = []
-    for chunk in chunks:
-        frac = len(chunk.split()) / total_words
-        span = max(0.8, duration_sec * frac)
-        out.append((cursor, min(start_offset + duration_sec, cursor + span), chunk))
-        cursor += span
+    for idx, chunk in enumerate(chunks):
+        frac = len(chunk.split()) / max(1, total_words)
+        span = max(0.95, duration_sec * frac)
+        cue_end = end_cap if idx == len(chunks) - 1 else min(end_cap, cursor + span)
+        if cue_end <= cursor + 0.25:
+            cue_end = min(end_cap, cursor + 0.3)
+        out.append((cursor, max(cursor + 0.25, cue_end), _wrap_balanced_caption(chunk)))
+        cursor = cue_end
     return out
+
+
+def format_ass_time(seconds: float) -> str:
+    s = max(0.0, float(seconds))
+    hrs = int(s // 3600)
+    mins = int((s % 3600) // 60)
+    secs = int(s % 60)
+    cs = int(round((s - int(s)) * 100))
+    if cs >= 100:
+        secs += 1
+        cs -= 100
+    if secs >= 60:
+        mins += 1
+        secs -= 60
+    if mins >= 60:
+        hrs += 1
+        mins -= 60
+    return f"{hrs}:{mins:02d}:{secs:02d}.{cs:02d}"
 
 
 def write_srt_file(cues: list[tuple[float, float, str]], out_srt: Path) -> None:
@@ -1375,15 +1508,93 @@ def write_srt_file(cues: list[tuple[float, float, str]], out_srt: Path) -> None:
     out_srt.write_text("\n".join(lines), encoding="utf-8")
 
 
+def write_ass_file(cues: list[tuple[float, float, str]], out_ass: Path, width: int = 1920, height: int = 1080) -> None:
+    """Write broadcast documentary ASS subtitles with smooth fade-in/out and balanced ivory typography."""
+    font_size = max(32, int(round(height * 0.041)))   # ~44px @ 1080p
+    margin_v = max(44, int(round(height * 0.062)))    # ~67px @ 1080p
+    margin_lr = max(72, int(round(width * 0.08)))
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {width}\n"
+        f"PlayResY: {height}\n"
+        "WrapStyle: 2\n"
+        "ScaledBorderAndShadow: yes\n"
+        "\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: DocCaption,DejaVu Sans,{font_size},&H00F4F6FA,&H00F4F6FA,&HAA080C14,&H8A05080F,"
+        f"-1,0,0,0,100,100,0.4,0,1,2.6,1.8,2,{margin_lr},{margin_lr},{margin_v},1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    rows: list[str] = []
+    for st, en, text in cues:
+        end_t = max(st + 0.35, en)
+        clean = str(text or "").strip().replace("{", "(").replace("}", ")").replace("\n", "\\N")
+        if not clean:
+            continue
+        rows.append(
+            f"Dialogue: 0,{format_ass_time(st)},{format_ass_time(end_t)},DocCaption,,0,0,0,,{{\\fad(120,140)}}{clean}"
+        )
+    out_ass.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
+
+
+def _load_used_music_keys(history_file: Path = BGM_HISTORY_FILE) -> list[str]:
+    if not history_file.is_file():
+        return []
+    try:
+        raw = json.loads(history_file.read_text(encoding="utf-8"))
+        if isinstance(raw, list):
+            return [str(x).strip() for x in raw if str(x).strip()]
+    except Exception:
+        pass
+    return []
+
+
+def _record_used_music_key(key: str, history_file: Path = BGM_HISTORY_FILE) -> None:
+    clean = str(key or "").strip()
+    if not clean:
+        return
+    try:
+        used = [k for k in _load_used_music_keys(history_file) if k != clean]
+        used.append(clean)
+        history_file.parent.mkdir(parents=True, exist_ok=True)
+        history_file.write_text(json.dumps(used[-BGM_HISTORY_MAX:], indent=2) + "\n", encoding="utf-8")
+    except Exception as exc:
+        log(f"  [music] Could not save used music history ({exc}).")
+
+
+def _is_solemn_music_candidate(text: str) -> bool:
+    """Return True only when track metadata sounds solemn/ambient and contains zero upbeat/distracting terms."""
+    low = f" {str(text or '').lower()} "
+    if any(bad in low for bad in NON_SOLEMN_MUSIC_TERMS):
+        return False
+    return True
+
+
+def _pick_rotated_candidate(items: list[Any], key_fn, title_seed: str, used_keys: set[str]) -> Any | None:
+    """Select deterministically by title seed while strictly avoiding recently used music tracks."""
+    if not items:
+        return None
+    fresh = [it for it in items if key_fn(it) not in used_keys]
+    pool = fresh if fresh else items
+    digest = int(hashlib.sha1((title_seed or "doc").encode("utf-8")).hexdigest()[:8], 16)
+    return pool[digest % len(pool)]
+
+
 def _infer_music_mood(music_hint: str, title: str) -> str:
     combined = f"{music_hint} {title}".lower()
     if any(w in combined for w in ("terrif", "scary", "haunt", "dark", "horror", "eerie", "tense", "ominous", "mystery", "suspense", "ghost", "creepy")):
-        return "dark ambient suspense"
-    if any(w in combined for w in ("beauty", "beautiful", "korea", "japan", "nature", "island", "travel", "warm", "serene", "peaceful", "wondrous")):
-        return "warm serene ambient"
-    if any(w in combined for w in ("history", "ancient", "empire", "civilization", "war", "king", "queen", "cinematic", "epic")):
-        return "cinematic orchestral ambient"
-    return "calm documentary ambient"
+        return "solemn dark ambient suspense"
+    if any(w in combined for w in ("traged", "loss", "disaster", "fallen", "extinction", "famine", "war", "siege", "funeral", "memorial")):
+        return "somber tragic cello elegy"
+    if any(w in combined for w in ("history", "ancient", "empire", "civilization", "king", "queen", "cinematic", "monument", "ruin")):
+        return "solemn orchestral strings ambient"
+    return "solemn reflective ambient underscore"
 
 
 def _is_valid_audio_file(path: Path, min_duration: float = 0.5) -> bool:
@@ -1425,64 +1636,90 @@ def _download_music_if_valid(url: str, dest: Path, headers: dict[str, str] | Non
     return True
 
 
+def _solemn_queries_for_title(mood: str, title: str) -> list[str]:
+    seed = int(hashlib.sha1(f"{mood}:{title}".encode("utf-8")).hexdigest()[:8], 16)
+    rotated = [
+        SOLEMN_SEARCH_QUERIES[(seed + i) % len(SOLEMN_SEARCH_QUERIES)]
+        for i in range(3)
+    ]
+    return list(dict.fromkeys([*rotated, f"{mood} instrumental"]))
+
+
 def _try_freesound_music(
     mood: str,
+    title: str,
     freesound_key: str,
     cache: ApiCache,
     music_cache_dir: Path,
-) -> tuple[Path, dict[str, str]] | None:
+    used_keys: set[str],
+) -> tuple[Path, dict[str, str], str] | None:
     if not freesound_key or _freesound_circuit_open:
         return None
-    query = f"{mood} instrumental background music"
-    data = _cached_get_json(
-        cache,
-        f"freesound_music:{query.lower()}",
-        "https://freesound.org/apiv2/search/text/",
-        params={
-            "query": query,
-            "fields": "id,name,username,license,url,previews,duration",
-            "filter": "duration:[30 TO 420]",
-            "sort": "rating_desc",
-            "page_size": 5,
-            "token": freesound_key,
-        },
-        provider="freesound",
-    )
-    if not data:
-        return None
-    for item in data.get("results") or []:
-        fid = str(item.get("id") or "")
-        lic_l = str(item.get("license") or "").lower()
-        if any(bad in lic_l for bad in ("by-nc", "nc-sa", "nc-nd", "by-nd", "noncommercial", "non-commercial", "noderivs")):
+    for query in _solemn_queries_for_title(mood, title):
+        data = _cached_get_json(
+            cache,
+            f"freesound_music:{query.lower()}",
+            "https://freesound.org/apiv2/search/text/",
+            params={
+                "query": query,
+                "fields": "id,name,username,license,url,previews,duration,tags",
+                "filter": "duration:[45 TO 480]",
+                "sort": "rating_desc",
+                "page_size": 15,
+                "token": freesound_key,
+            },
+            provider="freesound",
+        )
+        if not data:
             continue
-        previews = item.get("previews") or {}
-        url = str(previews.get("preview-hq-mp3") or previews.get("preview-lq-mp3") or "")
-        if not fid or not url:
-            continue
-        dest = ensure_confined(music_cache_dir / f"freesound_bgm_{fid}.mp3", music_cache_dir)
-        if _download_music_if_valid(url, dest):
-            credit = {
-                "title": str(item.get("name") or f"Freesound track {fid}").strip()[:100],
-                "author": str(item.get("username") or "Freesound artist").strip()[:80],
-                "license": str(item.get("license") or "Creative Commons").strip()[:80],
-                "url": str(item.get("url") or f"https://freesound.org/s/{fid}/"),
-                "source": "Freesound",
-            }
-            log(f"Fetched free background music from Freesound: {dest.name} ({credit['title']})")
-            return dest, credit
+        candidates: list[dict[str, Any]] = []
+        for item in data.get("results") or []:
+            fid = str(item.get("id") or "")
+            lic_l = str(item.get("license") or "").lower()
+            if any(bad in lic_l for bad in ("by-nc", "nc-sa", "nc-nd", "by-nd", "noncommercial", "non-commercial", "noderivs")):
+                continue
+            tags_txt = " ".join(str(t) for t in (item.get("tags") or []))
+            if not _is_solemn_music_candidate(f"{item.get('name') or ''} {tags_txt}"):
+                continue
+            previews = item.get("previews") or {}
+            url = str(previews.get("preview-hq-mp3") or previews.get("preview-lq-mp3") or "")
+            if fid and url:
+                candidates.append(item)
+        while candidates:
+            item = _pick_rotated_candidate(
+                candidates,
+                lambda it: f"freesound:{it.get('id')}",
+                title,
+                used_keys,
+            )
+            if item is None:
+                break
+            candidates.remove(item)
+            fid = str(item.get("id") or "")
+            previews = item.get("previews") or {}
+            url = str(previews.get("preview-hq-mp3") or previews.get("preview-lq-mp3") or "")
+            dest = ensure_confined(music_cache_dir / f"freesound_bgm_{fid}.mp3", music_cache_dir)
+            if _download_music_if_valid(url, dest):
+                credit = {
+                    "title": str(item.get("name") or f"Freesound track {fid}").strip()[:100],
+                    "author": str(item.get("username") or "Freesound artist").strip()[:80],
+                    "license": str(item.get("license") or "Creative Commons").strip()[:80],
+                    "url": str(item.get("url") or f"https://freesound.org/s/{fid}/"),
+                    "source": "Freesound",
+                }
+                log(f"Fetched solemn background music from Freesound: {dest.name} ({credit['title']})")
+                return dest, credit, f"freesound:{fid}"
     return None
 
 
 def _try_wikimedia_music(
     mood: str,
+    title: str,
     cache: ApiCache,
     music_cache_dir: Path,
-) -> tuple[Path, dict[str, str]] | None:
-    search_terms = [
-        f"{mood} instrumental",
-        "ambient instrumental music",
-        "cinematic background music",
-    ]
+    used_keys: set[str],
+) -> tuple[Path, dict[str, str], str] | None:
+    search_terms = _solemn_queries_for_title(mood, title)
     for query in search_terms:
         data = _cached_get_json(
             cache,
@@ -1493,7 +1730,7 @@ def _try_wikimedia_music(
                 "generator": "search",
                 "gsrnamespace": "6",
                 "gsrsearch": f"{query} filetype:audio",
-                "gsrlimit": "6",
+                "gsrlimit": "15",
                 "prop": "imageinfo",
                 "iiprop": "url|size|extmetadata|mime",
                 "format": "json",
@@ -1506,59 +1743,79 @@ def _try_wikimedia_music(
         pages = (data.get("query") or {}).get("pages") or {}
         if not isinstance(pages, dict):
             continue
+        candidates: list[dict[str, Any]] = []
         for page in pages.values():
             if not isinstance(page, dict):
                 continue
-            title = str(page.get("title") or "").strip()
+            pg_title = str(page.get("title") or "").strip()
             infos = page.get("imageinfo") or []
-            if not title or not infos or not isinstance(infos[0], dict):
+            if not pg_title or not infos or not isinstance(infos[0], dict):
+                continue
+            if not _is_solemn_music_candidate(pg_title):
                 continue
             info = infos[0]
             url = str(info.get("url") or "")
             ext = Path(urlparse(url).path).suffix.lower()
             size = int(info.get("size") or 0)
-            if ext not in (".mp3", ".ogg", ".wav") or size < 150_000 or size > 25_000_000:
+            if ext not in (".mp3", ".ogg", ".wav") or size < 250_000 or size > 25_000_000:
                 continue
-            extmeta = info.get("extmetadata") or {}
-            author = strip_html_tags((extmeta.get("Artist") or {}).get("value") or "Wikimedia Commons")
-            lic = strip_html_tags(
-                (extmeta.get("LicenseShortName") or {}).get("value")
-                or (extmeta.get("UsageTerms") or {}).get("value")
-                or "CC / Public Domain"
+            candidates.append({"page": page, "info": info, "title": pg_title, "url": url, "ext": ext})
+        while candidates:
+            entry = _pick_rotated_candidate(
+                candidates,
+                lambda e: f"wikimedia:{hashlib.sha1(e['title'].encode('utf-8')).hexdigest()[:12]}",
+                title,
+                used_keys,
             )
-            desc_url = str(info.get("descriptionurl") or f"https://commons.wikimedia.org/wiki/{title.replace(' ', '_')}")
-            digest = hashlib.sha1(title.encode("utf-8")).hexdigest()[:12]
-            dest = ensure_confined(music_cache_dir / f"wiki_bgm_{digest}{ext}", music_cache_dir)
-            if _download_music_if_valid(url, dest, headers={"User-Agent": WIKIMEDIA_USER_AGENT}):
+            if entry is None:
+                break
+            candidates.remove(entry)
+            pg_title = entry["title"]
+            info = entry["info"]
+            digest = hashlib.sha1(pg_title.encode("utf-8")).hexdigest()[:12]
+            dest = ensure_confined(music_cache_dir / f"wiki_bgm_{digest}{entry['ext']}", music_cache_dir)
+            if _download_music_if_valid(entry["url"], dest, headers={"User-Agent": WIKIMEDIA_USER_AGENT}):
+                extmeta = info.get("extmetadata") or {}
+                author = strip_html_tags((extmeta.get("Artist") or {}).get("value") or "Wikimedia Commons")
+                lic = strip_html_tags(
+                    (extmeta.get("LicenseShortName") or {}).get("value")
+                    or (extmeta.get("UsageTerms") or {}).get("value")
+                    or "CC / Public Domain"
+                )
+                desc_url = str(info.get("descriptionurl") or f"https://commons.wikimedia.org/wiki/{pg_title.replace(' ', '_')}")
                 credit = {
-                    "title": title[:100],
+                    "title": pg_title[:100],
                     "author": author[:80],
                     "license": lic[:80],
                     "url": desc_url,
                     "source": "Wikimedia Commons",
                 }
-                log(f"Fetched free background music from Wikimedia Commons: {dest.name} ({lic})")
-                return dest, credit
+                log(f"Fetched solemn background music from Wikimedia Commons: {dest.name} ({lic})")
+                return dest, credit, f"wikimedia:{digest}"
     return None
 
 
 def _try_internet_archive_music(
     mood: str,
+    title: str,
     cache: ApiCache,
     music_cache_dir: Path,
-) -> tuple[Path, dict[str, str]] | None:
+    used_keys: set[str],
+) -> tuple[Path, dict[str, str], str] | None:
     search_q = (
-        f"({mood} OR ambient OR cinematic) AND instrumental "
-        "AND mediatype:audio AND (licenseurl:*publicdomain* OR licenseurl:*creativecommons*)"
+        "(solemn OR somber OR melancholic OR dark OR elegy OR requiem) "
+        "AND (ambient OR cello OR strings OR piano OR orchestral) "
+        "AND instrumental AND mediatype:audio "
+        "AND (licenseurl:*publicdomain* OR licenseurl:*creativecommons*)"
     )
     data = _cached_get_json(
         cache,
-        f"archive_music:{mood.lower()}",
+        f"archive_music:solemn:{mood.lower()}",
         "https://archive.org/advancedsearch.php",
         params={
             "q": search_q,
             "fl[]": ["identifier", "title", "creator", "licenseurl"],
-            "rows": "5",
+            "rows": "15",
             "page": "1",
             "output": "json",
             "sort[]": "downloads desc",
@@ -1567,12 +1824,23 @@ def _try_internet_archive_music(
     )
     if not data:
         return None
-    docs = ((data.get("response") or {}).get("docs")) or []
-    for doc in docs:
-        if not isinstance(doc, dict):
-            continue
+    docs = [
+        d for d in (((data.get("response") or {}).get("docs")) or [])
+        if isinstance(d, dict) and d.get("identifier") and _is_solemn_music_candidate(str(d.get("title") or ""))
+    ]
+    while docs:
+        doc = _pick_rotated_candidate(
+            docs,
+            lambda d: f"ia:{d.get('identifier')}",
+            title,
+            used_keys,
+        )
+        if doc is None:
+            break
+        docs.remove(doc)
         ident = str(doc.get("identifier") or "").strip()
-        if not ident:
+        lic_raw = str(doc.get("licenseurl") or "").lower()
+        if any(bad in lic_raw for bad in ("by-nc", "nc-sa", "nc-nd", "by-nd", "noncommercial", "non-commercial", "noderivs")):
             continue
         meta = _cached_get_json(
             cache,
@@ -1582,65 +1850,126 @@ def _try_internet_archive_music(
         )
         if not meta:
             continue
+        mp3_files = []
         for fobj in meta.get("files") or []:
             if not isinstance(fobj, dict):
                 continue
             fname = str(fobj.get("name") or "")
-            if not fname.lower().endswith(".mp3"):
+            if not fname.lower().endswith(".mp3") or not _is_solemn_music_candidate(fname):
                 continue
             try:
                 fsize = int(fobj.get("size") or 0)
             except (TypeError, ValueError):
                 fsize = 0
-            if fsize < 300_000 or fsize > 25_000_000:
-                continue
-            lic_raw = str(doc.get("licenseurl") or "").lower()
-            if any(bad in lic_raw for bad in ("by-nc", "nc-sa", "nc-nd", "by-nd", "noncommercial", "non-commercial", "noderivs")):
-                continue
-            dl_url = f"https://archive.org/download/{ident}/{fname.replace(' ', '%20')}"
-            digest = hashlib.sha1(f"{ident}/{fname}".encode("utf-8")).hexdigest()[:12]
-            dest = ensure_confined(music_cache_dir / f"ia_bgm_{digest}.mp3", music_cache_dir)
-            if _download_music_if_valid(dl_url, dest):
-                creator_raw = doc.get("creator")
-                author = ", ".join(creator_raw) if isinstance(creator_raw, list) else str(creator_raw or "Internet Archive")
-                lic = str(doc.get("licenseurl") or "Public Domain / Creative Commons")
-                credit = {
-                    "title": str(doc.get("title") or ident).strip()[:100],
-                    "author": author.strip()[:80],
-                    "license": lic.strip()[:80],
-                    "url": f"https://archive.org/details/{ident}",
-                    "source": "Internet Archive",
-                }
-                log(f"Fetched free background music from Internet Archive: {dest.name} ({credit['title']})")
-                return dest, credit
+            if 450_000 <= fsize <= 25_000_000:
+                mp3_files.append(fname)
+        fname = _pick_rotated_candidate(mp3_files, lambda fn: f"ia:{ident}/{fn}", title, used_keys)
+        if not fname:
+            continue
+        dl_url = f"https://archive.org/download/{ident}/{fname.replace(' ', '%20')}"
+        digest = hashlib.sha1(f"{ident}/{fname}".encode("utf-8")).hexdigest()[:12]
+        dest = ensure_confined(music_cache_dir / f"ia_bgm_{digest}.mp3", music_cache_dir)
+        if _download_music_if_valid(dl_url, dest):
+            creator_raw = doc.get("creator")
+            author = ", ".join(creator_raw) if isinstance(creator_raw, list) else str(creator_raw or "Internet Archive")
+            lic = str(doc.get("licenseurl") or "Public Domain / Creative Commons")
+            credit = {
+                "title": str(doc.get("title") or ident).strip()[:100],
+                "author": author.strip()[:80],
+                "license": lic.strip()[:80],
+                "url": f"https://archive.org/details/{ident}",
+                "source": "Internet Archive",
+            }
+            log(f"Fetched solemn background music from Internet Archive: {dest.name} ({credit['title']})")
+            return dest, credit, f"ia:{ident}"
     return None
 
 
-def resolve_local_mood_music(music_dir: Path, mood_tag: str) -> Path | None:
-    """Resolve `assets/music/{mood}.mp3` strictly with safe fallback to `assets/music/dark_ambient.mp3`."""
+def resolve_local_mood_music(music_dir: Path, mood_tag: str, used_keys: set[str] | None = None, title_seed: str = "") -> Path | None:
+    """Resolve mood-matched track in `assets/music/` while rotating away from recently used files."""
     if not (music_dir.exists() and music_dir.is_dir()):
         return None
+    used = used_keys or set()
+    tracks = [
+        p for p in sorted(music_dir.iterdir())
+        if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS and p.stat().st_size > 4096
+        and _is_solemn_music_candidate(p.stem)
+    ]
+    if not tracks:
+        return None
     slug = re.sub(r"[^a-z0-9_]+", "_", str(mood_tag or "").strip().lower()).strip("_")
-    candidates: list[str] = []
+    preferred: list[Path] = []
     if slug:
         if slug in MOOD_MUSIC_MAP:
-            candidates.append(MOOD_MUSIC_MAP[slug])
-        candidates.append(f"{slug}.mp3")
-        # Also match first keyword if a multi-word mood hint was passed (e.g., "mysterious dark drone")
+            cand = music_dir / MOOD_MUSIC_MAP[slug]
+            if cand in tracks:
+                preferred.append(cand)
+        exact = music_dir / f"{slug}.mp3"
+        if exact in tracks and exact not in preferred:
+            preferred.append(exact)
         for tok in slug.split("_"):
             if tok in MOOD_MUSIC_MAP:
-                candidates.append(MOOD_MUSIC_MAP[tok])
-    candidates.append(DEFAULT_BGM_FALLBACK_FILE)
+                cand = music_dir / MOOD_MUSIC_MAP[tok]
+                if cand in tracks and cand not in preferred:
+                    preferred.append(cand)
+    # Prefer unused solemn tracks first so consecutive videos never repeat the exact same bed
+    unused_preferred = [p for p in preferred if f"local:{p.name}" not in used]
+    if unused_preferred:
+        return unused_preferred[0]
+    unused_all = [p for p in tracks if f"local:{p.name}" not in used]
+    if unused_all:
+        return _pick_rotated_candidate(unused_all, lambda p: f"local:{p.name}", title_seed, used)
+    return _pick_rotated_candidate(tracks, lambda p: f"local:{p.name}", title_seed, set())
 
-    seen: set[str] = set()
-    for fname in candidates:
-        if fname in seen:
-            continue
-        seen.add(fname)
-        cand = music_dir / fname
-        if cand.is_file() and cand.stat().st_size > 4096:
-            return cand
-    return None
+
+def _synthesize_solemn_score_bed(profile: dict[str, Any], out_mp3: Path) -> bool:
+    """Synthesize a rich, deeply solemn 64-second minor chord string/organ drone (no harsh repeating beeps)."""
+    chords = profile["chords"]
+    lpf = int(profile["lpf"])
+    chord_parts = []
+    for idx, (f0, f1, f2) in enumerate(chords):
+        st = idx * 16.0
+        # Smooth 16s overlapping bow swell per minor chord triad
+        expr = (
+            f"0.28*sin(2*PI*{f0:.2f}*t)+0.16*sin(2*PI*{f0 * 1.003:.2f}*t)"
+            f"+0.20*sin(2*PI*{f1:.2f}*t)+0.14*sin(2*PI*{f2:.2f}*t)"
+            f"+0.08*sin(2*PI*{f0 * 0.5:.2f}*t)"
+        )
+        chord_parts.append((st, expr))
+
+    inputs: list[str] = []
+    filters: list[str] = []
+    mix_labels: list[str] = []
+    for i, (st, expr) in enumerate(chord_parts):
+        inputs.extend(["-f", "lavfi", "-i", f"aevalsrc=exprs='{expr}':s=48000:d=19"])
+        delay_ms = int(round(st * 1000))
+        filters.append(
+            f"[{i}:a]lowpass=f={lpf},highpass=f=42,"
+            "afade=t=in:st=0:d=4.5:curve=qsin,afade=t=out:st=14.0:d=5.0:curve=qsin,"
+            f"adelay={delay_ms}|{delay_ms},volume=0.55[ch{i}]"
+        )
+        mix_labels.append(f"[ch{i}]")
+
+    air_idx = len(chord_parts)
+    inputs.extend(["-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.018:seed=19:s=48000:d=64"])
+    filters.append(f"[{air_idx}:a]bandpass=f=240:width_type=q:w=1.4,lowpass=f=480,volume=0.32[air]")
+    mix_labels.append("[air]")
+    filters.append(
+        f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=longest:normalize=0,"
+        "atrim=0:64,asetpts=PTS-STARTPTS,"
+        "aecho=0.82:0.78:190|370|620:0.26|0.18|0.11,"
+        "afade=t=in:st=0:d=2.5,afade=t=out:st=60.5:d=3.5,"
+        "loudnorm=I=-18:TP=-2.0:LRA=8[out]"
+    )
+    cmd = [
+        "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+        *inputs,
+        "-filter_complex", ";".join(filters),
+        "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "48000", "-ac", "2",
+        str(out_mp3),
+    ]
+    subprocess.run(cmd, check=True)
+    return out_mp3.is_file() and out_mp3.stat().st_size > 10_000
 
 
 def select_background_music(
@@ -1653,100 +1982,63 @@ def select_background_music(
     freesound_key: str = "",
 ) -> tuple[Path | None, dict[str, str] | None]:
     """
-    Zero-Gemini mood-matched background music chain:
-      1. Exact local mood file `assets/music/{mood}.mp3` (with fallback to `assets/music/dark_ambient.mp3`)
-      2. Token-matched local track in `./assets/music/`
-      3. Freesound APIv2 (optional, when FREESOUND_API_KEY is set)
-      4. Wikimedia Commons Audio Search (no API key, CC/Public Domain)
-      5. Internet Archive Audio Search (no API key, CC/Public Domain)
-      6. Built-in FFmpeg solemn/dark ambient instrumental bed (offline fallback)
+    Unique, solemn-only documentary music selector with rotation history (`data/used_music.json`):
+      1. Unused solemn local track in `assets/music/`
+      2. Freesound APIv2 solemn orchestral/cello/piano search (rotated)
+      3. Wikimedia Commons solemn audio search (rotated, CC/Public Domain)
+      4. Internet Archive solemn audio search (rotated, CC/Public Domain)
+      5. One of 5 distinct 64-second solemn minor chord drone scores (rotated via used_music.json)
     """
-    exact_local = resolve_local_mood_music(music_dir, music_hint)
-    if exact_local is not None:
-        log(f"Selected mood-matched local music track (mood='{music_hint or 'dark_ambient'}'): {exact_local.name}")
-        return exact_local, {
-            "title": exact_local.name,
+    used_keys = set(_load_used_music_keys())
+    mood = _infer_music_mood(music_hint, title)
+
+    local_hit = resolve_local_mood_music(music_dir, music_hint or mood, used_keys=used_keys, title_seed=title)
+    if local_hit is not None:
+        _record_used_music_key(f"local:{local_hit.name}")
+        log(f"Selected rotated solemn local music track (mood='{mood}'): {local_hit.name}")
+        return local_hit, {
+            "title": local_hit.name,
             "author": "Local library",
             "license": "User-supplied",
             "url": "",
             "source": "assets/music",
         }
 
-    mood = _infer_music_mood(music_hint, title)
-    if music_dir.exists() and music_dir.is_dir():
-        tracks = [
-            p for p in music_dir.iterdir()
-            if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS and p.stat().st_size > 4096
-        ]
-        if tracks:
-            mood_tokens = set(re.findall(r"[a-z]+", mood))
-            scored = []
-            for track in tracks:
-                name_tokens = set(re.findall(r"[a-z]+", track.stem.lower()))
-                overlap = len(mood_tokens & name_tokens)
-                scored.append((overlap, track.name, track))
-            scored.sort(key=lambda t: (-t[0], t[1]))
-            chosen = scored[0][2]
-            log(f"Selected local music loop: {chosen.name}")
-            return chosen, {
-                "title": chosen.name,
-                "author": "Local library",
-                "license": "User-supplied",
-                "url": "",
-                "source": "assets/music",
-            }
-
     if assets_dir is not None and cache is not None:
         music_cache_dir = ensure_confined(assets_dir / "music", assets_dir)
         music_cache_dir.mkdir(parents=True, exist_ok=True)
         for finder in (
-            lambda: _try_freesound_music(mood, freesound_key, cache, music_cache_dir),
-            lambda: _try_wikimedia_music(mood, cache, music_cache_dir),
-            lambda: _try_internet_archive_music(mood, cache, music_cache_dir),
+            lambda: _try_freesound_music(mood, title, freesound_key, cache, music_cache_dir, used_keys),
+            lambda: _try_wikimedia_music(mood, title, cache, music_cache_dir, used_keys),
+            lambda: _try_internet_archive_music(mood, title, cache, music_cache_dir, used_keys),
         ):
             hit = finder()
             if hit is not None:
-                return hit
+                dest, credit, used_key = hit
+                _record_used_music_key(used_key)
+                return dest, credit
 
-    # Built-in offline fallback: gentle ambient instrumental bed via FFmpeg
-    out_mp3 = ensure_confined(work_dir / "ambient_mood_bed.mp3", work_dir)
-    if any(w in mood for w in ("dark", "suspense", "eerie")):
-        expr = "0.22*(0.65*sin(2*PI*65.41*t)+0.35*sin(2*PI*98.0*t))*(0.8+0.2*sin(2*PI*0.11*t))+0.14*sin(2*PI*130.81*t)*exp(-2.8*mod(t,2.5))"
-        lpf = 950
-    elif any(w in mood for w in ("warm", "serene", "peaceful")):
-        expr = "0.22*(0.6*sin(2*PI*146.83*t)+0.4*sin(2*PI*220.0*t))*(0.8+0.2*sin(2*PI*0.14*t))+0.18*sin(2*PI*(293.66*eq(mod(floor(t*0.8),4),0)+329.63*eq(mod(floor(t*0.8),4),1)+392.0*eq(mod(floor(t*0.8),4),2)+440.0*eq(mod(floor(t*0.8),4),3))*t)*exp(-3.5*mod(t*0.8,1))"
-        lpf = 1600
-    else:
-        expr = "0.2*(0.6*sin(2*PI*110.0*t)+0.4*sin(2*PI*164.81*t))*(0.78+0.22*sin(2*PI*0.13*t))+0.16*sin(2*PI*220.0*t)*exp(-3.8*mod(t,1.8))"
-        lpf = 1300
+    # Offline fallback: rotate through 5 rich, distinct 64-second solemn minor chord scores
+    chosen_profile = _pick_rotated_candidate(
+        list(SOLEMN_SCORE_PROFILES),
+        lambda p: f"synth:{p['id']}",
+        title,
+        used_keys,
+    ) or SOLEMN_SCORE_PROFILES[0]
+    out_mp3 = ensure_confined(work_dir / f"solemn_{chosen_profile['id']}.mp3", work_dir)
     try:
-        subprocess.run(
-            [
-                "ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", f"aevalsrc=exprs='{expr}':s=48000:d=32",
-                "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.025:s=48000:d=32",
-                "-filter_complex",
-                f"[0:a]lowpass=f={lpf},highpass=f=45,aecho=0.8:0.75:150|300:0.3|0.2[m];"
-                "[1:a]bandpass=f=420:width_type=q:w=1.2,volume=0.45[air];"
-                "[m][air]amix=inputs=2:duration=first:normalize=0,"
-                "afade=t=in:st=0:d=1.5,afade=t=out:st=30.5:d=1.5,"
-                "loudnorm=I=-18:TP=-2.0:LRA=9[out]",
-                "-map", "[out]", "-c:a", "libmp3lame", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-                str(out_mp3),
-            ],
-            check=True,
-        )
-        if out_mp3.is_file() and out_mp3.stat().st_size > 10_000:
-            log(f"Synthesized built-in ambient music bed ({mood}): {out_mp3.name}")
+        if _synthesize_solemn_score_bed(chosen_profile, out_mp3):
+            _record_used_music_key(f"synth:{chosen_profile['id']}")
+            log(f"Synthesized solemn documentary score ({chosen_profile['label']}): {out_mp3.name}")
             return out_mp3, {
-                "title": f"Procedural ambient bed ({mood})",
-                "author": "Built-in FFmpeg synth",
+                "title": str(chosen_profile["label"]),
+                "author": "Built-in FFmpeg solemn score",
                 "license": "CC0 / Original",
                 "url": "",
                 "source": "ffmpeg",
             }
     except Exception as exc:
-        log(f"Warning: mood music synthesis failed ({exc}).")
+        log(f"Warning: solemn score synthesis failed ({exc}).")
     return None, None
 
 
@@ -1830,38 +2122,61 @@ def _build_timed_lower_third_drawtext(
     font_path: str | None,
     height: int = 1080,
 ) -> str:
-    """Return a single drawtext filter showing a faded documentary lower-third with a dark translucent box."""
+    """Return a refined two-tier documentary lower-third with gold accent bar, chapter eyebrow, and translucent slate card."""
     clean = str(title_text or "").strip()
     if not clean or display_sec <= 0.4:
         return ""
     safe_font = escape_subtitles_path(Path(font_path)) if font_path else ""
     font_arg = f"fontfile='{safe_font}':" if safe_font else ""
-    esc_text = escape_drawtext(clean)
+
+    m_ch = re.match(r"^(\d{1,2})\.\s*(.+)$", clean)
+    eyebrow = f"CHAPTER {int(m_ch.group(1)):02d}" if m_ch else "DOCUMENTARY CHAPTER"
+    headline = m_ch.group(2).strip() if m_ch else clean
 
     st = max(0.0, float(start_sec))
     dur = max(0.5, float(display_sec))
     end = st + dur
-    fade_in = min(0.4, dur * 0.25)
-    fade_out = min(0.5, dur * 0.25)
+    fade_in = min(0.45, dur * 0.22)
+    fade_out = min(0.55, dur * 0.24)
     fade_out_start = end - fade_out
 
-    # Escape commas inside FFmpeg expressions (`\,`) so filtergraph parser keeps them inside alpha/enable
     alpha_expr = (
         f"if(lt(t\\,{st + fade_in:.2f})\\,(t-{st:.2f})/{fade_in:.2f}\\,"
         f"if(lt(t\\,{fade_out_start:.2f})\\,1\\,"
         f"max(0\\,({end:.2f}-t)/{fade_out:.2f})))"
     )
     enable_expr = f"between(t\\,{st:.2f}\\,{end:.2f})"
-    font_size = max(22, int(round(height * 0.032)))  # ~35px @ 1080p, ~23px @ 720p
-    x_pos = max(36, int(round(height * 0.056)))      # ~60px @ 1080p
-    y_offset = max(120, int(round(height * 0.19)))   # Positioned cleanly above burned-in captions
-    border_w = max(10, int(round(height * 0.016)))   # ~17px @ 1080p
 
-    return (
-        f"drawtext={font_arg}text='{esc_text}':fontsize={font_size}:fontcolor=white:"
-        f"box=1:boxcolor=0x0B1120@0.76:boxborderw={border_w}:"
-        f"x={x_pos}:y=h-{y_offset}:alpha='{alpha_expr}':enable='{enable_expr}'"
+    x_bar = max(44, int(round(height * 0.056)))
+    bar_w = max(4, int(round(height * 0.0055)))
+    eyebrow_fs = max(14, int(round(height * 0.0175)))
+    title_fs = max(24, int(round(height * 0.032)))
+    pad_x = max(14, int(round(height * 0.018)))
+    pad_y = max(10, int(round(height * 0.013)))
+    panel_w = max(320, min(int(round(height * 0.92)), int(round(len(headline) * title_fs * 0.64 + pad_x * 2 + 24))))
+    panel_h = eyebrow_fs + title_fs + pad_y * 2 + 8
+    y_top = height - max(196, int(round(height * 0.255)))
+
+    esc_eye = escape_drawtext(eyebrow)
+    esc_head = escape_drawtext(headline)
+
+    bg_box = (
+        f"drawbox=x={x_bar}:y={y_top}:w={panel_w}:h={panel_h}:"
+        f"color=0x080D18@0.80:t=fill:enable='{enable_expr}'"
     )
+    gold_bar = (
+        f"drawbox=x={x_bar}:y={y_top}:w={bar_w}:h={panel_h}:"
+        f"color=0xD4AF37@0.95:t=fill:enable='{enable_expr}'"
+    )
+    eye_txt = (
+        f"drawtext={font_arg}text='{esc_eye}':fontsize={eyebrow_fs}:fontcolor=0xD4AF37:"
+        f"x={x_bar + bar_w + pad_x}:y={y_top + pad_y}:alpha='{alpha_expr}':enable='{enable_expr}'"
+    )
+    head_txt = (
+        f"drawtext={font_arg}text='{esc_head}':fontsize={title_fs}:fontcolor=0xF4F6FA:"
+        f"x={x_bar + bar_w + pad_x}:y={y_top + pad_y + eyebrow_fs + 6}:alpha='{alpha_expr}':enable='{enable_expr}'"
+    )
+    return f"{bg_box},{gold_bar},{eye_txt},{head_txt}"
 
 
 def build_chapter_card_filter(
@@ -2056,7 +2371,7 @@ def render_scene_segment(
         fc = (
             f"[0:v]{vf}[vout];"
             f"[1:a]{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[vo];"
-            f"[2:a]{a_norm},volume={SFX_VOLUME:.2f},atrim=0:{min(total_dur, 4.0):.3f},asetpts=PTS-STARTPTS[sfx];"
+            f"[2:a]{a_norm},lowpass=f=3800,volume={SFX_VOLUME:.2f},atrim=0:{min(total_dur, 4.0):.3f},asetpts=PTS-STARTPTS[sfx];"
             f"[vo][sfx]amix=inputs=2:duration=first:dropout_transition=1:normalize=0,{a_norm}[aout]"
         )
         cmd = [
@@ -2439,7 +2754,7 @@ def finalize_with_subtitles_and_ducked_bgm(
     apply_color_grade: bool = True,
 ) -> None:
     """Apply unified documentary color grade, chapter lower-thirds, burned-in subtitles,
-    sidechain-ducked BGM, chapter-transition whoosh/riser SFX, and loudnorm=-16 LUFS (48kHz stereo).
+    sidechain-ducked BGM, chapter-transition whoosh/riser SFX, and loudnorm=-15 LUFS (48kHz stereo).
     """
     stream_meta = _probe_stream_info(stitched_mp4)
     total_dur = max(0.5, float(stream_meta["duration"]))
@@ -2494,30 +2809,57 @@ def finalize_with_subtitles_and_ducked_bgm(
     mix_labels: list[str] = []
 
     if use_bgm and bgm_idx is not None:
-        # Split narration so sidechaincompress automatically ducks BGM whenever narrator speaks
-        a_parts.append(f"[0:a]{a_norm},asetpts=PTS-STARTPTS,asplit=2[vo_main][vo_sc]")
-        a_parts.append(
+        # 1) Pre-level narration cleanly to -15 LUFS with warm vocal clarity EQ + compression so voice ALWAYS dominates
+        vo_chain = (
+            f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
+            "highpass=f=80,lowpass=f=12000,"
+            "equalizer=f=180:width_type=o:w=1.2:g=1.4,"
+            "equalizer=f=3200:width_type=o:w=1.5:g=2.2,"
+            "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
+            "loudnorm=I=-15:TP=-1.5:LRA=6,"
+            "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            "asplit=2[vo_main][vo_sc]"
+        )
+        # 2) Pre-level ANY fetched/synthesized BGM to -16 LUFS FIRST, carve a vocal pocket (-7dB @ 2.2kHz),
+        #    then apply bgm_volume (default 0.09 = -20.9 dB under narration pauses!) so loud MP3s can NEVER overpower voice
+        safe_bgm_vol = max(0.04, min(0.14, float(bgm_volume)))
+        bgm_chain = (
             f"[{bgm_idx}:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
-            f"volume={bgm_volume:.3f},afade=t=in:st=0:d={BGM_FADE_IN_SEC:.1f},afade=t=out:st={fade_out_start:.2f}:d={BGM_FADE_OUT_SEC:.1f}[bgm]"
+            "loudnorm=I=-16:TP=-2.0:LRA=9,"
+            "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+            "highpass=f=50,"
+            "equalizer=f=280:width_type=o:w=1.4:g=-2.5,"
+            "equalizer=f=2200:width_type=o:w=2.0:g=-7.0,"
+            "lowpass=f=5500,"
+            f"volume={safe_bgm_vol:.3f},"
+            f"afade=t=in:st=0:d={BGM_FADE_IN_SEC:.1f},afade=t=out:st={fade_out_start:.2f}:d={BGM_FADE_OUT_SEC:.1f}[bgm]"
         )
-        a_parts.append(
-            "[bgm][vo_sc]sidechaincompress=threshold=0.04:ratio=2.8:attack=120:release=600:makeup=1[bgm_duck]"
+        # 3) Deep, silky sidechain ducking keyed off the pre-leveled narrator (~26-30 dB below voice while speaking)
+        duck_chain = (
+            "[bgm][vo_sc]sidechaincompress=threshold=0.012:ratio=5.5:attack=35:release=650:knee=4:makeup=1[bgm_duck]"
         )
+        a_parts.extend([vo_chain, bgm_chain, duck_chain])
         mix_labels.extend(["[vo_main]", "[bgm_duck]"])
     else:
-        a_parts.append(f"[0:a]{a_norm},asetpts=PTS-STARTPTS[vo_main]")
+        a_parts.append(
+            f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
+            "highpass=f=80,lowpass=f=12000,"
+            "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
+            "loudnorm=I=-15:TP=-1.5:LRA=6,"
+            "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[vo_main]"
+        )
         mix_labels.append("[vo_main]")
 
     if use_sfx and sfx_idx is not None:
-        # Place a short whoosh/riser SFX right at every chapter transition timestamp via integer-ms adelay
+        # Place a refined low-passed sub boom/riser at every chapter transition via integer-ms adelay
         n_cues = len(valid_trans_times)
         if n_cues == 1:
             split_labels = ["[sfx_raw0]"]
-            a_parts.append(f"[{sfx_idx}:a]{a_norm},volume={TRANSITION_SFX_VOLUME:.2f}[sfx_raw0]")
+            a_parts.append(f"[{sfx_idx}:a]{a_norm},lowpass=f=2400,volume={TRANSITION_SFX_VOLUME:.2f}[sfx_raw0]")
         else:
             split_labels = [f"[sfx_raw{i}]" for i in range(n_cues)]
             a_parts.append(
-                f"[{sfx_idx}:a]{a_norm},volume={TRANSITION_SFX_VOLUME:.2f},asplit={n_cues}{''.join(split_labels)}"
+                f"[{sfx_idx}:a]{a_norm},lowpass=f=2400,volume={TRANSITION_SFX_VOLUME:.2f},asplit={n_cues}{''.join(split_labels)}"
             )
         for i, ts in enumerate(valid_trans_times):
             delay_ms = max(0, int(round(max(0.0, ts - 0.15) * 1000)))
@@ -2526,11 +2868,11 @@ def finalize_with_subtitles_and_ducked_bgm(
             mix_labels.append(lbl)
 
     if len(mix_labels) == 1:
-        a_parts.append(f"{mix_labels[0]}{post_loudnorm}[aout]")
+        a_parts.append(f"{mix_labels[0]}alimiter=limit=0.92:attack=5:release=50,{post_loudnorm}[aout]")
     else:
         a_parts.append(
             f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=2:normalize=0,"
-            f"{post_loudnorm}[aout]"
+            f"alimiter=limit=0.92:attack=5:release=50,{post_loudnorm}[aout]"
         )
 
     fc = f"{v_chain};{';'.join(a_parts)}"
@@ -2538,7 +2880,7 @@ def finalize_with_subtitles_and_ducked_bgm(
         "-t", f"{total_dur:.3f}",
         "-filter_complex", fc,
         "-map", "[vout]", "-map", "[aout]",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-threads", "0",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0",
         "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
         "-movflags", "+faststart",
         "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
@@ -2551,7 +2893,8 @@ def finalize_with_subtitles_and_ducked_bgm(
     log(
         f"Final master rendered in {elapsed_fin:.1f}s "
         f"(duration={total_dur:.1f}s, grade={apply_color_grade}, "
-        f"lower_thirds={len(chapter_lower_thirds or [])}, trans_sfx={len(valid_trans_times) if use_sfx else 0}, loudnorm=-16 LUFS)."
+        f"bgm_vol={max(0.04, min(0.14, float(bgm_volume))):.3f}, "
+        f"lower_thirds={len(chapter_lower_thirds or [])}, trans_sfx={len(valid_trans_times) if use_sfx else 0}, loudnorm=-15 LUFS)."
     )
 
 
@@ -2793,7 +3136,7 @@ def main() -> int:
     )
     parser.add_argument("--rate", default=os.getenv("EDGE_TTS_RATE", EDGE_TTS_RATE), help="Edge-TTS speaking rate (default: -10%)")
     parser.add_argument("--pitch", default=os.getenv("EDGE_TTS_PITCH", EDGE_TTS_PITCH), help="Edge-TTS pitch shift (default: -6Hz)")
-    parser.add_argument("--bgm-volume", type=float, default=float(os.getenv("BGM_VOLUME", "0.17")))
+    parser.add_argument("--bgm-volume", type=float, default=float(os.getenv("BGM_VOLUME", str(BGM_DEFAULT_VOLUME))))
     parser.add_argument("--xfade", type=float, default=float(os.getenv("XFADE_DURATION", str(INTRA_CHAPTER_XFADE_SEC))))
     parser.add_argument("--chapter-xfade", type=float, default=float(os.getenv("CHAPTER_XFADE_DURATION", str(CHAPTER_XFADE_SEC))))
     parser.add_argument("--resolution", default="1920x1080", help="Output resolution: 1920x1080 (default) or 1280x720")
@@ -3170,8 +3513,10 @@ def main() -> int:
             sub_to_burn = external_sub
         else:
             srt_path = ensure_confined(out_dir / "captions.srt", out_dir)
+            ass_path = ensure_confined(out_dir / "captions.ass", out_dir)
             write_srt_file(all_cues, srt_path)
-            sub_to_burn = srt_path
+            write_ass_file(all_cues, ass_path, width=width, height=height)
+            sub_to_burn = ass_path
 
         stitched_path = ensure_confined(work_dir / "stitched.mp4", out_dir)
         print(
@@ -3234,13 +3579,13 @@ def main() -> int:
         log(
             f"Finalizing master: color grade, {len(chapter_lower_thirds)} chapter lower-thirds, "
             f"subtitles ({sub_to_burn.name}), sidechain BGM, {len(chapter_transition_times)} transition SFX, "
-            f"loudnorm=-16 LUFS -> {final_video.name}..."
+            f"loudnorm=-15 LUFS -> {final_video.name}..."
         )
         finalize_with_subtitles_and_ducked_bgm(
             stitched_mp4=stitched_path,
             srt_path=sub_to_burn,
             bgm_path=bgm_path,
-            bgm_volume=max(0.05, min(0.30, args.bgm_volume)),
+            bgm_volume=max(0.04, min(0.14, args.bgm_volume)),
             out_mp4=final_video,
             chapter_lower_thirds=chapter_lower_thirds,
             chapter_transition_times=chapter_transition_times,

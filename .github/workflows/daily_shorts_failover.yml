@@ -304,6 +304,6 @@ jobs:
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           TOPIC_OVERRIDE: ${{ inputs.topic }}
           TEST_RENDER: ${{ inputs.skip_upload }}
-          BGM_VOLUME: "0.17"
+          BGM_VOLUME: "0.09"
           XFADE_DURATION: "0.45"
         run: python3 -u main.py

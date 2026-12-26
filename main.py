@@ -125,7 +125,7 @@ def main() -> int:
 
     test_render = parse_bool_env("TEST_RENDER", False)
     dry_run = parse_bool_env("DRY_RUN", False)
-    bgm_volume = str(os.getenv("BGM_VOLUME") or config.get("bgmVolume") or ("0.14" if fmt == "short" else "0.17"))
+    bgm_volume = str(os.getenv("BGM_VOLUME") or config.get("bgmVolume") or ("0.14" if fmt == "short" else "0.09"))
     xfade_sec = str(os.getenv("XFADE_DURATION") or config.get("xfadeDurationSec") or "0.45")
 
     root_out = ROOT_DIR / "output"
