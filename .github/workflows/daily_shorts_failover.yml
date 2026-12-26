@@ -1,4 +1,4 @@
-name: Daily YouTube Shorts (Modal + Kaggle GPU Failover)
+name: Daily YouTube Pipeline (Shorts Modal+Kaggle / Long Documentary)
 
 on:
   schedule:
@@ -6,8 +6,16 @@ on:
     - cron: "0 5 * * *"
   workflow_dispatch:
     inputs:
+      format:
+        description: "Choose pipeline: 'shorts' (Blokwise 3D voxel on Modal T4 + Kaggle backup) or 'long' (16:9 documentary)"
+        required: true
+        type: choice
+        options:
+          - shorts
+          - long
+        default: shorts
       topic:
-        description: "Optional story topic override"
+        description: "Optional topic override (leave blank for dynamic rotation)"
         required: false
         type: string
         default: ""
@@ -17,7 +25,7 @@ on:
         type: boolean
         default: false
       force_kaggle_backup:
-        description: "Test Kaggle backup failover path directly (simulates Modal failure)"
+        description: "Simulate Modal failure to test Kaggle T4 x2 backup directly (shorts only)"
         required: false
         type: boolean
         default: false
@@ -31,6 +39,7 @@ concurrency:
 
 jobs:
   run-shorts:
+    if: github.event_name == 'schedule' || inputs.format == 'shorts'
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -43,8 +52,8 @@ jobs:
         with:
           python-version: "3.11"
 
-      # Step 1 (Primary): Modal T4 GPU
-      - name: Primary — Run Modal T4 Shorts pipeline
+      # Step 1 (Primary): Modal CPU orchestrator + isolated T4 GPU Blender renderer
+      - name: Primary — Run Modal T4 Blokwise Shorts pipeline
         id: modal_primary
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
@@ -68,8 +77,8 @@ jobs:
           fi
           "${cmd[@]}"
 
-      # Step 2 (Backup): Kaggle free T4 GPU — runs ONLY if Modal fails or is out of credits
-      - name: Backup — Trigger Kaggle free T4 GPU kernel on Modal failure
+      # Step 2 (Backup): Kaggle free T4 x2 GPU — runs ONLY if Modal fails or is out of credits
+      - name: Backup — Trigger Kaggle free T4 x2 GPU kernel on Modal failure
         if: failure()
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
@@ -81,7 +90,6 @@ jobs:
           fi
           python -m pip install --upgrade pip
           pip install kaggle
-          # Stamp the real Kaggle username dynamically without storing it in git
           python3 - <<'PY'
           import json, os
           from pathlib import Path
@@ -92,5 +100,52 @@ jobs:
           meta["id"] = f"{os.environ['KAGGLE_USERNAME'].strip()}/{slug}"
           meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
           PY
-          echo "Modal run failed — pushing backup GPU script to Kaggle..."
+          echo "Modal run failed — pushing Blokwise backup GPU script to Kaggle..."
           kaggle kernels push -p ./kaggle_backup
+
+  run-long:
+    if: github.event_name == 'workflow_dispatch' && inputs.format == 'long'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install FFmpeg and fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core
+
+      - name: Install Python dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          pip install -r pipeline/requirements.txt
+          pip install --upgrade edge-tts gTTS
+
+      - name: Run long-form 16:9 documentary pipeline
+        env:
+          PYTHONUNBUFFERED: "1"
+          FORMAT: long
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          FLUXNOTE_API_KEY: ${{ secrets.FLUXNOTE_API_KEY }}
+          FREESOUND_API_KEY: ${{ secrets.FREESOUND_API_KEY }}
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          TOPIC_OVERRIDE: ${{ inputs.topic }}
+          TEST_RENDER: ${{ inputs.skip_upload }}
+          BGM_VOLUME: "0.17"
+          XFADE_DURATION: "0.45"
+        run: python3 -u main.py
