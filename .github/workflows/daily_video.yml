@@ -67,6 +67,14 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install modal
+          export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n' | xargs)"
+          export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n' | xargs)"
+          MODAL_TOKEN_ID="${MODAL_TOKEN_ID#\"}"; MODAL_TOKEN_ID="${MODAL_TOKEN_ID%\"}"
+          MODAL_TOKEN_SECRET="${MODAL_TOKEN_SECRET#\"}"; MODAL_TOKEN_SECRET="${MODAL_TOKEN_SECRET%\"}"
+          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
+            echo "Error: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET must be set in GitHub Actions secrets."
+            exit 1
+          fi
           cmd=(modal run shorts_best_modal.py)
           if [ -n "$TOPIC_INPUT" ]; then
             cmd+=(--topic "$TOPIC_INPUT")
@@ -84,13 +92,31 @@ jobs:
         env:
           KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
           KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+          KAGGLE_API_TOKEN: ${{ secrets.KAGGLE_API_TOKEN }}
         run: |
-          if [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; then
-            echo "Error: KAGGLE_USERNAME and KAGGLE_KEY must be set in GitHub Actions secrets for failover."
+          if [ -z "$KAGGLE_USERNAME" ]; then
+            echo "Error: KAGGLE_USERNAME must be set in GitHub Actions secrets for failover."
+            exit 1
+          fi
+          if [ -z "$KAGGLE_API_TOKEN" ] && [ -z "$KAGGLE_KEY" ]; then
+            echo "Error: Set either KAGGLE_API_TOKEN (new token) or KAGGLE_KEY (legacy key) in GitHub Actions secrets."
             exit 1
           fi
           python -m pip install --upgrade pip
           pip install kaggle
+          mkdir -p "$HOME/.kaggle"
+          if [ -n "$KAGGLE_API_TOKEN" ]; then
+            printf '%s' "$KAGGLE_API_TOKEN" > "$HOME/.kaggle/access_token"
+            chmod 600 "$HOME/.kaggle/access_token"
+          else
+            python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          p = Path.home() / ".kaggle" / "kaggle.json"
+          p.write_text(json.dumps({"username": os.environ["KAGGLE_USERNAME"].strip(), "key": os.environ["KAGGLE_KEY"].strip()}), encoding="utf-8")
+          p.chmod(0o600)
+          PY
+          fi
           python3 - <<'PY'
           import json, os
           from pathlib import Path

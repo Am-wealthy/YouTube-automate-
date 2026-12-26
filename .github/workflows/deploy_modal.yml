@@ -36,4 +36,13 @@ jobs:
         env:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
-        run: modal deploy shorts_best_modal.py
+        run: |
+          export MODAL_TOKEN_ID="$(printf '%s' "$MODAL_TOKEN_ID" | tr -d '\r\n' | xargs)"
+          export MODAL_TOKEN_SECRET="$(printf '%s' "$MODAL_TOKEN_SECRET" | tr -d '\r\n' | xargs)"
+          MODAL_TOKEN_ID="${MODAL_TOKEN_ID#\"}"; MODAL_TOKEN_ID="${MODAL_TOKEN_ID%\"}"
+          MODAL_TOKEN_SECRET="${MODAL_TOKEN_SECRET#\"}"; MODAL_TOKEN_SECRET="${MODAL_TOKEN_SECRET%\"}"
+          if [ -z "$MODAL_TOKEN_ID" ] || [ -z "$MODAL_TOKEN_SECRET" ]; then
+            echo "Error: MODAL_TOKEN_ID and MODAL_TOKEN_SECRET must be set in GitHub Actions secrets."
+            exit 1
+          fi
+          modal deploy shorts_best_modal.py
