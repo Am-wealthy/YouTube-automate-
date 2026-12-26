@@ -4,29 +4,30 @@ on:
   workflow_dispatch:
     inputs:
       format:
-        description: "Video format: 'long' (16:9 documentary only; Shorts run strictly via shorts_best_modal.py)"
+        description: "Choose format: 'shorts' (Modal T4 + Kaggle backup) or 'long' (16:9 documentary)"
         required: true
         type: choice
         options:
+          - shorts
           - long
-        default: long
+        default: shorts
       topic_override:
         description: "Optional specific topic"
         required: false
         type: string
         default: ""
       test_render:
-        description: "Fast smoke-test render on first 3 beats/scenes only (skips live YouTube upload)"
-        type: boolean
+        description: "Skip live YouTube upload (render & QA only)"
         required: false
+        type: boolean
         default: false
       dry_run:
         description: "Validate script, assets, and config without rendering or uploading"
-        type: boolean
         required: false
+        type: boolean
         default: false
       notify_subscribers:
-        description: "Override notifySubscribers (true/false, optional)"
+        description: "Override notifySubscribers (true/false, optional, long-form only)"
         required: false
         type: string
         default: ""
@@ -39,7 +40,69 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  run-shorts:
+    if: inputs.format == 'shorts'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Primary — Run Modal T4 Blokwise Shorts pipeline
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          TOPIC_INPUT: ${{ inputs.topic_override }}
+          SKIP_UPLOAD_INPUT: ${{ inputs.test_render }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          python -m pip install --upgrade pip
+          pip install modal
+          cmd=(modal run shorts_best_modal.py)
+          if [ -n "$TOPIC_INPUT" ]; then
+            cmd+=(--topic "$TOPIC_INPUT")
+          fi
+          if [ "$DRY_RUN_INPUT" = "true" ]; then
+            cmd+=(--dry-run)
+          fi
+          if [ "$SKIP_UPLOAD_INPUT" = "true" ]; then
+            cmd+=(--skip-upload)
+          fi
+          "${cmd[@]}"
+
+      - name: Backup — Trigger Kaggle free T4 x2 GPU kernel on Modal failure
+        if: failure()
+        env:
+          KAGGLE_USERNAME: ${{ secrets.KAGGLE_USERNAME }}
+          KAGGLE_KEY: ${{ secrets.KAGGLE_KEY }}
+        run: |
+          if [ -z "$KAGGLE_USERNAME" ] || [ -z "$KAGGLE_KEY" ]; then
+            echo "Error: KAGGLE_USERNAME and KAGGLE_KEY must be set in GitHub Actions secrets for failover."
+            exit 1
+          fi
+          python -m pip install --upgrade pip
+          pip install kaggle
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+
+          meta_path = Path("kaggle_backup/kernel-metadata.json")
+          meta = json.loads(meta_path.read_text(encoding="utf-8"))
+          slug = meta["id"].split("/", 1)[-1]
+          meta["id"] = f"{os.environ['KAGGLE_USERNAME'].strip()}/{slug}"
+          meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+          PY
+          echo "Modal run failed — pushing Blokwise backup GPU script to Kaggle..."
+          kaggle kernels push -p ./kaggle_backup
+
   generate-and-upload:
+    if: inputs.format == 'long'
     runs-on: ubuntu-latest
     timeout-minutes: 60
 
@@ -99,7 +162,6 @@ jobs:
             output/qa_report.json
             output/chapters.json
             output/outline.json
-            output/short_visual.mp4
             output/**/video.mp4
             output/**/beats.json
             output/**/script.json
