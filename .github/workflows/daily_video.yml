@@ -46,7 +46,7 @@ jobs:
   run-shorts:
     if: github.event_name == 'workflow_dispatch' && inputs.format == 'shorts'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     steps:
       - name: Checkout repository
@@ -65,7 +65,7 @@ jobs:
         run: |
           python3 -m pip install --upgrade pip
           python3 - <<'PY'
-          import json, os, re, subprocess, sys
+          import json, os, re, subprocess, sys, time
           from pathlib import Path
 
           def clean(val: str, var_name: str) -> str:
@@ -112,12 +112,81 @@ jobs:
           meta_path = Path("kaggle_backup/kernel-metadata.json")
           meta = json.loads(meta_path.read_text(encoding="utf-8"))
           slug = meta["id"].split("/", 1)[-1]
-          meta["id"] = f"{username}/{slug}"
+          kernel_id = f"{username}/{slug}"
+          meta["id"] = kernel_id
           meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
-          print("Pushing Blokwise Shorts GPU script to Kaggle...", flush=True)
-          sys.exit(subprocess.run(["kaggle", "kernels", "push", "-p", "./kaggle_backup"], env=env).returncode)
+          print(f"Pushing Blokwise Shorts GPU script to Kaggle ({kernel_id})...", flush=True)
+          push = subprocess.run(["kaggle", "kernels", "push", "-p", "./kaggle_backup"], env=env, text=True)
+          if push.returncode != 0:
+              sys.exit(push.returncode)
+
+          out_dir = Path("kaggle_out")
+          out_dir.mkdir(parents=True, exist_ok=True)
+          deadline = time.time() + 32 * 60
+          start_ts = time.time()
+          poll_sec = 20
+          final_state = "timeout"
+          last_status_line = ""
+          saw_active = False
+          print("Waiting for Kaggle GPU kernel to finish (so this run never fakes green)...", flush=True)
+          time.sleep(10)
+          while time.time() < deadline:
+              st = subprocess.run(
+                  ["kaggle", "kernels", "status", kernel_id],
+                  env=env,
+                  capture_output=True,
+                  text=True,
+              )
+              line = ((st.stdout or "") + " " + (st.stderr or "")).strip().replace("\n", " | ")
+              if line and line != last_status_line:
+                  print(f"[Kaggle status] {line}", flush=True)
+                  last_status_line = line
+              low = line.lower()
+              if any(w in low for w in ("queued", "running", "pending")):
+                  saw_active = True
+              elif "complete" in low and (saw_active or (time.time() - start_ts) >= 30):
+                  final_state = "complete"
+                  break
+              elif ("error" in low or "cancel" in low) and (saw_active or (time.time() - start_ts) >= 20):
+                  final_state = "error"
+                  break
+              time.sleep(poll_sec)
+
+          print(f"Fetching Kaggle output and logs for {kernel_id}...", flush=True)
+          subprocess.run(
+              ["kaggle", "kernels", "output", kernel_id, "-p", str(out_dir)],
+              env=env,
+              check=False,
+          )
+          logs = sorted(out_dir.glob("*.log"))
+          combined_log = ""
+          for lp in logs:
+              txt = lp.read_text(encoding="utf-8", errors="replace")
+              combined_log += txt + "\n"
+              tail = "\n".join(txt.splitlines()[-120:])
+              print(f"--- Kaggle log tail ({lp.name}) ---\n{tail}\n--- end log ---", flush=True)
+
+          if final_state == "timeout":
+              print(f"Error: Kaggle kernel {kernel_id} did not finish within 32 minutes. Last status: {last_status_line}", flush=True)
+              sys.exit(1)
+          if final_state != "complete":
+              print(f"Error: Kaggle kernel {kernel_id} ended with status '{final_state}'. Check the log tail above.", flush=True)
+              sys.exit(1)
+          if "YOUTUBE_TOKEN_JSON missing in Kaggle Secrets" in combined_log:
+              print("::warning::Kaggle rendered the video but skipped YouTube upload because YOUTUBE_TOKEN_JSON is missing in Kaggle Secrets.", flush=True)
+          elif "Kaggle backup upload complete" in combined_log:
+              print("YouTube Shorts upload confirmed in Kaggle log!", flush=True)
           PY
+
+      - name: Upload Kaggle Shorts outputs and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kaggle-shorts-${{ github.run_id }}
+          path: kaggle_out/
+          if-no-files-found: ignore
+          retention-days: 14
 
   generate-and-upload:
     if: github.event_name == 'schedule' || inputs.format == 'long'

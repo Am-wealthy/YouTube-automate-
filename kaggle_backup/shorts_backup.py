@@ -52,9 +52,17 @@ def _ensure_dependencies() -> None:
     missing = [pkg for mod, pkg in REQUIRED_PIP if importlib.util.find_spec(mod) is None]
     if missing:
         print(f"Installing Kaggle dependencies: {missing}", flush=True)
-        subprocess.run([sys.executable, "-m", "pip", "install", "-q", *missing], check=True)
-    if shutil.which("ffmpeg") is None:
-        subprocess.run(["apt-get", "update", "-qq"], check=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", *missing], check=True)
+    need_sys_deps = shutil.which("ffmpeg") is None
+    if not need_sys_deps:
+        probe = subprocess.run([sys.executable, "-c", "import bpy"], capture_output=True, text=True)
+        if probe.returncode != 0:
+            print(f"bpy import probe failed ({(probe.stderr or probe.stdout).strip()}); installing system GL/X11 libraries...", flush=True)
+            need_sys_deps = True
+    if need_sys_deps:
+        env = os.environ.copy()
+        env["DEBIAN_FRONTEND"] = "noninteractive"
+        subprocess.run(["apt-get", "update", "-qq"], check=True, env=env)
         subprocess.run(
             [
                 "apt-get", "install", "-y", "-qq",
@@ -63,6 +71,7 @@ def _ensure_dependencies() -> None:
                 "ffmpeg", "fonts-dejavu-core",
             ],
             check=True,
+            env=env,
         )
 
 
