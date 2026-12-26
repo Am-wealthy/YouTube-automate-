@@ -141,12 +141,20 @@ jobs:
                   st0_out = ((st0.stdout or "") + " " + (st0.stderr or "")).strip().replace("\n", " | ")
                   print(f"[Existing kernel status] {st0_out}", flush=True)
                   ls = subprocess.run(
-                      ["kaggle", "kernels", "list", "--mine", "--search", "youtube-shorts"],
+                      ["kaggle", "kernels", "list", "--mine", "--search", "shorts"],
                       env=env,
                       capture_output=True,
                       text=True,
                   )
                   ls_out = ((ls.stdout or "") + "\n" + (ls.stderr or "")).strip()
+                  if not ls_out:
+                      ls = subprocess.run(
+                          ["kaggle", "kernels", "list", "--mine", "--page-size", "10"],
+                          env=env,
+                          capture_output=True,
+                          text=True,
+                      )
+                      ls_out = ((ls.stdout or "") + "\n" + (ls.stderr or "")).strip()
                   if ls_out:
                       print(f"[Matching kernels on your account]\n{ls_out}", flush=True)
                   if any(w in st0_out.lower() for w in ("queued", "running", "pending")):
@@ -155,8 +163,8 @@ jobs:
                   else:
                       print(
                           "Error: Kaggle rejected the push with 409 Conflict. This usually means either:\n"
-                          "  1) A Kaggle Notebook (not Script) or different kernel already uses title 'YouTube Shorts Cinema Backup' or slug 'youtube-shorts-cinema-backup'.\n"
-                          "  2) Your Kaggle username slug in URLs differs from KAGGLE_USERNAME.\n"
+                          f"  1) A Kaggle Notebook (not Script) or different kernel already uses title '{meta.get('title')}' or slug '{slug}'.\n"
+                          "  2) Your Kaggle URL username slug differs from the KAGGLE_USERNAME secret (must be the username from kaggle.com/<username>, not display name or email).\n"
                           "Check the '[Matching kernels on your account]' output above, or open Kaggle -> Code -> delete/rename the conflicting item and re-run.",
                           flush=True,
                       )
