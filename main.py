@@ -6,12 +6,9 @@ Unified entry point for the automated YouTube pipeline supporting two formats:
    - pipeline/generate_script.py  (Gemini API: documentary script, chapters, visual queries)
    - pipeline/render_video.py     (Coverr, NASA, Pixabay, Pexels, Wikimedia Commons best-match,
                                    Edge-TTS/gTTS voiceover, FFmpeg 1920x1080@30fps)
-2. format == "short" (DISABLED / QUARANTINED here):
-   - YouTube Shorts run STRICTLY on Modal T4 GPU via `shorts_best_modal.py`
-     (with automatic Kaggle T4 GPU failover via `.github/workflows/daily_shorts_failover.yml`).
-   - Local Remotion rendering and procedural glTF 2.0 props are disabled.
-
-Uses Gemini strictly for scripting — never for images, animation, or music.
+2. format == "short":
+   - pipeline/generate_map_short.py  (Gemini API: 6-10 beats, 30-58s, edge-tts, FFmpeg music/SFX)
+   - remotion_shorts/                (Remotion + MapLibre GL JS MapShort, 1080x1920@30fps)
 """
 
 from __future__ import annotations
@@ -26,12 +23,13 @@ from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path.cwd().resolve()
+REMOTION_DIR = ROOT_DIR / "remotion_shorts"
 STATE_FILE = ROOT_DIR / "dashboard_state.json"
 CONFIG_FILE = ROOT_DIR / "config" / "channel_config.json"
 HISTORY_FILE = ROOT_DIR / "history.json"
 PUBLISHED_TITLES_FILE = ROOT_DIR / "data" / "published_titles.json"
 DEFAULT_LONG_NICHE = "World Travel, Hidden History & Mysteries"
-DEFAULT_SHORT_TOPIC = "What happens if Earth stopped spinning for one second?"
+DEFAULT_SHORT_TOPIC = "Why Bir Tawil Is Claimed By No Country On Earth"
 
 
 def log(msg: str) -> None:
@@ -132,12 +130,60 @@ def main() -> int:
     root_out.mkdir(parents=True, exist_ok=True)
 
     if fmt == "short":
-        log(
-            "ERROR: Local Remotion / procedural glTF Shorts rendering in main.py is disabled. "
-            "Run Shorts strictly on Modal T4 GPU via `modal run shorts_best_modal.py` "
-            "(or trigger `.github/workflows/daily_shorts_failover.yml`)."
-        )
-        return 2
+        manifest_path = REMOTION_DIR / "manifest.json"
+        short_privacy = os.getenv("SHORT_PRIVACY_STATUS", "unlisted").strip().lower()
+        if short_privacy not in ("unlisted", "private", "public"):
+            short_privacy = "unlisted"
+        upload_short = parse_bool_env("UPLOAD_TO_YOUTUBE", False) and not dry_run and not test_render
+
+        gen_cmd = [
+            sys.executable, "-u", str(ROOT_DIR / "pipeline" / "generate_map_short.py"),
+            "--topic", topic,
+            "--out-dir", str(REMOTION_DIR),
+            "--voice", voice,
+        ]
+        if dry_run:
+            gen_cmd.extend(["--sample", "--skip-tts"])
+
+        log(f"Shorts MapShort pipeline active: topic='{topic}', voice='{voice}', dry_run={dry_run}, test_render={test_render}")
+        log("Step 1/2: Generating vertical MapShort manifest.json, voiceover, music, and SFX...")
+        gen_proc = subprocess.run(gen_cmd)
+        if gen_proc.returncode != 0:
+            log(f"MapShort generation failed with exit code {gen_proc.returncode}.")
+            return gen_proc.returncode
+
+        if dry_run:
+            log("dry_run=true: skipping Remotion render and YouTube upload.")
+            return 0
+
+        render_cmd = [
+            "npx", "remotion", "render",
+            "src/index.ts", "MapShort", "out/short.mp4",
+            "--props=./manifest.json",
+            "--gl=angle",
+            "--concurrency=1",
+        ]
+        log("Step 2/2: Rendering vertical MapShort (1080x1920, 30fps) via Remotion + MapLibre...")
+        render_proc = subprocess.run(render_cmd, cwd=str(REMOTION_DIR))
+        if render_proc.returncode != 0:
+            log(f"MapShort render failed with exit code {render_proc.returncode}.")
+            return render_proc.returncode
+
+        if upload_short:
+            up_cmd = [
+                sys.executable, "-u", str(ROOT_DIR / "pipeline" / "generate_map_short.py"),
+                "--upload",
+                "--out-dir", str(REMOTION_DIR),
+                "--video-path", str(REMOTION_DIR / "out" / "short.mp4"),
+                "--privacy", short_privacy,
+            ]
+            log(f"Uploading rendered Short to YouTube (privacy='{short_privacy}')...")
+            up_proc = subprocess.run(up_cmd)
+            if up_proc.returncode != 0:
+                log(f"Short upload failed with exit code {up_proc.returncode}.")
+                return up_proc.returncode
+
+        script_path = manifest_path
     else:
         out_dir = root_out / "video_1"
         out_dir.mkdir(parents=True, exist_ok=True)

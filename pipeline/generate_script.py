@@ -1857,6 +1857,74 @@ def generate_script(
             continue
 
         validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
+        if not validation["valid"]:
+            short_sections = [
+                st for st in (validation.get("section_stats") or [])
+                if st.get("word_count", 0) < max(85, int(round(int(st.get("target_words") or 180) * 0.62)))
+            ]
+            if short_sections:
+                expanded = False
+                for st in short_sections:
+                    ch_id = int(st.get("id") or 1)
+                    pname = str(st.get("proper_name") or "").strip()
+                    cur_words = int(st.get("word_count") or 0)
+                    tgt_words = int(st.get("target_words") or 180)
+                    need_words = max(60, tgt_words - cur_words + 25)
+                    extra_beats_n = max(6, min(14, int(round(need_words / 8))))
+                    entry = next((e for e in outline if int(e.get("id") or 0) == ch_id), {})
+                    existing_lines = " ".join(
+                        str(b.get("narration") or "")
+                        for b in (script.get("beats") or [])
+                        if int(b.get("chapter_number") or 0) == ch_id
+                    )
+                    exp_prompt = (
+                        f"Continue Chapter {ch_id} ('{pname}', {entry.get('country_or_region', '')}) "
+                        f"with {extra_beats_n} additional fast 2-4.5s visual beats (~{need_words} spoken words total).\n"
+                        f"Current narration (do NOT repeat verbatim): {existing_lines[:1200]}\n"
+                        f"STRICT: Mention '{pname}' explicitly at least twice. Clean Edge-TTS sentences only (no brackets or stage cues). "
+                        "NEVER write generic placeholders like 'the island', 'this place', or 'that place'.\n"
+                        "Return valid JSON ONLY with key `beats` (same schema as CHAPTER_SYSTEM_INSTRUCTION)."
+                    )
+                    try:
+                        raw_exp = generate_content_with_fallback(
+                            client,
+                            exp_prompt,
+                            primary_model=model,
+                            system_instruction=CHAPTER_SYSTEM_INSTRUCTION,
+                            max_output_tokens=2048,
+                        )
+                        exp_obj = parse_json_lenient(raw_exp) if raw_exp else {}
+                        extra_list = exp_obj.get("beats") if isinstance(exp_obj, dict) else None
+                        if isinstance(extra_list, list) and extra_list:
+                            new_items = []
+                            for eb in extra_list:
+                                if not isinstance(eb, dict) or not str(eb.get("narration") or "").strip():
+                                    continue
+                                item = dict(eb)
+                                item["chapter_number"] = ch_id
+                                new_items.append(item)
+                            if new_items:
+                                merged = list(parsed.get("beats") or [])
+                                insert_at = len(merged)
+                                for mi, mb in enumerate(merged):
+                                    if isinstance(mb, dict) and int(mb.get("chapter_number") or mb.get("chapter") or 0) == ch_id:
+                                        insert_at = mi + 1
+                                parsed["beats"] = merged[:insert_at] + new_items + merged[insert_at:]
+                                expanded = True
+                                print(
+                                    f"Expanded truncated Section {ch_id} ('{pname}') with {len(new_items)} extra beats "
+                                    f"(was {cur_words} words, target {tgt_words}).",
+                                    flush=True,
+                                )
+                    except Exception as exc:
+                        print(f"Section {ch_id} expansion failed ({exc}); continuing retry loop.", file=sys.stderr)
+                if expanded:
+                    try:
+                        script = normalize_script(parsed, topic=topic_or_niche, outline=outline, expected_count=expected_count)
+                        validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
+                    except Exception as exc:
+                        print(f"Re-normalization after expansion failed ({exc}).", file=sys.stderr)
+
         script["validation"] = validation
         last_validation = validation
         if validation["valid"]:

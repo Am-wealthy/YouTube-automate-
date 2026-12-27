@@ -1,77 +1,81 @@
 import React from 'react';
 import {Composition} from 'remotion';
-import {ShortMain} from './ShortMain';
-import {BeatsPayload} from './types';
+import {MapShort} from './MapShort';
+import {
+  DEFAULT_MAP_STYLE_URL,
+  MAP_SHORT_FPS,
+  MAP_SHORT_HEIGHT,
+  MAP_SHORT_WIDTH,
+  MapShortManifest,
+  getClampedTotalFrames,
+} from './mapTypes';
 
-const DEFAULT_PROPS: BeatsPayload = {
-  title: 'What If Gravity Stopped For 1 Second?',
-  hook: 'If Earth stopped pulling for one second, nothing would float gently.',
-  payoff_callback: 'One missing second of gravity would rearrange the entire planet.',
-  fps: 30,
-  width: 1080,
-  height: 1920,
-  total_frames: 480,
+const DEFAULT_MANIFEST: MapShortManifest = {
+  title: 'Why Bir Tawil Is Claimed By No Country On Earth #shorts',
+  voiceUrl: 'public/audio/voice.mp3',
+  musicUrl: 'public/audio/music.mp3',
+  mapStyleUrl: DEFAULT_MAP_STYLE_URL,
   beats: [
     {
-      beat_number: 1,
-      narration: 'If Earth stopped pulling for one second, nothing would float gently.',
-      motif_id: 'earth',
-      layout: 'hero_motion',
-      accent_color: '#38BDF8',
-      onscreen_label: '1 SECOND',
-      transition: 'zoom_in',
-      sfx_tag: 'impact',
-      start_frame: 0,
-      duration_frames: 120,
-      duration_sec: 4,
+      id: 1,
+      durationSec: 5.2,
+      anchorPhrase: 'zero countries claim',
+      narration: 'Right between Egypt and Sudan sits a desert triangle that zero countries claim.',
+      camera: {lon: 33.75, lat: 21.87, zoom: 5.0, pitch: 46, bearing: -14},
+      label: 'BIR TAWIL',
+      sfxUrl: 'public/sfx/impact.wav',
     },
     {
-      beat_number: 2,
-      narration: 'Air and oceans keep racing east at 1,000 miles an hour.',
-      motif_id: 'lightning',
-      layout: 'meter_stat',
-      scene_data: {stat_value: 1000, stat_unit: 'MPH', stat_max: 1100},
-      accent_color: '#FACC15',
-      onscreen_label: 'EQUATOR SPEED',
-      transition: 'pop_in',
-      sfx_tag: 'whoosh',
-      start_frame: 120,
-      duration_frames: 120,
-      duration_sec: 4,
+      id: 2,
+      durationSec: 5.4,
+      anchorPhrase: 'two different borders',
+      narration: 'In eighteen ninety-nine and nineteen oh-two, Britain drew two different borders here.',
+      camera: {lon: 34.4, lat: 22.15, zoom: 6.4, pitch: 50, bearing: 16},
+      label: '1899 VS 1902',
+      sfxUrl: 'public/sfx/whoosh.wav',
     },
     {
-      beat_number: 3,
-      narration: 'Before that second feels quiet; after it, cities shear sideways.',
-      motif_id: 'warning',
-      layout: 'split_compare',
-      scene_data: {
-        compare_left_label: 'GRAVITY ON',
-        compare_left_value: 'ANCHORED',
-        compare_right_label: '1 SEC OFF',
-        compare_right_value: 'LAUNCHED',
+      id: 3,
+      durationSec: 5.8,
+      anchorPhrase: 'tiny barren patch',
+      narration: 'Claiming this tiny barren patch forces a country to give up something huge.',
+      camera: {lon: 35.8, lat: 22.35, zoom: 6.8, pitch: 48, bearing: -22},
+      label: 'THE CATCH',
+      comparison: {
+        leftLabel: 'HALAIB',
+        leftValue: 20580,
+        rightLabel: 'BIR TAWIL',
+        rightValue: 2060,
+        unit: 'km²',
       },
-      accent_color: '#F97316',
-      onscreen_label: 'INSTANT SHIFT',
-      transition: 'slide_up',
-      sfx_tag: 'impact',
-      start_frame: 240,
-      duration_frames: 120,
-      duration_sec: 4,
+      sfxUrl: 'public/sfx/tick.wav',
     },
     {
-      beat_number: 4,
-      narration: 'One missing second of gravity would rearrange the entire planet.',
-      motif_id: 'clock',
-      layout: 'diagram_callout',
-      scene_data: {callout_subtext: 'DOMINO EFFECT'},
-      accent_color: '#F59E0B',
-      onscreen_label: 'FULL RESET',
-      transition: 'morph',
-      sfx_tag: 'chime',
-      start_frame: 360,
-      duration_frames: 120,
-      duration_sec: 4,
-      is_payoff: true,
+      id: 4,
+      durationSec: 5.6,
+      anchorPhrase: 'ten times larger',
+      narration: 'The neighboring Halaib Triangle is ten times larger and hugs the Red Sea.',
+      camera: {lon: 36.2, lat: 22.5, zoom: 6.2, pitch: 52, bearing: 18},
+      label: 'HALAIB TRIANGLE',
+      sfxUrl: 'public/sfx/pop.wav',
+    },
+    {
+      id: 5,
+      durationSec: 5.4,
+      anchorPhrase: 'empty sand and rock',
+      narration: 'So both nations insist the empty sand and rock belongs to the other.',
+      camera: {lon: 33.75, lat: 21.87, zoom: 8.4, pitch: 54, bearing: -10},
+      label: "NO MAN'S LAND",
+      sfxUrl: 'public/sfx/whoosh.wav',
+    },
+    {
+      id: 6,
+      durationSec: 5.6,
+      anchorPhrase: 'nobody even wants',
+      narration: 'In geopolitics, the rarest territory is the border nobody even wants.',
+      camera: {lon: 34.5, lat: 22.1, zoom: 4.6, pitch: 36, bearing: 0},
+      label: 'EDGE OF THE MAP',
+      sfxUrl: 'public/sfx/chime.wav',
     },
   ],
 };
@@ -79,28 +83,20 @@ const DEFAULT_PROPS: BeatsPayload = {
 export const RemotionRoot: React.FC = () => {
   return (
     <Composition
-      id="ShortMain"
-      component={ShortMain}
-      durationInFrames={DEFAULT_PROPS.total_frames}
-      fps={DEFAULT_PROPS.fps}
-      width={DEFAULT_PROPS.width}
-      height={DEFAULT_PROPS.height}
-      defaultProps={DEFAULT_PROPS}
-      calculateMetadata={({props}: {props: BeatsPayload}) => {
-        const fps = Number(props.fps) || 30;
-        const width = Number(props.width) || 1080;
-        const height = Number(props.height) || 1920;
-        const beats = Array.isArray(props.beats) ? props.beats : [];
-        const computed = beats.reduce(
-          (sum: number, b) => sum + Math.max(15, Number(b.duration_frames) || 90),
-          0,
-        );
-        const total = Math.max(30, Number(props.total_frames) || computed || 300);
+      id="MapShort"
+      component={MapShort}
+      durationInFrames={getClampedTotalFrames(DEFAULT_MANIFEST.beats, MAP_SHORT_FPS)}
+      fps={MAP_SHORT_FPS}
+      width={MAP_SHORT_WIDTH}
+      height={MAP_SHORT_HEIGHT}
+      defaultProps={DEFAULT_MANIFEST}
+      calculateMetadata={({props}) => {
+        const durationInFrames = getClampedTotalFrames(props?.beats, MAP_SHORT_FPS);
         return {
-          fps,
-          width,
-          height,
-          durationInFrames: Math.round(total),
+          fps: MAP_SHORT_FPS,
+          width: MAP_SHORT_WIDTH,
+          height: MAP_SHORT_HEIGHT,
+          durationInFrames,
         };
       }}
     />

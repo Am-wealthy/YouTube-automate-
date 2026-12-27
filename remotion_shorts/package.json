@@ -5,15 +5,16 @@
   "description": "Local 9:16 animated explainer Shorts renderer using Remotion (zero external video APIs).",
   "scripts": {
     "start": "remotion studio",
-    "render": "remotion render ShortMain ../output/short_visual.mp4 --props=../output/beats.json --codec=h264 --pixel-format=yuv420p",
+    "render": "remotion render src/index.ts MapShort out/short.mp4 --props=./manifest.json --gl=angle --concurrency=1",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@remotion/cli": "^4.0.242",
+    "maplibre-gl": "^5.3.0",
+    "pmtiles": "^4.3.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "remotion": "^4.0.242",
-    "three": "^0.170.0"
+    "remotion": "^4.0.242"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
