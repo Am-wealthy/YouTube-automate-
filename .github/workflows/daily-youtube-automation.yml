@@ -102,6 +102,7 @@ jobs:
             output/chapters.json
             output/outline.json
             output/**/video.mp4
+            output/**/thumbnail.jpg
             output/**/beats.json
             output/**/script.json
             output/**/outline.json

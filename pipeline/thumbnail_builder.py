@@ -1,0 +1,620 @@
+#!/usr/bin/env python3
+"""
+Shared high-CTR thumbnail and engaging YouTube description builder for BOTH
+long-form documentaries (1280x720, 16:9) and YouTube Shorts (1080x1920, 9:16).
+
+Visual theme:
+  Dramatic Earth phenomena, space rocks/asteroids, solar storms, volcanoes,
+  nebulae, black holes, and chaotic planets fetched from free public APIs
+  (NASA Images API -> Wikimedia Commons -> Pexels/Pixabay if keys exist),
+  with a deterministic dramatic FFmpeg space-planet fallback when offline.
+
+Zero paid APIs required. Outputs JPEG strictly <= 2 MB (YouTube API limit).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import re
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+MAX_THUMB_BYTES = 1_950_000
+
+COSMIC_EARTH_QUERIES: tuple[str, ...] = (
+    "asteroid meteor space rock",
+    "earth from space storm",
+    "solar flare coronal mass ejection",
+    "volcano lava eruption night",
+    "jupiter great red spot planet",
+    "saturn rings deep space",
+    "supernova nebula explosion space",
+    "galaxy collision cosmic chaos",
+    "mars dust storm planet",
+    "earth aurora lightning space",
+    "comet flying through space",
+    "black hole accretion disk space",
+)
+
+STOP_WORDS = {
+    "a", "an", "the", "of", "in", "on", "at", "to", "for", "and", "or",
+    "by", "with", "from", "into", "is", "are", "was", "were", "that", "this",
+    "these", "those", "how", "why", "what", "when", "where", "until", "before",
+    "after", "about", "its", "it", "their", "one", "your", "you", "no", "not",
+    "there", "here", "very", "just", "really", "than", "then", "will", "would",
+}
+
+FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSans-Bold.ttf",
+)
+
+
+def _find_bold_font() -> str | None:
+    for p in FONT_CANDIDATES:
+        if Path(p).is_file():
+            return p
+    return None
+
+
+def _pick_cosmic_queries(title: str, count: int = 4) -> list[str]:
+    seed = int(hashlib.sha256(title.encode("utf-8", errors="ignore")).hexdigest()[:8], 16)
+    total = len(COSMIC_EARTH_QUERIES)
+    start = seed % total
+    return [COSMIC_EARTH_QUERIES[(start + i * 3) % total] for i in range(min(count, total))]
+
+
+def _extract_hook_words(title: str, max_words: int = 4) -> str:
+    """Turn a video title into a punchy 2-4 word uppercase thumbnail hook without dangling words."""
+    clean = re.sub(r"#\w+", "", str(title or "")).strip()
+    clean = re.sub(r"[:|—–\-]+", " ", clean)
+    clean = re.sub(r"[^\w\s'!?]", "", clean)
+    tokens = [t for t in clean.split() if t]
+    if not tokens:
+        return "BEYOND OUR WORLD"
+    strong = [t for t in tokens if t.lower() not in STOP_WORDS]
+    picked = strong[:max_words] if len(strong) >= 2 else tokens[:max_words]
+    # Keep whole words only so nothing ever gets sliced mid-letter
+    out_words: list[str] = []
+    for w in picked:
+        cand = " ".join([*out_words, w]).upper()
+        if out_words and len(cand) > 26:
+            break
+        out_words.append(w.upper())
+    return " ".join(out_words).strip() or "BEYOND OUR WORLD"
+
+
+def _download_image_bytes(url: str, timeout: int = 18) -> bytes | None:
+    if not url:
+        return None
+    try:
+        import requests
+        headers = {
+            "User-Agent": "YouTubeAutomateThumbBuilder/1.0 (https://github.com/boboike/YouTube-automate-)",
+            "Accept": "image/jpeg,image/png,image/webp,image/*,*/*;q=0.8",
+        }
+        resp = requests.get(url, headers=headers, timeout=timeout)
+        if resp.status_code != 200:
+            return None
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "image" not in ctype and not url.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+            return None
+        if len(resp.content) < 12_000:
+            return None
+        return resp.content
+    except Exception:
+        return None
+
+
+def _fetch_nasa_cosmic_image(query: str, seed_idx: int) -> bytes | None:
+    try:
+        import requests
+        resp = requests.get(
+            "https://images-api.nasa.gov/search",
+            params={"q": query, "media_type": "image", "page_size": 12},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            return None
+        items = ((resp.json() or {}).get("collection") or {}).get("items") or []
+        urls: list[str] = []
+        for it in items:
+            meta = (it.get("data") or [{}])[0]
+            txt = f"{meta.get('title', '')} {meta.get('description', '')}".lower()
+            if any(bad in txt for bad in ("diagram", "chart", "logo", "patch", "badge", "text", "portrait", "press", "meeting")):
+                continue
+            links = it.get("links") or []
+            for lk in links:
+                href = str(lk.get("href") or "")
+                if href and lk.get("render") == "image":
+                    urls.append(href)
+                    break
+        if not urls:
+            return None
+        for offset in range(min(4, len(urls))):
+            data = _download_image_bytes(urls[(seed_idx + offset) % len(urls)])
+            if data:
+                return data
+    except Exception:
+        return None
+    return None
+
+
+def _fetch_wikimedia_cosmic_image(query: str, seed_idx: int) -> bytes | None:
+    try:
+        import requests
+        resp = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "format": "json",
+                "generator": "search",
+                "gsrnamespace": 6,
+                "gsrlimit": 10,
+                "gsrsearch": f"{query} filetype:bitmap",
+                "prop": "imageinfo",
+                "iiprop": "url|size|mime",
+                "iiurlwidth": 1600,
+            },
+            headers={"User-Agent": "YouTubeAutomateThumbBuilder/1.0 (documentary thumbnail)"},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            return None
+        pages = ((resp.json() or {}).get("query") or {}).get("pages") or {}
+        urls: list[str] = []
+        for pg in pages.values():
+            title_l = str(pg.get("title") or "").lower()
+            if any(bad in title_l for bad in ("map", "diagram", "chart", "logo", "flag", "stamp", "svg", "icon")):
+                continue
+            info = (pg.get("imageinfo") or [{}])[0]
+            mime = str(info.get("mime") or "").lower()
+            w = int(info.get("width") or 0)
+            h = int(info.get("height") or 0)
+            if "jpeg" not in mime and "png" not in mime:
+                continue
+            if w < 640 or h < 480:
+                continue
+            u = str(info.get("thumburl") or info.get("url") or "")
+            if u:
+                urls.append(u)
+        if not urls:
+            return None
+        for offset in range(min(4, len(urls))):
+            data = _download_image_bytes(urls[(seed_idx + offset) % len(urls)])
+            if data:
+                return data
+    except Exception:
+        return None
+    return None
+
+
+def _fetch_pexels_cosmic_image(query: str, seed_idx: int) -> bytes | None:
+    api_key = os.getenv("PEXELS_API_KEY", "").strip()
+    if not api_key:
+        return None
+    try:
+        import requests
+        resp = requests.get(
+            "https://api.pexels.com/v1/search",
+            params={"query": query, "per_page": 10},
+            headers={"Authorization": api_key},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            return None
+        photos = (resp.json() or {}).get("photos") or []
+        if not photos:
+            return None
+        for offset in range(min(4, len(photos))):
+            src = (photos[(seed_idx + offset) % len(photos)].get("src") or {})
+            u = str(src.get("large2x") or src.get("large") or src.get("original") or "")
+            data = _download_image_bytes(u)
+            if data:
+                return data
+    except Exception:
+        return None
+    return None
+
+
+def _fetch_pixabay_cosmic_image(query: str, seed_idx: int) -> bytes | None:
+    api_key = os.getenv("PIXABAY_API_KEY", "").strip()
+    if not api_key:
+        return None
+    try:
+        import requests
+        resp = requests.get(
+            "https://pixabay.com/api/",
+            params={"key": api_key, "q": query, "image_type": "photo", "safesearch": "true", "per_page": 10},
+            timeout=15,
+        )
+        if resp.status_code != 200:
+            return None
+        hits = (resp.json() or {}).get("hits") or []
+        if not hits:
+            return None
+        for offset in range(min(4, len(hits))):
+            u = str(hits[(seed_idx + offset) % len(hits)].get("largeImageURL") or "")
+            data = _download_image_bytes(u)
+            if data:
+                return data
+    except Exception:
+        return None
+    return None
+
+
+def fetch_dramatic_space_background(title: str) -> bytes | None:
+    """Fetch a high-impact Earth/space-rock/planet/chaos photo from free APIs."""
+    seed_idx = int(hashlib.sha256(title.encode("utf-8", errors="ignore")).hexdigest()[:6], 16)
+    queries = _pick_cosmic_queries(title, count=4)
+    for q in queries:
+        for fn in (
+            _fetch_nasa_cosmic_image,
+            _fetch_wikimedia_cosmic_image,
+            _fetch_pexels_cosmic_image,
+            _fetch_pixabay_cosmic_image,
+        ):
+            data = fn(q, seed_idx)
+            if data:
+                return data
+    return None
+
+
+def _render_procedural_space_bg(out_path: Path, width: int, height: int) -> None:
+    """Offline FFmpeg fallback: dramatic glowing planet limb + fiery solar-storm horizon + deep space."""
+    cx = width * 0.62 if width >= height else width * 0.50
+    cy = height * 1.18 if width >= height else height * 0.96
+    r = min(width, height) * (0.95 if width >= height else 0.78)
+    vf = (
+        f"geq="
+        f"r='clip(10 + 18*pow(max(0\\,1-abs(hypot(X-{cx:.0f}\\,Y-{cy:.0f})-{r:.0f})/260)\\,2.2)"
+        f" + 225*exp(-pow((hypot(X-{cx:.0f}\\,Y-{cy:.0f})-{r:.0f})/75\\,2))"
+        f" + if(lt(hypot(X-{cx:.0f}\\,Y-{cy:.0f})\\,{r:.0f})\\,18*sin(X/55)*cos(Y/48)+26\\,0)"
+        f" + if(gt(random(1)\\,0.9975)\\,230\\,0)\\,0\\,255)':"
+        f"g='clip(8 + 90*exp(-pow((hypot(X-{cx:.0f}\\,Y-{cy:.0f})-{r:.0f})/52\\,2))"
+        f" + if(lt(hypot(X-{cx:.0f}\\,Y-{cy:.0f})\\,{r:.0f})\\,10*sin(X/42)+12\\,0)"
+        f" + if(gt(random(2)\\,0.9975)\\,215\\,0)\\,0\\,255)':"
+        f"b='clip(22 + 38*exp(-pow((hypot(X-{cx:.0f}\\,Y-{cy:.0f})-{r:.0f})/150\\,2))"
+        f" + if(lt(hypot(X-{cx:.0f}\\,Y-{cy:.0f})\\,{r:.0f})\\,24+16*cos(Y/60)\\,0)"
+        f" + if(gt(random(3)\\,0.9975)\\,255\\,0)\\,0\\,255)',"
+        "vignette=angle=PI/3.2"
+    )
+    subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", f"color=c=#05070e:s={width}x{height}:d=1",
+            "-vf", vf,
+            "-frames:v", "1", "-q:v", "2", str(out_path),
+        ],
+        check=True,
+    )
+
+
+def _wrap_hook_lines(text: str, max_chars: int) -> list[str]:
+    words = text.split()
+    if not words:
+        return []
+    lines: list[str] = []
+    cur: list[str] = []
+    for w in words:
+        cand = " ".join([*cur, w])
+        if cur and len(cand) > max_chars:
+            lines.append(" ".join(cur))
+            cur = [w]
+        else:
+            cur.append(w)
+    if cur:
+        lines.append(" ".join(cur))
+    return lines[:3]
+
+
+def _compose_with_pillow(
+    raw_bytes: bytes | None,
+    out_path: Path,
+    hook_text: str,
+    width: int,
+    height: int,
+    kicker: str,
+) -> bool:
+    try:
+        from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
+    except ImportError:
+        return False
+
+    if raw_bytes:
+        try:
+            base = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+        except Exception:
+            base = None
+    else:
+        base = None
+
+    if base is None:
+        with tempfile.TemporaryDirectory() as td:
+            fb = Path(td) / "fb.jpg"
+            _render_procedural_space_bg(fb, width, height)
+            base = Image.open(fb).convert("RGB")
+
+    # Center-crop & resize cleanly to exact YouTube aspect ratio
+    canvas = ImageOps.fit(base, (width, height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.45))
+
+    # Dramatic high-contrast cosmic color polish
+    canvas = ImageEnhance.Contrast(canvas).enhance(1.24)
+    canvas = ImageEnhance.Color(canvas).enhance(1.28)
+    canvas = ImageEnhance.Sharpness(canvas).enhance(1.18)
+
+    # Edge-focused dark gradient scrim so bold hook text pops cleanly without hiding the cosmic scene
+    overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    od = ImageDraw.Draw(overlay)
+    is_vertical = height > width
+    if is_vertical:
+        # Bottom-focused dark scrim + light top framing for 9:16 Shorts cover
+        for y in range(height):
+            t = y / max(1, height - 1)
+            if t < 0.16:
+                alpha = int(120 * (1 - t / 0.16) ** 1.4)
+            elif t > 0.50:
+                alpha = int(205 * ((t - 0.50) / 0.50) ** 1.25)
+            else:
+                alpha = 0
+            if alpha > 0:
+                od.line([(0, y), (width, y)], fill=(4, 6, 14, alpha))
+    else:
+        # Left + bottom dramatic scrim for 16:9 long-form thumbnails (planet/rock shines on right!)
+        for x in range(width):
+            t = x / max(1, width - 1)
+            if t < 0.62:
+                alpha = int(175 * (1 - t / 0.62) ** 1.35)
+                od.line([(x, 0), (x, height)], fill=(4, 6, 14, alpha))
+        for y in range(int(height * 0.55), height):
+            t = (y - height * 0.55) / max(1, height * 0.45)
+            alpha = int(140 * (t ** 1.4))
+            od.line([(0, y), (width, y)], fill=(4, 6, 14, alpha))
+
+    canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay)
+
+    # Typography
+    font_path = _find_bold_font()
+    title_size = int(round((width if is_vertical else height) * (0.115 if is_vertical else 0.155)))
+    kicker_size = max(24, int(round(title_size * 0.31)))
+    if font_path:
+        title_font = ImageFont.truetype(font_path, title_size)
+        kicker_font = ImageFont.truetype(font_path, kicker_size)
+    else:
+        title_font = ImageFont.load_default()
+        kicker_font = ImageFont.load_default()
+
+    max_chars = 12 if is_vertical else 13
+    lines = _wrap_hook_lines(hook_text, max_chars=max_chars)
+    draw = ImageDraw.Draw(canvas)
+
+    # Position text block
+    pad_x = int(round(width * 0.065))
+    line_gap = int(round(title_size * 1.12))
+    block_h = len(lines) * line_gap
+    if is_vertical:
+        start_y = int(round(height * 0.66)) - block_h // 2
+    else:
+        start_y = int(round(height * 0.54)) - block_h // 2
+
+    # Draw soft drop shadow layer underneath, then crisp badge + outlined hook text once on top
+    stroke_w = max(5, int(round(title_size * 0.085)))
+    shadow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(shadow_layer)
+    measure = ImageDraw.Draw(canvas)
+
+    badge_text = kicker.upper()[:22]
+    bb = measure.textbbox((0, 0), badge_text, font=kicker_font)
+    bw, bh = bb[2] - bb[0], bb[3] - bb[1]
+    bx = (width - bw) // 2 - 22 if is_vertical else pad_x
+    by = max(40, start_y - bh - 46)
+
+    positioned_lines: list[tuple[int, int, str, tuple[int, int, int, int]]] = []
+    for idx, line in enumerate(lines):
+        lb = measure.textbbox((0, 0), line, font=title_font, stroke_width=stroke_w)
+        lw = lb[2] - lb[0]
+        tx = (width - lw) // 2 if is_vertical else pad_x
+        ty = start_y + idx * line_gap
+        fill_color = (250, 204, 21, 255) if (len(lines) >= 2 and idx == len(lines) - 1) else (255, 255, 255, 255)
+        sd.text((tx + 6, ty + 8), line, font=title_font, fill=(0, 0, 0, 220))
+        positioned_lines.append((tx, ty, line, fill_color))
+
+    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=8))
+    final_img = Image.alpha_composite(canvas, shadow_layer)
+    fd = ImageDraw.Draw(final_img)
+    fd.rounded_rectangle([bx, by, bx + bw + 44, by + bh + 22], radius=10, fill=(220, 38, 38, 245))
+    fd.text((bx + 22, by + 9 - bb[1]), badge_text, font=kicker_font, fill=(255, 255, 255, 255))
+    for tx, ty, line, fill_color in positioned_lines:
+        fd.text(
+            (tx, ty),
+            line,
+            font=title_font,
+            fill=fill_color,
+            stroke_width=stroke_w,
+            stroke_fill=(5, 7, 14, 255),
+        )
+
+    out_rgb = final_img.convert("RGB")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    for quality in (92, 86, 78, 70):
+        out_rgb.save(str(out_path), format="JPEG", quality=quality, optimize=True)
+        if out_path.stat().st_size <= MAX_THUMB_BYTES:
+            return True
+    return out_path.is_file()
+
+
+def _compose_with_ffmpeg(
+    raw_bytes: bytes | None,
+    out_path: Path,
+    hook_text: str,
+    width: int,
+    height: int,
+    kicker: str,
+) -> bool:
+    """Pure FFmpeg fallback composite when Pillow is not installed."""
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as td:
+        bg_path = Path(td) / "bg.jpg"
+        if raw_bytes:
+            bg_path.write_bytes(raw_bytes)
+        else:
+            _render_procedural_space_bg(bg_path, width, height)
+
+        font_path = _find_bold_font()
+        is_vertical = height > width
+        title_size = int(round((width if is_vertical else height) * (0.10 if is_vertical else 0.135)))
+        kicker_size = max(22, int(round(title_size * 0.34)))
+        lines = _wrap_hook_lines(hook_text, max_chars=12 if is_vertical else 14)
+
+        vf_parts = [
+            f"scale={width}:{height}:force_original_aspect_ratio=increase",
+            f"crop={width}:{height}",
+            "eq=contrast=1.22:saturation=1.28:brightness=-0.03",
+            "vignette=angle=PI/3.4",
+        ]
+
+        def _esc_txt(s: str) -> str:
+            return s.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace("%", "\\%")
+
+        font_arg = f":fontfile='{font_path}'" if font_path else ""
+        pad_x = int(width * 0.065)
+        line_gap = int(title_size * 1.15)
+        start_y = int(height * (0.64 if is_vertical else 0.38))
+
+        badge_x = f"(w-text_w)/2" if is_vertical else str(pad_x)
+        vf_parts.append(
+            f"drawtext=text='{_esc_txt(kicker.upper()[:22])}'{font_arg}"
+            f":fontsize={kicker_size}:fontcolor=white"
+            f":box=1:boxcolor=#dc2626@0.95:boxborderw=14"
+            f":x={badge_x}:y={max(36, start_y - kicker_size - 48)}"
+        )
+
+        for idx, ln in enumerate(lines):
+            color = "#facc15" if (len(lines) >= 2 and idx == len(lines) - 1) else "white"
+            tx = "(w-text_w)/2" if is_vertical else str(pad_x)
+            vf_parts.append(
+                f"drawtext=text='{_esc_txt(ln)}'{font_arg}"
+                f":fontsize={title_size}:fontcolor={color}"
+                f":borderw=6:bordercolor=black@0.96:shadowcolor=black@0.8:shadowx=5:shadowy=6"
+                f":x={tx}:y={start_y + idx * line_gap}"
+            )
+
+        subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(bg_path),
+                "-vf", ",".join(vf_parts),
+                "-frames:v", "1", "-q:v", "2", str(out_path),
+            ],
+            check=True,
+        )
+    return out_path.is_file() and out_path.stat().st_size > 2000
+
+
+def generate_cosmic_thumbnail(
+    title: str,
+    out_path: Path,
+    width: int = 1280,
+    height: int = 720,
+    kicker: str = "EARTH & SPACE",
+    allow_network: bool = True,
+) -> Path:
+    """Create a dramatic Earth/space-rock/planet/chaos JPEG thumbnail strictly <= 2 MB."""
+    hook_text = _extract_hook_words(title, max_words=4)
+    raw_bytes = fetch_dramatic_space_background(title) if allow_network else None
+    ok = _compose_with_pillow(raw_bytes, out_path, hook_text, width, height, kicker)
+    if not ok:
+        _compose_with_ffmpeg(raw_bytes, out_path, hook_text, width, height, kicker)
+    if not out_path.is_file():
+        raise RuntimeError(f"Thumbnail generation failed for: {out_path}")
+    return out_path
+
+
+def upload_thumbnail_safe(youtube_client: Any, video_id: str, thumbnail_path: Path) -> bool:
+    """Upload custom JPEG thumbnail to YouTube Data API v3 without failing video upload if restricted."""
+    if not video_id or not thumbnail_path or not thumbnail_path.is_file():
+        return False
+    try:
+        from googleapiclient.http import MediaFileUpload
+        media = MediaFileUpload(str(thumbnail_path), mimetype="image/jpeg", resumable=False)
+        youtube_client.thumbnails().set(videoId=video_id, media_body=media).execute()
+        return True
+    except Exception:
+        return False
+
+
+def build_engaging_long_description(
+    title: str,
+    hook: str,
+    chapter_timestamps: list[dict[str, Any]],
+    asset_credits: list[dict[str, Any]] | None = None,
+    tags: list[str] | None = None,
+) -> str:
+    """Create a punchy, curiosity-driven long-form YouTube description with chapters, CTA & credits."""
+    clean_hook = str(hook or "").strip() or f"Some places and cosmic events defy everything we thought we knew about our planet."
+    clean_title = re.sub(r"#\w+", "", str(title or "")).strip()
+
+    lines: list[str] = [
+        f"🔥 {clean_title}" if clean_title else "🔥 Inside the strangest mysteries on Earth and beyond.",
+        "",
+        clean_hook,
+        "",
+        "In this deep-dive documentary, we uncover the hidden forces, extreme environments, and unanswered mysteries shaping our world and the cosmos around it.",
+        "",
+        "👇 Which moment shocked you the most? Drop your thoughts in the comments!",
+        "🔔 Subscribe for daily deep dives into Earth mysteries, space phenomena, and forgotten history.",
+    ]
+
+    if chapter_timestamps:
+        lines.extend(["", "⏱️ CHAPTERS:"])
+        lines.extend(f"{c['timestamp']} {c['chapter_title']}" for c in chapter_timestamps)
+
+    if asset_credits:
+        lines.extend(["", "Media Credits:"])
+        seen_c: set[str] = set()
+        for item in asset_credits:
+            src_lbl = str(item.get("source") or "media")
+            prov_lbl = str(item.get("provider") or "")
+            credit_tag = f"{src_lbl}/{prov_lbl}" if (prov_lbl and prov_lbl != src_lbl) else src_lbl
+            ck = f"{credit_tag}:{item.get('title','')}"
+            if ck in seen_c:
+                continue
+            seen_c.add(ck)
+            lines.append(f"[{credit_tag}] {item.get('title','')} — {item.get('author','')} ({item.get('license','')})")
+            if len(seen_c) >= 25:
+                break
+
+    hash_tags = ["#documentary", "#earth", "#space", "#science", "#mystery", "#cosmos"]
+    for t in (tags or []):
+        slug = re.sub(r"[^a-zA-Z0-9]", "", str(t or "")).lower()
+        if slug and f"#{slug}" not in hash_tags and len(hash_tags) < 10:
+            hash_tags.append(f"#{slug}")
+    lines.extend(["", " ".join(hash_tags)])
+    return "\n".join(lines).strip()[:5000]
+
+
+def build_engaging_short_description(title: str, beats: list[dict[str, Any]] | None = None) -> str:
+    """Create a punchy, high-retention YouTube Shorts description that encourages replays and comments."""
+    clean_title = re.sub(r"#\w+", "", str(title or "")).strip()
+    teaser = ""
+    if beats:
+        first_line = str(beats[0].get("narration") or "").strip()
+        if first_line:
+            teaser = first_line
+    lines = [
+        f"🚨 {clean_title}" if clean_title else "🚨 Wait until the final attempt...",
+        "",
+        teaser or "Watch how every early attempt breaks down until one surprising twist changes everything.",
+        "",
+        "⚡ Which attempt would you have tried first? Comment below!",
+        "🔔 Follow for daily bite-sized stories on Earth, space, science & engineering.",
+        "",
+        "#shorts #space #earth #science #engineering #mystery",
+    ]
+    return "\n".join(lines).strip()[:5000]

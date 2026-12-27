@@ -29,6 +29,17 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+import sys
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from thumbnail_builder import (  # noqa: E402
+    build_engaging_short_description,
+    generate_cosmic_thumbnail,
+    upload_thumbnail_safe,
+)
 
 try:
     from dotenv import load_dotenv
@@ -739,7 +750,13 @@ def validate_and_repair_manifest(out_dir: Path) -> dict[str, Any]:
     return manifest
 
 
-def upload_short_to_youtube(video_path: Path, title: str, privacy: str = "unlisted") -> dict[str, Any]:
+def upload_short_to_youtube(
+    video_path: Path,
+    title: str,
+    privacy: str = "unlisted",
+    description: str = "",
+    thumbnail_path: Path | None = None,
+) -> dict[str, Any]:
     token_raw = os.getenv("YOUTUBE_TOKEN_JSON", "").strip()
     if not token_raw:
         raise RuntimeError("YOUTUBE_TOKEN_JSON secret is required for YouTube upload.")
@@ -761,12 +778,13 @@ def upload_short_to_youtube(video_path: Path, title: str, privacy: str = "unlist
     )
     creds.refresh(Request())
 
+    final_desc = (description or "").strip() or build_engaging_short_description(title)
     youtube = build("youtube", "v3", credentials=creds)
     body = {
         "snippet": {
             "title": title[:100],
-            "description": f"{title}\n\n#shorts #engineering #science #history",
-            "tags": ["shorts", "engineering", "history", "science", "explainer"],
+            "description": final_desc[:5000],
+            "tags": ["shorts", "space", "earth", "science", "engineering", "mystery"],
             "categoryId": "27",
         },
         "status": {
@@ -780,10 +798,15 @@ def upload_short_to_youtube(video_path: Path, title: str, privacy: str = "unlist
     while resp is None:
         _, resp = req.next_chunk()
     vid_id = resp.get("id")
+    thumb_uploaded = False
+    if vid_id and thumbnail_path is not None and thumbnail_path.is_file():
+        thumb_uploaded = upload_thumbnail_safe(youtube, vid_id, thumbnail_path)
+        log(f"Custom Short thumbnail upload for {vid_id}: {'OK' if thumb_uploaded else 'skipped/restricted'}")
     return {
         "videoId": vid_id,
         "privacyStatus": resp.get("status", {}).get("privacyStatus", privacy),
         "watchUrl": f"https://www.youtube.com/shorts/{vid_id}" if vid_id else "",
+        "thumbnailUploaded": thumb_uploaded,
     }
 
 
@@ -808,7 +831,24 @@ def main() -> int:
         if not mp4.is_file():
             raise FileNotFoundError(f"Rendered Short not found: {mp4}")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        res = upload_short_to_youtube(mp4, title=str(manifest.get("title") or "Short #shorts"), privacy=args.privacy)
+        title = str(manifest.get("title") or "Short #shorts")
+        thumb_path = out_dir / "out" / "thumbnail.jpg"
+        if not thumb_path.is_file():
+            try:
+                generate_cosmic_thumbnail(
+                    title=title,
+                    out_path=thumb_path,
+                    width=1080,
+                    height=1920,
+                    kicker="EARTH & SPACE",
+                    allow_network=True,
+                )
+            except Exception as exc:
+                log(f"Warning: Short thumbnail generation skipped ({exc}).")
+                thumb_path = None
+        desc_path = out_dir / "description.txt"
+        desc = desc_path.read_text(encoding="utf-8") if desc_path.is_file() else build_engaging_short_description(title, manifest.get("beats"))
+        res = upload_short_to_youtube(mp4, title=title, privacy=args.privacy, description=desc, thumbnail_path=thumb_path)
         log(f"Uploaded Short -> {res}")
         return 0
 
@@ -847,8 +887,25 @@ def main() -> int:
     flow_prompts_path = out_dir / "flow_prompts.txt"
     write_flow_prompts(flow_prompts_path, manifest["title"], beats)
 
+    desc_path = out_dir / "description.txt"
+    desc_path.write_text(build_engaging_short_description(manifest["title"], beats) + "\n", encoding="utf-8")
+
+    thumb_path = out_dir / "out" / "thumbnail.jpg"
+    try:
+        generate_cosmic_thumbnail(
+            title=manifest["title"],
+            out_path=thumb_path,
+            width=1080,
+            height=1920,
+            kicker="EARTH & SPACE",
+            allow_network=not args.sample,
+        )
+        log(f"Generated cosmic Short thumbnail -> {thumb_path} ({thumb_path.stat().st_size} bytes)")
+    except Exception as exc:
+        log(f"Warning: Short thumbnail generation skipped ({exc}).")
+
     validate_and_repair_manifest(out_dir)
-    log(f"Wrote {manifest_path} and {flow_prompts_path}.")
+    log(f"Wrote {manifest_path}, {flow_prompts_path}, and {desc_path}.")
     return 0
 
 

@@ -94,6 +94,8 @@ jobs:
           name: blokwise-short-${{ github.run_id }}
           path: |
             remotion/out/short.mp4
+            remotion/out/thumbnail.jpg
+            remotion/description.txt
             remotion/manifest.json
             remotion/flow_prompts.txt
           if-no-files-found: warn

@@ -65,6 +65,11 @@ from media_fetcher import (  # noqa: E402
     resolve_ai_fallback,
     tag_stock_asset,
 )
+from thumbnail_builder import (  # noqa: E402
+    build_engaging_long_description,
+    generate_cosmic_thumbnail,
+    upload_thumbnail_safe,
+)
 
 ALLOWED_MOTIONS = ("zoom_in", "zoom_out", "pan_left", "pan_right", "drift_tl", "drift_tr")
 ALLOWED_TRANSITIONS = ("fade", "fadeblack", "fadegrays", "dissolve", "smoothleft", "smoothup", "cut")
@@ -4343,6 +4348,7 @@ def upload_to_youtube_private(
     category_id: str,
     privacy_status: str = "private",
     notify_subscribers: bool = False,
+    thumbnail_path: Path | None = None,
 ) -> dict[str, Any]:
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
@@ -4375,10 +4381,15 @@ def upload_to_youtube_private(
     while response is None:
         _, response = request.next_chunk()
     vid_id = response.get("id")
+    thumb_uploaded = False
+    if vid_id and thumbnail_path is not None and thumbnail_path.is_file():
+        thumb_uploaded = upload_thumbnail_safe(youtube, vid_id, thumbnail_path)
+        log(f"Custom thumbnail upload for {vid_id}: {'OK' if thumb_uploaded else 'skipped/restricted'}")
     return {
         "videoId": vid_id,
         "privacyStatus": response.get("status", {}).get("privacyStatus", privacy),
         "watchUrl": f"https://www.youtube.com/watch?v={vid_id}" if vid_id else None,
+        "thumbnailUploaded": thumb_uploaded,
     }
 
 
@@ -4985,30 +4996,38 @@ def main() -> int:
         if not args.keep_temp:
             cleanup_temp_files(work_dir, assets_dir)
 
-    # Build paste-ready YouTube description with derived post-TTS chapters + attributions
-    desc_lines = [str(script.get("youtube_description") or hook).strip(), "", "Chapters:"]
-    desc_lines.extend(f"{c['timestamp']} {c['chapter_title']}" for c in chapter_timestamps)
-    if asset_credits:
-        desc_lines.extend(["", "Media Credits:"])
-        seen_c: set[str] = set()
-        for item in asset_credits:
-            src_lbl = str(item.get("source") or "media")
-            prov_lbl = str(item.get("provider") or "")
-            credit_tag = f"{src_lbl}/{prov_lbl}" if (prov_lbl and prov_lbl != src_lbl) else src_lbl
-            ck = f"{credit_tag}:{item.get('title','')}"
-            if ck in seen_c:
-                continue
-            seen_c.add(ck)
-            desc_lines.append(f"[{credit_tag}] {item.get('title','')} — {item.get('author','')} ({item.get('license','')})")
-            if len(seen_c) >= 25:
-                break
-    full_description = "\n".join(desc_lines).strip()
+    # Generate high-CTR cosmic/Earth/planet thumbnail (1280x720 JPEG <= 2 MB)
+    thumbnail_path: Path | None = None
+    try:
+        thumbnail_path = ensure_confined(out_dir / "thumbnail.jpg", out_dir)
+        generate_cosmic_thumbnail(
+            title=title,
+            out_path=thumbnail_path,
+            width=1280,
+            height=720,
+            kicker="EARTH & COSMOS",
+            allow_network=True,
+        )
+        log(f"Generated cosmic thumbnail -> {thumbnail_path} ({thumbnail_path.stat().st_size} bytes)")
+    except Exception as exc:
+        log(f"Warning: thumbnail generation failed ({exc}).")
+        thumbnail_path = None
+
+    # Build engaging, curiosity-driven YouTube description with chapters, CTA & attributions
+    full_description = build_engaging_long_description(
+        title=title,
+        hook=str(script.get("youtube_description") or hook).strip(),
+        chapter_timestamps=chapter_timestamps,
+        asset_credits=asset_credits,
+        tags=list(script.get("tags") or []),
+    )
     (out_dir / "description.txt").write_text(full_description + "\n", encoding="utf-8")
 
     result_payload: dict[str, Any] = {
         "mode": "render",
         "title": title,
         "videoPath": str(final_video),
+        "thumbnailPath": str(thumbnail_path) if thumbnail_path else None,
         "creditsPath": str(credits_path),
         "manifestPath": str(manifest_path),
         "contactSheetPath": str(contact_sheet_path) if sheet_result else None,
@@ -5041,6 +5060,7 @@ def main() -> int:
             category_id=args.category_id,
             privacy_status=args.privacy_status,
             notify_subscribers=bool(args.notify_subscribers),
+            thumbnail_path=thumbnail_path,
         )
 
     (out_dir / "result.json").write_text(json.dumps(result_payload, indent=2, ensure_ascii=False), encoding="utf-8")
