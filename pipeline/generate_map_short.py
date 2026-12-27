@@ -203,8 +203,11 @@ def generate_script_with_gemini(topic: str) -> dict[str, Any]:
 
     client = genai.Client(api_key=api_key)
     models = []
-    for m in (os.getenv("GEMINI_MODEL", "").strip(), "gemini-2.5-flash", "gemini-2.0-flash"):
-        if m and m not in models:
+    env_model = os.getenv("GEMINI_MODEL", "").strip()
+    if env_model and not env_model.startswith(("gemini-1.5", "gemini-2.0", "gemini-pro")):
+        models.append(env_model)
+    for m in ("gemini-helium", "gemini-3.5-flash-lite"):
+        if m not in models:
             models.append(m)
 
     prompt = f"""You are a viral GeoNovels-style geography & history YouTube Shorts director.
@@ -250,13 +253,13 @@ EXACT JSON SCHEMA:
         for attempt in range(1, 3):
             try:
                 log(f"Calling Gemini ({model_name}, attempt {attempt}/2) for topic: '{topic}'...")
+                cfg_kwargs: dict[str, Any] = {"response_mime_type": "application/json"}
+                if not model_name.startswith(("gemini-helium", "gemini-4-")):
+                    cfg_kwargs["temperature"] = 0.7
                 resp = client.models.generate_content(
                     model=model_name,
                     contents=prompt,
-                    config=types.GenerateContentConfig(
-                        response_mime_type="application/json",
-                        temperature=0.7,
-                    ),
+                    config=types.GenerateContentConfig(**cfg_kwargs),
                 )
                 raw = strip_json_fences(getattr(resp, "text", "") or "")
                 parsed = json.loads(raw)
