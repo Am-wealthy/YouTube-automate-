@@ -398,7 +398,44 @@ EXACT JSON SCHEMA:
             except Exception as exc:
                 last_err = exc
                 log(f"  Gemini attempt failed ({model_name}): {str(exc)[:200]}")
-    raise RuntimeError(f"All Gemini attempts failed: {last_err}")
+
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if groq_key:
+        try:
+            import urllib.request
+
+            groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
+            log(f"Falling back to Groq ({groq_model}) for Short script...")
+            body = json.dumps({
+                "model": groq_model,
+                "messages": [
+                    {"role": "system", "content": "Respond with valid JSON ONLY."},
+                    {"role": "user", "content": prompt},
+                ],
+                "response_format": {"type": "json_object"},
+                "temperature": 0.5,
+                "max_tokens": 3072,
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                "https://api.groq.com/openai/v1/chat/completions",
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {groq_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "YouTubeAutomateShorts/1.0",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=90) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw = strip_json_fences((((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or "")
+            parsed = json.loads(raw)
+            return normalize_plan(parsed, topic, media_dir)
+        except Exception as exc:
+            last_err = exc
+            log(f"  Groq fallback failed: {str(exc)[:200]}")
+
+    raise RuntimeError(f"All Gemini (and Groq fallback) attempts failed: {last_err}")
 
 
 def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:

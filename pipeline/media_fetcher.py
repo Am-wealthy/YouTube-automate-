@@ -30,6 +30,11 @@ import requests
 
 FLUXNOTE_API_BASE = "https://api.fluxnote.io/v1"
 FLUXNOTE_MAX_PER_VIDEO = 5
+CLOUDFLARE_MODELS: tuple[str, ...] = (
+    "@cf/black-forest-labs/flux-1-schnell",
+    "@cf/black-forest-labs/flux-2-dev",
+)
+CLOUDFLARE_ACCOUNT_ID_RE = re.compile(r"^[a-f0-9]{16,64}$", re.IGNORECASE)
 POLLINATIONS_BASE_URL = "https://image.pollinations.ai/prompt"
 POLLINATIONS_RATE_LIMIT_SEC = 46.0
 DEFAULT_REQUEST_TIMEOUT: tuple[int, int] = (10, 45)
@@ -153,6 +158,8 @@ class MediaFallbackState:
     fluxnote_max: int = FLUXNOTE_MAX_PER_VIDEO
     fluxnote_used: int = 0
     fluxnote_disabled: bool = False
+    cloudflare_used: int = 0
+    cloudflare_disabled: bool = False
     pollinations_used: int = 0
     last_pollinations_ts: float | None = None
     _log_fn: Callable[[str], None] = field(default=_default_log, repr=False)
@@ -175,7 +182,7 @@ class MediaFallbackState:
         return None
 
     def find_any_cached(self, cache_key: str) -> tuple[str, Path] | None:
-        for provider in ("fluxnote", "pollinations"):
+        for provider in ("cloudflare", "fluxnote", "pollinations"):
             hit = self.find_cached(provider, cache_key)
             if hit is not None:
                 return provider, hit
@@ -209,8 +216,12 @@ def _make_ai_asset_dict(
     source_url: str = "",
     cached: bool = False,
 ) -> dict[str, Any]:
-    label = "FluxNote AI" if provider == "fluxnote" else "Pollinations.ai"
-    license_str = "AI Generated (FluxNote API)" if provider == "fluxnote" else "AI Generated (Pollinations.ai)"
+    labels = {
+        "cloudflare": ("Cloudflare Workers AI", "AI Generated (Cloudflare Workers AI)"),
+        "fluxnote": ("FluxNote AI", "AI Generated (FluxNote API)"),
+        "pollinations": ("Pollinations.ai", "AI Generated (Pollinations.ai)"),
+    }
+    label, license_str = labels.get(provider, ("Pollinations.ai", "AI Generated (Pollinations.ai)"))
     title = f"{label}: {prompt[:64].strip()}"
     return {
         "path": image_path,
@@ -436,6 +447,116 @@ def fetch_pollinations_image(
     return _make_ai_asset_dict("pollinations", saved, prompt, norm_ar, source_url=url, cached=False)
 
 
+def fetch_cloudflare_image(
+    prompt: str,
+    aspect_ratio: str,
+    state: MediaFallbackState,
+    account_id: str | None = None,
+    api_token: str | None = None,
+    timeout: tuple[int, int] = DEFAULT_REQUEST_TIMEOUT,
+    session: requests.Session | Any | None = None,
+) -> dict[str, Any] | None:
+    """Generate an image via Cloudflare Workers AI (FLUX) using env vars CF_ACCOUNT_ID + CF_API_TOKEN."""
+    norm_ar = normalize_aspect_ratio(aspect_ratio)
+    cache_key = prompt_cache_key(prompt, norm_ar)
+    cached = state.find_cached("cloudflare", cache_key)
+    if cached is not None:
+        state.log(f"  [cloudflare] Cache hit -> {cached.name}")
+        return _make_ai_asset_dict("cloudflare", cached, prompt, norm_ar, cached=True)
+
+    acct = (
+        account_id
+        if account_id is not None
+        else (os.getenv("CF_ACCOUNT_ID") or os.getenv("CLOUDFLARE_ACCOUNT_ID") or "")
+    ).strip()
+    token = (
+        api_token
+        if api_token is not None
+        else (os.getenv("CF_API_TOKEN") or os.getenv("CLOUDFLARE_API_TOKEN") or "")
+    ).strip()
+    if not acct or not token or state.cloudflare_disabled:
+        return None
+    if not CLOUDFLARE_ACCOUNT_ID_RE.match(acct):
+        state.log("  [cloudflare] Warning: invalid CF_ACCOUNT_ID format; skipping Cloudflare fallback.")
+        state.cloudflare_disabled = True
+        return None
+
+    width, height = ASPECT_DIMENSIONS[norm_ar]
+    cf_w = min(1280, max(512, (width // 32) * 32))
+    cf_h = min(1280, max(512, (height // 32) * 32))
+    http_client = session if session is not None else requests
+
+    for model_id in CLOUDFLARE_MODELS:
+        endpoint = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/{model_id}"
+        try:
+            if model_id.endswith("flux-2-dev"):
+                resp = http_client.post(
+                    endpoint,
+                    headers={"Authorization": f"Bearer {token}"},
+                    files={
+                        "prompt": (None, prompt),
+                        "width": (None, str(cf_w)),
+                        "height": (None, str(cf_h)),
+                        "steps": (None, "16"),
+                    },
+                    timeout=timeout,
+                )
+            else:
+                resp = http_client.post(
+                    endpoint,
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                    json={"prompt": prompt, "num_steps": 6},
+                    timeout=timeout,
+                )
+        except requests.RequestException as exc:
+            state.log(
+                f"  [cloudflare] Warning: {model_id} request failed ({_sanitize_error_snippet(str(exc), token)})."
+            )
+            continue
+
+        status = int(getattr(resp, "status_code", 0) or 0)
+        if status in (401, 403):
+            err_body = _sanitize_error_snippet(getattr(resp, "text", ""), token)
+            state.log(f"  [cloudflare] Warning: HTTP {status} ({err_body or 'unauthorized'}); disabling for this run.")
+            state.cloudflare_disabled = True
+            return None
+        if status != 200:
+            err_body = _sanitize_error_snippet(getattr(resp, "text", ""), token)
+            state.log(f"  [cloudflare] Warning: {model_id} HTTP {status} ({err_body or 'error'}).")
+            continue
+
+        img_bytes: bytes | None = None
+        ctype = str(resp.headers.get("Content-Type") or "").lower()
+        raw_content = getattr(resp, "content", b"") or b""
+        if ctype.startswith("image/") or _detect_image_extension(raw_content) is not None:
+            img_bytes = raw_content
+        else:
+            try:
+                payload = resp.json() or {}
+            except ValueError:
+                payload = {}
+            raw_b64 = ((payload.get("result") or {}).get("image")) or payload.get("image") or ""
+            if isinstance(raw_b64, str) and raw_b64:
+                if raw_b64.startswith("data:") and "," in raw_b64:
+                    raw_b64 = raw_b64.split(",", 1)[1]
+                try:
+                    img_bytes = base64.b64decode(raw_b64)
+                except Exception:
+                    img_bytes = None
+
+        ext = _detect_image_extension(img_bytes or b"")
+        if not img_bytes or not ext:
+            continue
+
+        dest = state.cache_dir / f"cloudflare_{cache_key}{ext}"
+        saved = _save_image_atomic(dest, img_bytes, state.cache_dir)
+        state.cloudflare_used += 1
+        state.log(f"  [cloudflare] Generated (#{state.cloudflare_used}, {model_id}, {norm_ar}) -> {saved.name}")
+        return _make_ai_asset_dict("cloudflare", saved, prompt, norm_ar, cached=False)
+
+    return None
+
+
 def resolve_ai_fallback(
     prompt: str,
     aspect_ratio: str,
@@ -446,7 +567,7 @@ def resolve_ai_fallback(
     sleep_fn: Callable[[float], None] = time.sleep,
     clock_fn: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any] | None:
-    """Resolve Tier 2 (FluxNote) -> Tier 3 (Pollinations.ai) with prompt-hash local caching."""
+    """Resolve Cloudflare Workers AI -> FluxNote -> Pollinations.ai with prompt-hash local caching."""
     norm_ar = normalize_aspect_ratio(aspect_ratio)
     cache_key = prompt_cache_key(prompt, norm_ar)
 
@@ -456,6 +577,16 @@ def resolve_ai_fallback(
         provider, path = cached_hit
         state.log(f"  [{provider}] Reusing cached fallback image -> {path.name}")
         return _make_ai_asset_dict(provider, path, prompt, norm_ar, cached=True)
+
+    cf_hit = fetch_cloudflare_image(
+        prompt=prompt,
+        aspect_ratio=norm_ar,
+        state=state,
+        timeout=timeout,
+        session=session,
+    )
+    if cf_hit is not None:
+        return cf_hit
 
     fn_hit = fetch_fluxnote_image(
         prompt=prompt,

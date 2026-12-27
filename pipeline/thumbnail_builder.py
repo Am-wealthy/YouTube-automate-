@@ -249,8 +249,77 @@ def _fetch_pixabay_cosmic_image(query: str, seed_idx: int) -> bytes | None:
     return None
 
 
-def fetch_dramatic_space_background(title: str) -> bytes | None:
-    """Fetch a high-impact Earth/space-rock/planet/chaos photo from free APIs."""
+def _fetch_cloudflare_cosmic_image(title: str, width: int = 1280, height: int = 720) -> bytes | None:
+    """Generate a dramatic chaotic Earth/space-rock/planet image via Cloudflare Workers AI (env vars only)."""
+    import base64
+
+    account_id = (os.getenv("CF_ACCOUNT_ID") or os.getenv("CLOUDFLARE_ACCOUNT_ID") or "").strip()
+    api_token = (os.getenv("CF_API_TOKEN") or os.getenv("CLOUDFLARE_API_TOKEN") or "").strip()
+    if not account_id or not api_token:
+        return None
+    if not re.match(r"^[a-f0-9]{16,64}$", account_id, flags=re.IGNORECASE):
+        return None
+
+    clean_title = re.sub(r"#\w+", "", str(title or "")).strip()
+    orient = "vertical 9:16" if height > width else "widescreen 16:9"
+    prompt = (
+        f"Ultra-dramatic photorealistic cinematic {orient} cosmic scene inspired by '{clean_title}': "
+        "Earth from orbit with chaotic storm clouds, glowing molten asteroid debris and space rocks flying past, "
+        "distant giant planet horizon lit by a blazing solar flare, deep black starfield, high contrast, "
+        "volumetric lighting, zero text, zero watermarks, zero logos."
+    )
+    try:
+        import requests
+
+        headers = {"Authorization": f"Bearer {api_token}"}
+        for model_id in ("@cf/black-forest-labs/flux-1-schnell", "@cf/black-forest-labs/flux-2-dev"):
+            url = f"https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run/{model_id}"
+            try:
+                if model_id.endswith("flux-2-dev"):
+                    resp = requests.post(
+                        url,
+                        headers=headers,
+                        files={
+                            "prompt": (None, prompt),
+                            "width": (None, str(min(1280, max(512, (width // 32) * 32)))),
+                            "height": (None, str(min(1280, max(512, (height // 32) * 32)))),
+                            "steps": (None, "16"),
+                        },
+                        timeout=75,
+                    )
+                else:
+                    resp = requests.post(
+                        url,
+                        headers={**headers, "Content-Type": "application/json"},
+                        json={"prompt": prompt, "num_steps": 6},
+                        timeout=60,
+                    )
+                if resp.status_code != 200:
+                    continue
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if ctype.startswith("image/") and len(resp.content) > 12_000:
+                    return resp.content
+                data = resp.json() or {}
+                raw_b64 = ((data.get("result") or {}).get("image")) or data.get("image") or ""
+                if isinstance(raw_b64, str) and raw_b64:
+                    if raw_b64.startswith("data:") and "," in raw_b64:
+                        raw_b64 = raw_b64.split(",", 1)[1]
+                    decoded = base64.b64decode(raw_b64)
+                    if len(decoded) > 12_000:
+                        return decoded
+            except Exception:
+                continue
+    except Exception:
+        return None
+    return None
+
+
+def fetch_dramatic_space_background(title: str, width: int = 1280, height: int = 720) -> bytes | None:
+    """Try Cloudflare Workers AI first (if configured), then free NASA/Wikimedia/Pexels/Pixabay APIs."""
+    cf_img = _fetch_cloudflare_cosmic_image(title, width=width, height=height)
+    if cf_img:
+        return cf_img
+
     seed_idx = int(hashlib.sha256(title.encode("utf-8", errors="ignore")).hexdigest()[:6], 16)
     queries = _pick_cosmic_queries(title, count=4)
     for q in queries:
@@ -527,7 +596,7 @@ def generate_cosmic_thumbnail(
 ) -> Path:
     """Create a dramatic Earth/space-rock/planet/chaos JPEG thumbnail strictly <= 2 MB."""
     hook_text = _extract_hook_words(title, max_words=4)
-    raw_bytes = fetch_dramatic_space_background(title) if allow_network else None
+    raw_bytes = fetch_dramatic_space_background(title, width=width, height=height) if allow_network else None
     ok = _compose_with_pillow(raw_bytes, out_path, hook_text, width, height, kicker)
     if not ok:
         _compose_with_ffmpeg(raw_bytes, out_path, hook_text, width, height, kicker)

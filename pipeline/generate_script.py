@@ -1181,7 +1181,65 @@ def generate_content_with_fallback(
                     print(f"Gemini '{model}' error ({err_s[:160]}); trying next fallback...", file=sys.stderr)
                     break
 
-    raise RuntimeError(f"All Gemini models failed: {last_err}")
+    # Optional Groq (OpenAI-compatible) fallback when GEMINI fails/exhausts quota
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if groq_key:
+        try:
+            groq_text = _generate_with_groq(
+                contents=contents,
+                system_instruction=system_instruction,
+                max_output_tokens=min(8192, max_output_tokens),
+                api_key=groq_key,
+            )
+            if groq_text:
+                return groq_text
+        except Exception as exc:
+            last_err = exc
+            print(f"Groq fallback failed ({str(exc)[:180]}).", file=sys.stderr, flush=True)
+
+    raise RuntimeError(f"All Gemini (and Groq fallback) models failed: {last_err}")
+
+
+def _generate_with_groq(
+    contents: str,
+    system_instruction: str,
+    max_output_tokens: int = 8192,
+    api_key: str = "",
+) -> str:
+    """OpenAI-compatible Groq JSON fallback using GROQ_API_KEY (never hardcoded)."""
+    import urllib.request
+
+    key = (api_key or os.getenv("GROQ_API_KEY", "")).strip()
+    if not key:
+        raise RuntimeError("GROQ_API_KEY is not configured.")
+    groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
+    payload = json.dumps({
+        "model": groq_model,
+        "messages": [
+            {"role": "system", "content": system_instruction + "\n\nRespond with valid JSON ONLY."},
+            {"role": "user", "content": contents},
+        ],
+        "response_format": {"type": "json_object"},
+        "temperature": 0.4,
+        "max_tokens": max(512, min(8192, int(max_output_tokens))),
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/chat/completions",
+        data=payload,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "User-Agent": "YouTubeAutomatePipeline/1.0",
+        },
+        method="POST",
+    )
+    print(f"Calling Groq fallback ({groq_model}) for JSON generation...", flush=True)
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    choices = data.get("choices") or []
+    if not choices:
+        return ""
+    return str(((choices[0].get("message") or {}).get("content")) or "").strip()
 
 
 def generate_outline(
@@ -1339,21 +1397,59 @@ def _generate_script_by_chapter(
             "Return valid JSON ONLY."
         )
         ch_obj: dict[str, Any] = {}
-        for ch_attempt in range(1, 3):
-            raw_ch = generate_content_with_fallback(
-                client,
-                ch_prompt,
-                primary_model=primary_model,
-                system_instruction=CHAPTER_SYSTEM_INSTRUCTION,
-                max_output_tokens=4096,
+        groq_key = os.getenv("GROQ_API_KEY", "").strip()
+        for ch_attempt in range(1, 4):
+            compact_hint = (
+                "\nKeep JSON compact: 14-18 beats, 2 short `stock_queries`, 3 `reject_if_any` words max."
+                if ch_attempt >= 2
+                else ""
             )
+            prompt_use = ch_prompt + compact_hint
+            raw_ch = ""
+            if ch_attempt == 3 and groq_key:
+                try:
+                    raw_ch = _generate_with_groq(
+                        contents=prompt_use,
+                        system_instruction=CHAPTER_SYSTEM_INSTRUCTION,
+                        max_output_tokens=6144,
+                        api_key=groq_key,
+                    )
+                except Exception as exc:
+                    print(f"  Chapter {eid} Groq fallback error: {exc}", file=sys.stderr)
+            if not raw_ch:
+                raw_ch = generate_content_with_fallback(
+                    client,
+                    prompt_use,
+                    primary_model=primary_model,
+                    system_instruction=CHAPTER_SYSTEM_INSTRUCTION,
+                    max_output_tokens=8192,
+                )
             try:
                 parsed_ch = parse_json_lenient(raw_ch)
-                if isinstance(parsed_ch, dict) and isinstance(parsed_ch.get("beats"), list) and parsed_ch["beats"]:
-                    ch_obj = parsed_ch
-                    break
+                if isinstance(parsed_ch, dict):
+                    raw_list = parsed_ch.get("beats") or parsed_ch.get("scenes")
+                    if isinstance(raw_list, list) and raw_list:
+                        parsed_ch["beats"] = raw_list
+                        ch_obj = parsed_ch
+                        break
             except json.JSONDecodeError as exc:
-                print(f"  Chapter {eid} JSON parse failed (attempt {ch_attempt}/2): {exc}", file=sys.stderr)
+                print(f"  Chapter {eid} JSON parse failed (attempt {ch_attempt}/3): {exc}", file=sys.stderr)
+        if not ch_obj and groq_key:
+            try:
+                raw_ch = _generate_with_groq(
+                    contents=ch_prompt + "\nOutput compact valid JSON ONLY with key `beats`.",
+                    system_instruction=CHAPTER_SYSTEM_INSTRUCTION,
+                    max_output_tokens=6144,
+                    api_key=groq_key,
+                )
+                parsed_ch = parse_json_lenient(raw_ch)
+                if isinstance(parsed_ch, dict):
+                    raw_list = parsed_ch.get("beats") or parsed_ch.get("scenes")
+                    if isinstance(raw_list, list) and raw_list:
+                        parsed_ch["beats"] = raw_list
+                        ch_obj = parsed_ch
+            except Exception as exc:
+                print(f"  Chapter {eid} final Groq fallback failed: {exc}", file=sys.stderr)
         if not ch_obj:
             raise ValueError(f"Failed to generate valid JSON for chapter {eid} ('{pname}').")
 
