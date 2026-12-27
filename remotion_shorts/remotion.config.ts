@@ -5,5 +5,5 @@ Config.setOverwriteOutput(true);
 Config.setCodec('h264');
 Config.setPixelFormat('yuv420p');
 Config.setConcurrency(1);
-// WebGL-safe renderer for MapLibre GL JS in headless Chromium / GitHub Actions
-Config.setChromiumOpenGlRenderer('angle');
+// CPU-only GitHub Actions WebGL renderer (ANGLE + SwiftShader) for MapLibre GL JS
+Config.setChromiumOpenGlRenderer('swangle');

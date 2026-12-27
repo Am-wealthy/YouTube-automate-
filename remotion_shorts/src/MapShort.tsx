@@ -391,6 +391,7 @@ export const MapShort: React.FC<MapShortManifest> = ({
 
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
+  const lastGeoIndexRef = useRef<number>(-1);
   const [mapReady, setMapReady] = useState(false);
 
   const sequencedBeats: SequencedBeat[] = useMemo(() => {
@@ -502,7 +503,11 @@ export const MapShort: React.FC<MapShortManifest> = ({
       interactive: false,
       attributionControl: false,
       fadeDuration: 0,
-      canvasContextAttributes: {preserveDrawingBuffer: true},
+      canvasContextAttributes: {
+        preserveDrawingBuffer: true,
+        powerPreference: 'default',
+        failIfMajorPerformanceCaveat: false,
+      },
     });
     mapRef.current = map;
 
@@ -510,6 +515,7 @@ export const MapShort: React.FC<MapShortManifest> = ({
 
     const attachOverlayLayers = () => {
       try {
+        lastGeoIndexRef.current = 0;
         const initGeo = buildRouteGeoJson(beats, 0);
         if (!map.getSource('route-src')) {
           map.addSource('route-src', {type: 'geojson', data: initGeo.route});
@@ -599,11 +605,14 @@ export const MapShort: React.FC<MapShortManifest> = ({
     };
 
     try {
-      const geo = buildRouteGeoJson(beats, activeIndex);
-      const routeSrc = map.getSource('route-src') as maplibregl.GeoJSONSource | undefined;
-      if (routeSrc) routeSrc.setData(geo.route);
-      const pinSrc = map.getSource('pin-src') as maplibregl.GeoJSONSource | undefined;
-      if (pinSrc) pinSrc.setData(geo.points);
+      if (activeIndex !== lastGeoIndexRef.current && map.isStyleLoaded()) {
+        const geo = buildRouteGeoJson(beats, activeIndex);
+        const routeSrc = map.getSource('route-src') as maplibregl.GeoJSONSource | undefined;
+        if (routeSrc) routeSrc.setData(geo.route);
+        const pinSrc = map.getSource('pin-src') as maplibregl.GeoJSONSource | undefined;
+        if (pinSrc) pinSrc.setData(geo.points);
+        lastGeoIndexRef.current = activeIndex;
+      }
 
       map.jumpTo({
         center: [camera.lon, camera.lat],

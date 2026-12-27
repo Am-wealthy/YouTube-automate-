@@ -160,7 +160,7 @@ def main() -> int:
             "npx", "remotion", "render",
             "src/index.ts", "MapShort", "out/short.mp4",
             "--props=./manifest.json",
-            "--gl=angle",
+            "--gl=swangle",
             "--concurrency=1",
         ]
         log("Step 2/2: Rendering vertical MapShort (1080x1920, 30fps) via Remotion + MapLibre...")

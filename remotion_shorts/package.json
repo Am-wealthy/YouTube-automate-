@@ -5,7 +5,7 @@
   "description": "Local 9:16 animated explainer Shorts renderer using Remotion (zero external video APIs).",
   "scripts": {
     "start": "remotion studio",
-    "render": "remotion render src/index.ts MapShort out/short.mp4 --props=./manifest.json --gl=angle --concurrency=1",
+    "render": "remotion render src/index.ts MapShort out/short.mp4 --props=./manifest.json --gl=swangle --concurrency=1",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
