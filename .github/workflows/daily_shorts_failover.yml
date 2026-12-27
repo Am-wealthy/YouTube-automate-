@@ -50,8 +50,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "20"
-          cache: "npm"
-          cache-dependency-path: remotion_shorts/package.json
 
       - name: Install FFmpeg and fonts
         run: |
@@ -69,7 +67,10 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           TOPIC_OVERRIDE: ${{ inputs.topic }}
-        run: python3 -u pipeline/generate_map_short.py --out-dir remotion_shorts
+        run: |
+          python3 -u pipeline/generate_map_short.py --out-dir remotion_shorts
+          ls -lh remotion_shorts/manifest.json remotion_shorts/public/audio/voice.mp3
+          test -s remotion_shorts/manifest.json
 
       - name: Install Remotion and MapLibre dependencies
         working-directory: remotion_shorts
@@ -80,6 +81,8 @@ jobs:
         run: |
           mkdir -p out
           npx remotion render src/index.ts MapShort out/short.mp4 --props=./manifest.json --gl=angle --concurrency=1
+          ls -lh out/short.mp4
+          test -s out/short.mp4
 
       - name: Upload short.mp4 and manifest.json artifact
         if: always()
@@ -98,6 +101,7 @@ jobs:
           PYTHONUNBUFFERED: "1"
           YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
         run: |
+          test -n "${YOUTUBE_TOKEN_JSON:-}" || { echo "ERROR: YOUTUBE_TOKEN_JSON secret is missing."; exit 1; }
           python3 -u pipeline/generate_map_short.py \
             --upload \
             --out-dir remotion_shorts \
