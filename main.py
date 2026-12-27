@@ -4,7 +4,7 @@ Unified entry point for the automated YouTube pipeline supporting two formats:
 
 1. format == "long" (default):
    - pipeline/generate_script.py  (Gemini API: documentary script, chapters, visual queries)
-   - pipeline/render_video.py     (Pexels -> Pixabay -> Wikimedia Commons, free music search,
+   - pipeline/render_video.py     (Coverr, NASA, Pixabay, Pexels, Wikimedia Commons best-match,
                                    Edge-TTS/gTTS voiceover, FFmpeg 1920x1080@30fps)
 2. format == "short" (DISABLED / QUARANTINED here):
    - YouTube Shorts run STRICTLY on Modal T4 GPU via `shorts_best_modal.py`
@@ -145,7 +145,7 @@ def main() -> int:
 
         log(
             f"Documentary pipeline active: topic='{topic}', "
-            f"media='Pexels -> Pixabay -> Wikimedia Commons', voice='{voice}', "
+            f"media='Coverr + NASA + Pixabay + Pexels + Wikimedia Commons (best-match)', voice='{voice}', "
             f"privacy='{privacy}', test_render={test_render}, dry_run={dry_run}"
         )
 

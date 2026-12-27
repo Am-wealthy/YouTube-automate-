@@ -1175,14 +1175,12 @@ def _try_wikimedia_photo(
 
 
 NASA_TOPIC_TERMS: tuple[str, ...] = (
-    "space", "nasa", "planet", "earth", "orbit", "orbital", "satellite",
-    "galaxy", "nebula", "star", "stars", "astronaut", "rocket", "launch",
-    "mars", "moon", "lunar", "solar", "eclipse", "comet", "asteroid",
-    "volcano", "hurricane", "cyclone", "typhoon", "atmosphere", "climate",
-    "glacier", "iceberg", "aurora", "telescope", "observatory", "iss",
-    "spacecraft", "station", "cosmic", "radar", "arctic", "antarctica",
-    "polar", "aerial", "outpost", "remote island", "desert", "continent",
-    "apollo", "voyager", "hubble", "webb", "mission", "cosmos", "horizon",
+    "space", "nasa", "planet", "earth from", "orbit", "orbital", "satellite",
+    "galaxy", "nebula", "astronaut", "rocket", "launch", "mars", "moon",
+    "lunar", "solar", "eclipse", "comet", "asteroid", "hurricane", "cyclone",
+    "typhoon", "atmosphere", "aurora", "telescope", "observatory", "iss",
+    "spacecraft", "space station", "cosmic", "radar", "apollo", "voyager",
+    "hubble", "webb", "cosmos",
 )
 
 DIAGRAM_ARCHIVE_TERMS: tuple[str, ...] = (
@@ -1427,7 +1425,9 @@ def _gather_all_source_candidates(
 
     # 1) Coverr (video + poster image)
     if coverr_key and not _coverr_circuit_open:
-        for hit in _search_coverr_hits(query, coverr_key, cache, is_vertical=is_vertical):
+        cov_hits = _search_coverr_hits(query, coverr_key, cache, is_vertical=is_vertical)
+        cov_accepted = 0
+        for hit in cov_hits:
             if not isinstance(hit, dict):
                 continue
             vid_id = str(hit.get("id") or "").strip()
@@ -1451,6 +1451,7 @@ def _gather_all_source_candidates(
             )
             if not ev["accepted"]:
                 continue
+            cov_accepted += 1
             urls = hit.get("urls") if isinstance(hit.get("urls"), dict) else {}
             vid_url = str(urls.get("mp4") or urls.get("mp4_download") or urls.get("mp4_preview") or "").strip()
             poster_url = str(hit.get("poster") or hit.get("thumbnail") or "").strip()
@@ -1472,6 +1473,8 @@ def _gather_all_source_candidates(
                         return {"path": dest, "media_type": "photo", "source": "coverr", "provider": "coverr", "query": _q, "title": _t, "author": "Coverr", "license": "Coverr Free License", "source_url": _p, "relevance_score": _s, "verified": True, "credit": {"source": "coverr", "title": _t, "author": "Coverr", "license": "Coverr Free License", "url": _p}}
                     return None
                 candidates.append({"media_key": mk, "source": "coverr", "media_kind": "photo", "base_score": ev["score"], "candidate_text": cand_text, "title": title, "query": query, "materialize": _cov_i})
+        if cov_hits and cov_accepted == 0:
+            log(f"  [coverr] Returned {len(cov_hits)} hit(s) for '{query[:48]}', but 0 passed relevance filter.")
 
     # 2) NASA Image & Video Library (no key, public domain)
     nasa_kinds = ("video", "photo") if (preferred_media_type != "image" and is_nasa_topic) else ("photo", "video") if is_nasa_topic else (("photo",) if preferred_media_type == "image" else ("video",))
