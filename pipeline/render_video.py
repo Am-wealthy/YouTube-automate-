@@ -188,6 +188,7 @@ MOOD_MUSIC_MAP: dict[str, str] = {
     "dark_ambient": "dark_ambient.mp3",
 }
 
+_coverr_circuit_open = False
 _pexels_circuit_open = False
 _pixabay_circuit_open = False
 _freesound_circuit_open = False
@@ -471,7 +472,7 @@ def _cached_get_json(
 ) -> dict[str, Any] | None:
     import requests
 
-    global _pexels_circuit_open, _pixabay_circuit_open, _freesound_circuit_open
+    global _coverr_circuit_open, _pexels_circuit_open, _pixabay_circuit_open, _freesound_circuit_open
 
     hit = cache.get(cache_key)
     if isinstance(hit, dict):
@@ -480,7 +481,9 @@ def _cached_get_json(
         resp = requests.get(url, params=params, headers=headers, timeout=HTTP_TIMEOUT)
         if resp.status_code in (401, 403):
             log(f"  [{provider or 'API'} HTTP {resp.status_code}] Auth rejected — skipping {provider or url} for rest of run.")
-            if provider == "pexels":
+            if provider == "coverr":
+                _coverr_circuit_open = True
+            elif provider == "pexels":
                 _pexels_circuit_open = True
             elif provider == "pixabay":
                 _pixabay_circuit_open = True
@@ -496,6 +499,197 @@ def _cached_get_json(
             return payload
     except Exception as exc:
         log(f"  [API error] {url}: {exc}")
+    return None
+
+
+def _search_coverr_hits(
+    query: str,
+    api_key: str,
+    cache: ApiCache,
+    is_vertical: bool = False,
+) -> list[dict[str, Any]]:
+    if not api_key or _coverr_circuit_open:
+        return []
+    orient = "true" if is_vertical else "false"
+    ck = f"coverr:{orient}:{query.lower()}"
+    data = _cached_get_json(
+        cache,
+        ck,
+        "https://api.coverr.co/videos",
+        params={
+            "query": query,
+            "page_size": 12,
+            "urls": "true",
+            "filter": f"is_vertical:{orient}",
+        },
+        headers={"Authorization": f"Bearer {api_key}"},
+        provider="coverr",
+    )
+    if not data:
+        return []
+    hits = data.get("hits")
+    return hits if isinstance(hits, list) else []
+
+
+def _try_coverr_video(
+    query: str,
+    api_key: str,
+    cache: ApiCache,
+    assets_dir: Path,
+    used_keys: set[str],
+    target_width: int,
+    proper_name: str = "",
+    country_or_region: str = "",
+    narration: str = "",
+    must_include_any: list[str] | None = None,
+    reject_if_any: list[str] | None = None,
+    target_height: int = 1080,
+) -> dict[str, Any] | None:
+    if not api_key or _coverr_circuit_open:
+        return None
+    is_vertical = target_height > target_width
+    hits = _search_coverr_hits(query, api_key, cache, is_vertical=is_vertical)
+    if not hits:
+        return None
+
+    scored: list[tuple[float, str, str, str, str, str]] = []
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        vid_id = str(hit.get("id") or "").strip()
+        media_key = f"coverr_v:{vid_id}"
+        if not vid_id or media_key in used_keys:
+            continue
+        urls = hit.get("urls") if isinstance(hit.get("urls"), dict) else {}
+        chosen = str(urls.get("mp4") or urls.get("mp4_download") or urls.get("mp4_preview") or "").strip()
+        if not chosen.startswith("http"):
+            continue
+        title = str(hit.get("title") or f"Coverr Video {vid_id}").strip()[:120]
+        desc = str(hit.get("description") or "").strip()
+        tags = hit.get("tags")
+        tag_str = " ".join(str(t) for t in tags) if isinstance(tags, list) else str(tags or "")
+        page_url = f"https://coverr.co/videos/{vid_id}"
+        ev = evaluate_media_candidate(
+            candidate_text=f"{title} {desc} {tag_str} {page_url}",
+            proper_name=proper_name,
+            country_or_region=country_or_region,
+            query=query,
+            narration=narration,
+            source="coverr",
+            must_include_any=must_include_any,
+            reject_if_any=reject_if_any,
+        )
+        if not ev["accepted"]:
+            log(f"  [filter] Rejected coverr video {vid_id} ({title[:40]}): {ev['reason']}")
+            continue
+        scored.append((ev["score"], chosen, vid_id, media_key, page_url, title))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    for score, chosen, vid_id, media_key, page_url, title in scored:
+        dest = ensure_confined(assets_dir / f"coverr_v_{vid_id}.mp4", assets_dir)
+        if is_valid_media_file(dest, "video") or download_to_local(chosen, dest, media_type="video"):
+            used_keys.add(media_key)
+            return {
+                "path": dest,
+                "media_type": "video",
+                "source": "coverr",
+                "provider": "coverr",
+                "query": query,
+                "title": title,
+                "author": "Coverr",
+                "license": "Coverr Free License",
+                "source_url": page_url,
+                "relevance_score": score,
+                "verified": True,
+                "credit": {
+                    "source": "coverr",
+                    "title": title,
+                    "author": "Coverr",
+                    "license": "Coverr Free License",
+                    "url": page_url,
+                },
+            }
+    return None
+
+
+def _try_coverr_photo(
+    query: str,
+    api_key: str,
+    cache: ApiCache,
+    assets_dir: Path,
+    used_keys: set[str],
+    proper_name: str = "",
+    country_or_region: str = "",
+    narration: str = "",
+    must_include_any: list[str] | None = None,
+    reject_if_any: list[str] | None = None,
+    target_width: int = 1920,
+    target_height: int = 1080,
+) -> dict[str, Any] | None:
+    """Use Coverr's high-resolution poster frame CDN URLs as still images when no video is requested."""
+    if not api_key or _coverr_circuit_open:
+        return None
+    is_vertical = target_height > target_width
+    hits = _search_coverr_hits(query, api_key, cache, is_vertical=is_vertical)
+    if not hits:
+        return None
+
+    scored: list[tuple[float, str, str, str, str, str]] = []
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        vid_id = str(hit.get("id") or "").strip()
+        media_key = f"coverr_i:{vid_id}"
+        if not vid_id or media_key in used_keys:
+            continue
+        poster = str(hit.get("poster") or hit.get("thumbnail") or "").strip()
+        if not poster.startswith("http"):
+            continue
+        title = str(hit.get("title") or f"Coverr Frame {vid_id}").strip()[:120]
+        desc = str(hit.get("description") or "").strip()
+        tags = hit.get("tags")
+        tag_str = " ".join(str(t) for t in tags) if isinstance(tags, list) else str(tags or "")
+        page_url = f"https://coverr.co/videos/{vid_id}"
+        ev = evaluate_media_candidate(
+            candidate_text=f"{title} {desc} {tag_str} {page_url}",
+            proper_name=proper_name,
+            country_or_region=country_or_region,
+            query=query,
+            narration=narration,
+            source="coverr",
+            must_include_any=must_include_any,
+            reject_if_any=reject_if_any,
+        )
+        if not ev["accepted"]:
+            log(f"  [filter] Rejected coverr image {vid_id} ({title[:40]}): {ev['reason']}")
+            continue
+        scored.append((ev["score"], poster, vid_id, media_key, page_url, title))
+
+    scored.sort(key=lambda item: item[0], reverse=True)
+    for score, poster, vid_id, media_key, page_url, title in scored:
+        dest = ensure_confined(assets_dir / f"coverr_i_{vid_id}.jpg", assets_dir)
+        if is_valid_media_file(dest, "image") or download_to_local(poster, dest, media_type="image"):
+            used_keys.add(media_key)
+            return {
+                "path": dest,
+                "media_type": "photo",
+                "source": "coverr",
+                "provider": "coverr",
+                "query": query,
+                "title": title,
+                "author": "Coverr",
+                "license": "Coverr Free License",
+                "source_url": page_url,
+                "relevance_score": score,
+                "verified": True,
+                "credit": {
+                    "source": "coverr",
+                    "title": title,
+                    "author": "Coverr",
+                    "license": "Coverr Free License",
+                    "url": page_url,
+                },
+            }
     return None
 
 
@@ -982,25 +1176,31 @@ def fetch_scene_media(
     visual_source: str = "stock",
     fallback_state: MediaFallbackState | None = None,
     fluxnote_api_key: str | None = None,
+    preferred_media_type: str = "",
+    anchor_phrase: str = "",
+    coverr_key: str = "",
 ) -> dict[str, Any] | None:
     """
-    3-tier "stock-first, AI-fallback" media resolver with negative topic filtering:
-      1. Primary (`source: "stock"`): Wikimedia Commons / Pexels / Pixabay candidates passing
-         relevance + blocklist + `must_include_any` / `reject_if_any`.
-      2. Fallback 1 (`source: "fluxnote"`): FluxNote API when `FLUXNOTE_API_KEY` is set
-         (max 5 images/video; silent fallback on 401/403/429/error).
-      3. Fallback 2 (`source: "pollinations"`): Free no-key Pollinations.ai backstop
-         (`time.sleep(46)` rate-limit spacing; cached locally by prompt hash).
-      - Final safety net: clean labeled map/coordinate card (`source: "map_card"`) if offline/all fail.
+    3-tier "Coverr-first stock, AI-fallback" media resolver with negative topic filtering:
+      1. Primary (`source: "stock"`): Coverr FIRST (videos + high-res poster frames), then
+         Pixabay / Pexels / Wikimedia Commons (keeping Wikimedia FIRST only for explicit maps,
+         diagrams, charts, or historical archive objects).
+      2. Fallback 1 (`source: "fluxnote"`): FluxNote API when `FLUXNOTE_API_KEY` is set.
+      3. Fallback 2 (`source: "pollinations"`): Free no-key Pollinations.ai backstop.
+      - Final safety net: clean labeled map/coordinate card (`source: "map_card"`).
     """
+    effective_coverr_key = (coverr_key or os.getenv("COVERR_API_KEY", "")).strip()
     queries: list[str] = []
     candidate_qs: list[str] = []
+    clean_anchor = re.sub(r"\s+", " ", str(anchor_phrase or "").strip())
+    if isinstance(stock_queries, list):
+        candidate_qs.extend(str(x).strip() for x in stock_queries if str(x).strip())
+    if clean_anchor and len(clean_anchor.split()) <= 5:
+        candidate_qs.append(clean_anchor)
     if proper_name:
         if country_or_region:
             candidate_qs.append(f"{proper_name} {country_or_region}".strip())
         candidate_qs.append(proper_name.strip())
-    if isinstance(stock_queries, list):
-        candidate_qs.extend(str(x).strip() for x in stock_queries if str(x).strip())
     if isinstance(search_queries, list):
         candidate_qs.extend(str(x).strip() for x in search_queries if str(x).strip())
     candidate_qs.extend([exact_query.strip(), broad_query.strip()])
@@ -1010,19 +1210,41 @@ def fetch_scene_media(
     queries = queries[:6]
 
     mode = str(visual_mode or "video_preferred").strip().lower()
-    if proper_name or mode == "photo_motion":
-        # Named real-world places: Wikimedia Commons FIRST for geographic accuracy
-        tier_plan = (
-            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-        )
+    pref_mt = str(preferred_media_type or "").strip().lower()
+    is_diagram_or_archive = any(
+        kw in f"{exact_query} {anchor_phrase} {narration}".lower()
+        for kw in ("map", "diagram", "chart", "graph", "blueprint", "cross-section", "manuscript", "document", "artifact", "coin", "treaty", "engraving", "newspaper", "scroll")
+    )
+    if pref_mt == "image" or (not pref_mt and mode == "photo_motion"):
+        if is_diagram_or_archive:
+            # Explicit diagrams, maps, charts, and historical artifacts: Wikimedia FIRST, then Coverr poster
+            tier_plan = (
+                lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+                lambda q: _try_coverr_photo(q, effective_coverr_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_width, target_height),
+                lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+                lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+                lambda q: _try_coverr_video(q, effective_coverr_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_height),
+                lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+                lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            )
+        else:
+            # General still-image beats: fire Coverr poster FIRST, then Wikimedia -> Pexels -> Pixabay
+            tier_plan = (
+                lambda q: _try_coverr_photo(q, effective_coverr_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_width, target_height),
+                lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+                lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+                lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+                lambda q: _try_coverr_video(q, effective_coverr_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_height),
+                lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+                lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            )
     else:
+        # Action, scenes, weather, people, machines, and places: fire Coverr video FIRST, then Pixabay & Pexels video
         tier_plan = (
-            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            lambda q: _try_coverr_video(q, effective_coverr_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_height),
             lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any),
+            lambda q: _try_coverr_photo(q, effective_coverr_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_width, target_height),
             lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
             lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
             lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
@@ -3575,7 +3797,7 @@ def parse_resolution(res_str: str) -> tuple[int, int]:
 
 
 def main() -> int:
-    global _pexels_circuit_open, _pixabay_circuit_open
+    global _coverr_circuit_open, _pexels_circuit_open, _pixabay_circuit_open
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             try:
@@ -3637,15 +3859,19 @@ def main() -> int:
     if scene_limit > 0:
         scenes = scenes[:scene_limit]
 
+    coverr_key = os.getenv("COVERR_API_KEY", "").strip()
     pexels_key = os.getenv("PEXELS_API_KEY", "").strip()
     pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip()
     freesound_key = os.getenv("FREESOUND_API_KEY", "").strip()
+    if not coverr_key:
+        _coverr_circuit_open = True
+        log("COVERR_API_KEY not set — skipping Coverr tier cleanly (Pixabay -> Pexels -> Wikimedia Commons active).")
     if not pexels_key:
         _pexels_circuit_open = True
-        log("PEXELS_API_KEY not set — skipping Pexels tier cleanly (Pixabay -> Wikimedia Commons active).")
+        log("PEXELS_API_KEY not set — skipping Pexels tier cleanly.")
     if not pixabay_key:
         _pixabay_circuit_open = True
-        log("PIXABAY_API_KEY not set — skipping Pixabay tier cleanly (Wikimedia Commons active).")
+        log("PIXABAY_API_KEY not set — skipping Pixabay tier cleanly.")
     font_path = find_system_font()
 
     if args.dry_run:
@@ -3674,6 +3900,7 @@ def main() -> int:
             "resolution": f"{width}x{height}",
             "chapterCount": len(chapters),
             "sceneCount": len(scenes),
+            "coverrKeyConfigured": bool(coverr_key),
             "pexelsKeyConfigured": bool(pexels_key),
             "pixabayKeyConfigured": bool(pixabay_key),
             "wikimediaAvailable": True,
@@ -3768,10 +3995,14 @@ def main() -> int:
                 spoken_dur = max(0.3, dur - leading_chapter_pause)
                 all_cues.extend(split_caption_lines(narration, spoken_dur, elapsed_sec + leading_chapter_pause))
 
-            visual_mode = str(sc.get("visual_mode") or "photo_motion").strip().lower()
+            preferred_media_type = str(sc.get("media_type") or "").strip().lower()
+            if preferred_media_type not in ("video", "image"):
+                preferred_media_type = "image" if str(sc.get("visual_mode") or "").strip().lower() == "photo_motion" else "video"
+            visual_mode = "photo_motion" if preferred_media_type == "image" else "video_preferred"
+            anchor_phrase = str(sc.get("anchor_phrase") or "").strip()
             log(
-                f"[{idx}/{total}] Grounded media lookup ({visual_mode}) "
-                f"entity='{proper_name or '-'}' exact='{exact_q}'..."
+                f"[{idx}/{total}] Grounded media lookup ({preferred_media_type}/{visual_mode}) "
+                f"anchor='{anchor_phrase or '-'}' entity='{proper_name or '-'}' exact='{exact_q}'..."
             )
             must_include_any = sc.get("must_include_any") if isinstance(sc.get("must_include_any"), list) else None
             reject_if_any = sc.get("reject_if_any") if isinstance(sc.get("reject_if_any"), list) else None
@@ -3808,6 +4039,9 @@ def main() -> int:
                 visual_source=scene_visual_source,
                 fallback_state=fallback_state,
                 fluxnote_api_key=fluxnote_api_key,
+                preferred_media_type=preferred_media_type,
+                anchor_phrase=anchor_phrase,
+                coverr_key=coverr_key,
             )
             if media is None:
                 media_manifest.append({
@@ -3845,10 +4079,10 @@ def main() -> int:
             source_stats[src_key] = source_stats.get(src_key, 0) + 1
             log(f"[{idx}/{total}] Using {src_key} (score={media.get('relevance_score', 0)}) -> {media['path'].name} ({dur:.1f}s)")
 
-            sfx_tag = str(sc.get("sfx_tag") or sc.get("sfx") or "none").strip()
+            sfx_tag = str(sc.get("sfx_event") or sc.get("sfx_tag") or sc.get("sfx") or "none").strip()
             sfx_path = resolve_sfx_cue(sfx_tag, sfx_dir, freesound_key, cache)
             if sfx_path:
-                log(f"[{idx}/{total}] Mixing SFX cue '{sfx_tag}' -> {sfx_path.name}")
+                log(f"[{idx}/{total}] Mixing SFX hit '{sfx_tag}' -> {sfx_path.name}")
 
             pattern_interrupt = str(sc.get("pattern_interrupt") or "none").strip().lower()
             next_is_new_chapter = (
@@ -3941,6 +4175,8 @@ def main() -> int:
                 "author": str(media.get("author") or ""),
                 "title": str(media.get("title") or media["path"].name),
                 "query": str(media.get("query") or exact_q),
+                "anchor_phrase": anchor_phrase,
+                "preferred_media_type": preferred_media_type,
                 "relevance_score": float(media.get("relevance_score") or 0.0),
                 "verified": bool(media.get("verified", False)),
                 "resolution_status": "resolved" if media.get("verified") else "map_card_fallback",

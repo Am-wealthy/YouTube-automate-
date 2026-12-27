@@ -51,8 +51,29 @@ FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-4-hydrogen",
     "gemini-4-neon",
 )
-ALLOWED_MOTIONS = ["zoom_in", "zoom_out", "pan_left", "pan_right"]
-ALLOWED_TRANSITIONS = ["fade", "dissolve", "wipeleft", "smoothup"]
+ALLOWED_MOTIONS = ["zoom_in", "zoom_out", "pan_left", "pan_right", "drift_tl", "drift_tr"]
+ALLOWED_TRANSITIONS = ["fade", "dissolve", "fadegrays", "smoothup"]
+BEAT_MIN_SEC = 2.0
+BEAT_MAX_SEC = 4.5
+TTS_WORDS_PER_SEC = 2.25  # edge-tts en-US-ChristopherNeural at -10% rate (~5-10 words per 2-4.5s beat)
+BEAT_MAX_WORDS = 11
+DIAGRAM_ARCHIVE_KEYWORDS: tuple[str, ...] = (
+    "map", "diagram", "chart", "graph", "blueprint", "cross-section", "cross section",
+    "timeline", "archive", "archival", "document", "manuscript", "painting", "portrait",
+    "artifact", "artefact", "coin", "tablet", "scroll", "newspaper", "letter", "sketch",
+    "engraving", "treaty", "census", "historical photo", "vintage photo", "floor plan",
+    "schematic", "plate", "illustration", "stamp", "poster", "specimen", "fossil",
+)
+ANCHOR_STOPWORDS: frozenset[str] = frozenset({
+    "the", "a", "an", "and", "or", "but", "in", "on", "at", "to", "for", "of", "with",
+    "by", "from", "as", "is", "was", "are", "were", "be", "been", "being", "that", "this",
+    "these", "those", "it", "its", "they", "them", "their", "he", "him", "his", "she", "her",
+    "we", "our", "you", "your", "not", "no", "into", "over", "under", "after", "before",
+    "then", "than", "when", "where", "who", "what", "which", "while", "during", "only",
+    "just", "very", "also", "even", "still", "more", "most", "some", "many", "much", "every",
+    "each", "about", "there", "here", "one", "two", "three", "had", "has", "have", "would",
+    "could", "should", "will", "did", "does", "do", "can", "may", "might", "never", "ever",
+})
 ALLOWED_PATTERN_INTERRUPTS = {
     "none",
     "cut_to_close_up",
@@ -134,36 +155,37 @@ Output valid JSON ONLY (no markdown fences, no commentary):
   ]
 }"""
 
-SYSTEM_INSTRUCTION = """You are the Head Scriptwriter and Visual Director for my automated documentary YouTube channel.
+SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scriptwriter, and Visual Director for an automated documentary YouTube channel.
 
 === 1. CHANNEL IDENTITY & TONE ===
 - Format: Atmospheric, cinematic documentary videos (8-10 min long-form episodes).
 - Niches: Unexplained places, extreme Earth anomalies, ancient mysteries, quiet disasters, and deep science/history facts.
 - Tone: Solemn, curious, calm, and suspenseful—like a late-night BBC/National Geographic mystery documentary. Never loud, hypey, or clickbaity.
-- Voiceover target: Deep, slow narration (edge-tts `en-US-ChristopherNeural` at -10% rate, -6Hz pitch). Write short, punchy spoken sentences (8-15 words each) with natural rhythm and breathing room.
+- Voiceover target: Deep, slow narration (edge-tts `en-US-ChristopherNeural` at -10% rate, -6Hz pitch). Write natural spoken sentences with NO brackets, parentheses, asterisks, speaker tags, or stage cues.
 - BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
 - BANNED filler words: "basically", "it is important to note", "delve", "nestled", "testament", "fascinating", "tapestry", "in today's world".
 
-=== 2. VISUAL-FIRST SCRIPTING RULE (CRITICAL — 70% STOCK / 30% AI HYBRID) ===
+=== 2. CRITICAL EDITING RULES (STRICT — 2 TO 4.5s VISUAL BEATS) ===
+1. Never hold one visual for an entire paragraph. Break every narration segment into short visual beats lasting 2 to 4.5 seconds each (roughly 5-10 spoken words per beat).
+2. Tie every beat's visual query directly to the exact key word or phrase spoken during that beat and copy that exact spoken phrase into `"anchor_phrase"`.
+3. Prefer `"media_type": "video"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places.
+4. Use `"media_type": "image"` (Wikimedia Commons) ONLY for exact diagrams, maps, charts, documents, or historical objects (rendered with Ken Burns motion).
+5. Set ONE consistent `"music_mood"` for the whole episode from ["mysterious", "solemn", "eerie_arctic", "tense_disaster"], and place subtle `"sfx_event"` hits (`"chapter_boom"`, `"whoosh"`, `"riser"`, `"boom"`, `"heartbeat"`) ONLY on transitions or dramatic reveals (`"none"` everywhere else).
+6. Write narration cleanly for Edge TTS: natural spoken sentences ONLY — zero `[SFX]`, `(pause)`, `*sigh*`, or stage directions.
+
+=== 3. VISUAL QUERY & HYBRID FALLBACK ===
 - FOR STOCK SCENES (`"visual_source": "stock"`):
-  Write scenes that fit BROAD, atmospheric, filmable footage available on Pexels/Pixabay (aerial glaciers, dark ocean waves, misty mountains, volcanic smoke, starry night sky, abandoned snowfields, deep-sea water, desert dunes).
-  * Provide `stock_queries`: 3 literal 2-4 word search queries using ONLY concrete, filmable nouns (never metaphors or ambiguous words like "blood", "fall", "red", "apple", "fruit", "cells").
-  * Provide `must_include_any` (core nouns that must appear in tags) and `reject_if_any` (e.g., ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"]).
+  * Provide `stock_queries`: 3 literal 2-4 word search queries matching the beat's `anchor_phrase` using concrete filmable nouns (never metaphors like "blood", "fall", "red", "apple", "fruit", "cells").
+  * Provide `must_include_any` (core nouns expected in tags) and `reject_if_any` (e.g., ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"]).
   * Leave `ai_prompt` as `""`.
 - FOR AI FALLBACK SCENES (`"visual_source": "ai"`):
-  Reserve strictly for 3-6 key moments per video that stock sites do NOT have (e.g., a 1959 tent slashed in Ural snow, a cross-section of a subglacial brine pocket, ancient DNA bones in Himalayan ice).
-  * Provide `ai_prompt`: a crisp, photorealistic documentary prompt specifying lighting, camera angle, and mood.
+  Reserve strictly for 3-6 moments per video that stock/Wikimedia do NOT have (e.g., a 1959 tent slashed in Ural snow, a cross-section of a subglacial brine pocket).
+  * Provide `ai_prompt`: photorealistic documentary prompt with lighting, camera angle, and mood.
   * Leave `stock_queries`, `must_include_any`, and `reject_if_any` as `[]`.
 
-=== 3. AUDIO & MOOD DIRECTION ===
-- Tag the video and every scene with a primary `mood` from: ["mysterious", "solemn", "eerie_arctic", "tense_disaster"].
-- Insert `"sfx_tag": "chapter_boom"` at the start of every new chapter and `"sfx_tag": "none"` on regular scenes unless a specific subtle cue adds tension.
-- Mark chapter transitions clearly so FFmpeg applies a `fadeblack` dip between chapters and a soft `fade` crossfade between scenes.
-
-=== 4. STRICT ENTITY LOCK, ACCURACY & TTS GUARDRAILS ===
-- When a locked `outline` is provided, cover EVERY outline entry in exact order (count == N), meeting each `target_words` budget (160-220 words per item across 11-15 short beats).
-- Spell every proper noun (places, scientists, historical dates) accurately and consistently; NEVER use generic placeholders ("this Brazilian rock", "a Scottish island", "the island", "this island", "that place").
-- Add phonetic spacing/hyphens ONLY when a foreign name is notoriously mispronounced by TTS.
+=== 4. STRICT ENTITY LOCK & ACCURACY ===
+- When a locked `outline` is provided, cover EVERY outline entry in exact order (count == N), meeting each `target_words` budget (160-220 words per item across 18-26 fast 2-4.5s beats).
+- Spell every proper noun accurately and consistently; NEVER use generic placeholders ("this Brazilian rock", "a Scottish island", "the island", "that place").
 - Keep every `chapter_title` short, factual, and clean for lower-thirds (e.g., "01. Blood Falls — Antarctica").
 - End every chapter with an open-loop bridge and close the video with a crisp payoff tied to the opening hook.
 - High-curiosity, calm YouTube title strictly 65 characters or fewer.
@@ -171,21 +193,25 @@ SYSTEM_INSTRUCTION = """You are the Head Scriptwriter and Visual Director for my
 Return ONLY valid JSON matching this schema (no markdown fences, no trailing commas, no commentary):
 {
   "title": "Clickable calm documentary title (max 65 chars)",
-  "mood": "mysterious",
+  "music_mood": "solemn",
+  "mood": "solemn",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
   "tags": ["documentary", "mystery", "history"],
   "hook_beats": [
     {
       "chapter_number": 0,
       "chapter_title": "Cold Open",
-      "narration": "Eight-to-fifteen word solemn opening line confirming the title promise.",
+      "narration": "Beneath two miles of Antarctic ice, water bleeds.",
+      "anchor_phrase": "Antarctic ice",
+      "media_type": "video",
       "visual_source": "stock",
-      "stock_queries": ["antarctica glacier ice", "frozen valley mist", "polar cliff aerial"],
-      "must_include_any": ["glacier", "ice", "antarctica", "snow"],
+      "stock_queries": ["antarctica glacier aerial", "polar ice cliff", "frozen valley mist"],
+      "must_include_any": ["glacier", "ice", "antarctica"],
       "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
       "ai_prompt": "",
+      "sfx_event": "none",
       "sfx_tag": "none",
-      "mood": "eerie_arctic"
+      "mood": "solemn"
     }
   ],
   "chapters": [
@@ -201,14 +227,17 @@ Return ONLY valid JSON matching this schema (no markdown fences, no trailing com
     {
       "chapter_number": 1,
       "chapter_title": "01. Blood Falls — Antarctica",
-      "narration": "Short punchy spoken line (1-2 sentences) naming the exact proper_name.",
+      "narration": "In nineteen eleven, Griffith Taylor mapped Blood Falls.",
+      "anchor_phrase": "mapped Blood Falls",
+      "media_type": "image",
       "visual_source": "stock",
-      "stock_queries": ["antarctica glacier ice", "frozen waterfall cliff", "polar ice shelf"],
-      "must_include_any": ["glacier", "ice", "antarctica"],
+      "stock_queries": ["Blood Falls map", "Taylor Glacier Antarctica", "Antarctica historical map"],
+      "must_include_any": ["glacier", "map", "antarctica"],
       "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
       "ai_prompt": "",
+      "sfx_event": "chapter_boom",
       "sfx_tag": "chapter_boom",
-      "mood": "eerie_arctic"
+      "mood": "solemn"
     }
   ]
 }"""
@@ -314,14 +343,189 @@ def strip_banned_intro(text: str) -> str:
     return cleaned
 
 
-def scrub_banned_fillers(text: str) -> str:
+def clean_narration_for_tts(text: str) -> str:
+    """Ensure narration reads cleanly in Edge TTS: remove stage cues, brackets, parenthetical directions, and speaker labels."""
     cleaned = str(text or "").strip()
+    cleaned = re.sub(r"\[[^\]]*\]", " ", cleaned)          # [SFX], [pause], [cut to close-up]
+    cleaned = re.sub(r"\([^)]*\)", " ", cleaned)           # (solemnly), (beat), (whispered)
+    cleaned = re.sub(r"<[^>]*>", " ", cleaned)             # stray SSML / HTML tags
+    cleaned = re.sub(r"\*+([^*]*)\*+", " ", cleaned)       # *sigh*, *pause*
+    cleaned = re.sub(r"^\s*(?:NARRATOR|VOICEOVER|VO|HOST)\s*:\s*", "", cleaned, flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+([,.;:!?])", r"\1", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
+    return cleaned
+
+
+def scrub_banned_fillers(text: str) -> str:
+    cleaned = clean_narration_for_tts(text)
     for pattern, repl in BANNED_FILLER_REPLACEMENTS:
         cleaned = re.sub(pattern, repl, cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
     if cleaned and cleaned[0].islower():
         cleaned = cleaned[0].upper() + cleaned[1:]
     return cleaned
+
+
+def _extract_anchor_phrase(narration: str, candidate: str = "", fallback_query: str = "") -> str:
+    """Return a concise 1-4 word spoken phrase from narration that anchors this beat's visual query."""
+    clean_narr = re.sub(r"\s+", " ", str(narration or "").strip())
+    low_narr = clean_narr.lower()
+    cand = re.sub(r"\s+", " ", str(candidate or "").strip()).strip(".,;:!?\"'")
+    if cand and 1 <= len(cand.split()) <= 5 and cand.lower() in low_narr:
+        return cand
+
+    # Try matching query tokens inside the narration words to keep anchor tied directly to spoken words
+    tokens = re.findall(r"[A-Za-z0-9'-]+", clean_narr)
+    q_words = {w.lower() for w in re.findall(r"[A-Za-z0-9'-]+", str(fallback_query or "")) if len(w) > 2}
+    for i, tok in enumerate(tokens):
+        if tok.lower() in q_words and tok.lower() not in ANCHOR_STOPWORDS:
+            phrase_parts = [tok]
+            if i + 1 < len(tokens) and tokens[i + 1].lower() not in ANCHOR_STOPWORDS:
+                phrase_parts.append(tokens[i + 1])
+            return " ".join(phrase_parts)
+
+    # Otherwise extract the strongest 2-3 word non-stopword spoken phrase
+    content_indices = [i for i, t in enumerate(tokens) if t.lower() not in ANCHOR_STOPWORDS and len(t) > 2]
+    if content_indices:
+        start = content_indices[0]
+        picked: list[str] = [tokens[start]]
+        for j in range(start + 1, min(len(tokens), start + 3)):
+            if tokens[j].lower() in ANCHOR_STOPWORDS and len(picked) >= 2:
+                break
+            picked.append(tokens[j])
+        return " ".join(picked[:3])
+    return " ".join(tokens[:3]) if tokens else "scene"
+
+
+def _infer_preferred_media_type(
+    raw_media_type: Any,
+    raw_mode: str,
+    narration: str,
+    exact_query: str,
+    align_note: str,
+) -> str:
+    """Enforce Editing Rules 3 & 4:
+    - 'image' (Wikimedia Commons + Ken Burns) for exact diagrams, maps, charts, documents, or historical objects.
+    - 'video' (Pixabay video B-roll) preferred for action, scenes, weather, people, machines, and places.
+    """
+    mt = str(raw_media_type or "").strip().lower()
+    if mt in ("video", "clip", "broll", "b-roll", "footage"):
+        return "video"
+    if mt in ("image", "photo", "diagram", "map", "chart", "still"):
+        return "image"
+
+    ctx = f"{exact_query} {align_note} {narration}".lower()
+    if any(kw in ctx for kw in DIAGRAM_ARCHIVE_KEYWORDS):
+        return "image"
+    if "photo_motion" in raw_mode and any(w in ctx for w in ("historic", "century", "18", "19", "old", "portrait", "archive")):
+        return "image"
+    return "video"
+
+
+def _split_text_into_beat_chunks(text: str, max_words: int = BEAT_MAX_WORDS) -> list[str]:
+    """Break a paragraph or long sentence into fast-paced spoken beats (~5-10 words = 2-4.5s at Edge-TTS -10%)."""
+    clean = clean_narration_for_tts(text)
+    words = clean.split()
+    if len(words) <= max_words:
+        return [clean] if clean else []
+
+    # 1) Split first on natural sentence boundaries
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean) if s.strip()]
+    chunks: list[str] = []
+    for sent in sentences:
+        sw = sent.split()
+        if len(sw) <= max_words:
+            chunks.append(sent)
+            continue
+        # 2) Break long sentences on clause punctuation (comma, semicolon, colon, em-dash)
+        clauses = [c.strip() for c in re.split(r"(?<=[,;:—–])\s+", sent) if c.strip()]
+        buf: list[str] = []
+        for cl in clauses:
+            cl_w = cl.split()
+            if buf and len(buf) + len(cl_w) > max_words:
+                chunks.append(" ".join(buf))
+                buf = []
+            if len(cl_w) <= max_words:
+                buf.extend(cl_w)
+            else:
+                # 3) Last-resort balanced split so no beat ever exceeds max_words
+                if buf:
+                    chunks.append(" ".join(buf))
+                    buf = []
+                n_parts = max(2, (len(cl_w) + max_words - 1) // max_words)
+                base_sz = len(cl_w) // n_parts
+                rem = len(cl_w) % n_parts
+                pos = 0
+                for p_i in range(n_parts):
+                    take = base_sz + (1 if p_i < rem else 0)
+                    part = " ".join(cl_w[pos : pos + take]).strip()
+                    if part:
+                        chunks.append(part)
+                    pos += take
+        if buf:
+            chunks.append(" ".join(buf))
+
+    # Merge tiny trailing fragments (< 4 words) back if it stays within 1.15x budget (~4.8s)
+    merged: list[str] = []
+    for ch in chunks:
+        if merged and len(ch.split()) < 4 and len(merged[-1].split()) + len(ch.split()) <= max_words + 1:
+            merged[-1] = f"{merged[-1]} {ch}".strip()
+        elif not merged:
+            merged.append(ch)
+        else:
+            merged.append(ch)
+    return merged
+
+
+def _split_long_beats_for_pacing(beats: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Enforce Editing Rule 1 deterministically: split any beat longer than ~4.5s (11 words) into short beats."""
+    paced: list[dict[str, Any]] = []
+    for beat in beats:
+        narration = clean_narration_for_tts(str(beat.get("narration") or ""))
+        if not narration:
+            continue
+        chunks = _split_text_into_beat_chunks(narration, max_words=BEAT_MAX_WORDS)
+        if len(chunks) <= 1:
+            b = dict(beat)
+            b["narration"] = chunks[0] if chunks else narration
+            w_cnt = len(b["narration"].split())
+            b["target_duration_sec"] = round(max(BEAT_MIN_SEC, min(BEAT_MAX_SEC, w_cnt / TTS_WORDS_PER_SEC)), 2)
+            paced.append(b)
+            continue
+
+        pname = str(beat.get("proper_name") or "").strip()
+        base_queries = list(beat.get("stock_queries") or [])
+        for s_idx, chunk in enumerate(chunks):
+            sub = dict(beat)
+            sub["narration"] = chunk
+            w_cnt = len(chunk.split())
+            sub["target_duration_sec"] = round(max(BEAT_MIN_SEC, min(BEAT_MAX_SEC, w_cnt / TTS_WORDS_PER_SEC)), 2)
+            sub["anchor_phrase"] = _extract_anchor_phrase(
+                chunk,
+                candidate=str(beat.get("anchor_phrase") or "") if s_idx == 0 else "",
+                fallback_query=str(beat.get("exact_query") or pname),
+            )
+            # Keep SFX & chapter interrupts ONLY on the opening sub-beat to avoid SFX spam
+            if s_idx > 0:
+                sub["sfx_tag"] = "none"
+                sub["sfx_event"] = "none"
+                sub["pattern_interrupt"] = "none"
+                # Vary query focus gently using this sub-beat's own anchor phrase
+                anchor_q = clean_query(sub["anchor_phrase"], max_words=3, fallback=str(beat.get("broad_query") or "landscape aerial"))
+                if pname and pname.lower() not in anchor_q.lower() and s_idx % 2 == 1:
+                    sub["exact_query"] = clean_query(f"{pname} {anchor_q}", max_words=5, fallback=anchor_q)
+                else:
+                    sub["exact_query"] = anchor_q
+                if base_queries:
+                    sub["stock_queries"] = [base_queries[s_idx % len(base_queries)], *[q for q in base_queries if q != base_queries[s_idx % len(base_queries)]]][:3]
+                sub["media_type"] = _infer_preferred_media_type("", "", chunk, sub["exact_query"], "")
+                sub["visual_mode"] = "photo_motion" if sub["media_type"] == "image" else "video_preferred"
+                # Alternate motion & crisp visual rhythm across split beats
+                motion_idx = (len(paced) + s_idx) % len(ALLOWED_MOTIONS)
+                sub["camera_motion"] = ALLOWED_MOTIONS[motion_idx]
+                sub["transition"] = "cut" if s_idx == 1 and len(chunks) >= 3 else ALLOWED_TRANSITIONS[motion_idx % len(ALLOWED_TRANSITIONS)]
+            paced.append(sub)
+    return paced
 
 
 def normalize_pattern_interrupt(raw_cue: Any) -> str:
@@ -525,7 +729,7 @@ def _normalize_single_beat(
         str(raw_beat.get("visual_alignment_note") or f"Visual directly matches spoken subject: {exact_q}.")
     )[:180]
     interrupt = normalize_pattern_interrupt(raw_beat.get("pattern_interrupt"))
-    sfx_tag = normalize_sfx_tag(raw_beat.get("sfx_tag"))
+    sfx_tag = normalize_sfx_tag(raw_beat.get("sfx_event") or raw_beat.get("sfx_tag"))
 
     camera_motion = "zoom_in" if interrupt == "cut_to_close_up" else ALLOWED_MOTIONS[(idx - 1) % len(ALLOWED_MOTIONS)]
     transition = (
@@ -535,12 +739,20 @@ def _normalize_single_beat(
     )
 
     raw_mode = str(raw_beat.get("visual_mode") or "").strip().lower()
-    if raw_mode in ("video_preferred", "photo_motion"):
-        visual_mode = raw_mode
-    elif "photo" in raw_mode or "still" in raw_mode or "landmark" in align_note.lower() or proper_name:
-        visual_mode = "photo_motion"
-    else:
-        visual_mode = "photo_motion" if idx % 4 == 0 else "video_preferred"
+    preferred_media_type = _infer_preferred_media_type(
+        raw_beat.get("media_type"),
+        raw_mode,
+        narration,
+        exact_q,
+        align_note,
+    )
+    visual_mode = "photo_motion" if preferred_media_type == "image" else "video_preferred"
+    anchor_phrase = _extract_anchor_phrase(
+        narration,
+        candidate=str(raw_beat.get("anchor_phrase") or ""),
+        fallback_query=f"{exact_q} {proper_name}".strip(),
+    )
+    est_dur = round(max(BEAT_MIN_SEC, min(BEAT_MAX_SEC, len(narration.split()) / TTS_WORDS_PER_SEC)), 2)
 
     raw_visual_source = str(raw_beat.get("visual_source") or "stock").strip().lower()
     ai_prompt = scrub_banned_fillers(str(raw_beat.get("ai_prompt") or raw_beat.get("visual_prompt") or "").strip())[:420]
@@ -593,6 +805,9 @@ def _normalize_single_beat(
         "country_or_region": country_or_region,
         "coordinates_or_context": coordinates_or_context,
         "narration": narration,
+        "anchor_phrase": anchor_phrase,
+        "media_type": preferred_media_type,
+        "target_duration_sec": est_dur,
         "visual_source": visual_source,
         "stock_queries": stock_queries,
         "must_include_any": must_include_any,
@@ -606,6 +821,7 @@ def _normalize_single_beat(
         "visual_alignment_note": align_note,
         "pattern_interrupt": interrupt,
         "sfx_tag": sfx_tag,
+        "sfx_event": sfx_tag,
         "mood": scene_mood,
         "camera_motion": camera_motion,
         "transition": transition,
@@ -758,7 +974,11 @@ def normalize_script(
         if ch_num in chapter_map:
             b["chapter_title"] = chapter_map[ch_num]["chapter_title"]
 
-    # Enforce strict hybrid 70/30 guardrail: max 6 "ai" scenes per video; set chapter_boom on chapter openings
+    # Deterministically split any paragraph/long sentence beat into snappy 2-4.5s visual beats (Rule 1)
+    hook_beats = _split_long_beats_for_pacing(hook_beats)
+    normalized_beats = _split_long_beats_for_pacing(normalized_beats)
+
+    # Enforce strict hybrid guardrail + transition-only SFX hits (Rule 5)
     ai_seen = 0
     seen_ch_sfx: set[int] = set()
     for beat in [*hook_beats, *normalized_beats]:
@@ -778,15 +998,27 @@ def normalize_script(
         if ch_n >= 1 and ch_n not in seen_ch_sfx:
             seen_ch_sfx.add(ch_n)
             beat["sfx_tag"] = "chapter_boom"
+            beat["sfx_event"] = "chapter_boom"
         elif beat.get("sfx_tag") == "chapter_boom":
             beat["sfx_tag"] = "none"
+            beat["sfx_event"] = "none"
+        else:
+            ev = normalize_sfx_tag(beat.get("sfx_event") or beat.get("sfx_tag"))
+            beat["sfx_tag"] = ev
+            beat["sfx_event"] = ev
 
     # Build combined render-ready sequence (`scenes`) starting with hook_beats then body beats
+    topic_context = f"{title} {topic} {' '.join(str(b.get('narration') or '') for b in normalized_beats[:8])}"
+    primary_mood = normalize_mood(raw.get("music_mood") or raw.get("mood"), context_text=topic_context)
+
     combined_scenes: list[dict[str, Any]] = []
     for seq_idx, beat in enumerate([*hook_beats, *normalized_beats], start=1):
         item = dict(beat)
         item["beat_number"] = seq_idx
         item["scene_number"] = seq_idx
+        # Keep a consistent episode-wide music_mood on every beat (Rule 5)
+        item["music_mood"] = primary_mood
+        item["mood"] = primary_mood
         combined_scenes.append(item)
 
     hook = " ".join(hb["narration"] for hb in hook_beats[:3]).strip()
@@ -796,12 +1028,6 @@ def normalize_script(
     chapters = [chapter_map[k] for k in sorted(chapter_map.keys()) if k >= 1]
     if not chapters:
         chapters = [{"chapter_number": 1, "chapter_label": "", "chapter_title": title, "open_loop_bridge": ""}]
-
-    topic_context = f"{title} {topic} {' '.join(str(b.get('narration') or '') for b in normalized_beats[:8])}"
-    primary_mood = normalize_mood(raw.get("mood") or raw.get("music_mood"), context_text=topic_context)
-    for beat in combined_scenes:
-        if not beat.get("mood"):
-            beat["mood"] = primary_mood
 
     description = scrub_banned_fillers(str(raw.get("youtube_description") or "").strip())
     if not description:
@@ -1008,41 +1234,50 @@ def generate_outline(
     raise ValueError(f"Failed to produce a valid entity-locked outline after 3 attempts: {last_errors}")
 
 
-CHAPTER_SYSTEM_INSTRUCTION = """You are the Head Scriptwriter and Visual Director writing ONE compact documentary chapter JSON object (solemn late-night BBC/NatGeo mystery tone).
+CHAPTER_SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor and Head Scriptwriter writing ONE compact chapter JSON object (solemn late-night BBC/NatGeo mystery tone).
+Break every narration paragraph into short visual beats lasting 2 to 4.5 seconds (5-10 spoken words each). Tie every beat's visual query directly to its spoken `anchor_phrase`. Prefer `"media_type": "video"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places; use `"media_type": "image"` (Wikimedia Commons) for exact diagrams, maps, charts, or historical objects. Clean Edge-TTS sentences only (no brackets or stage cues).
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
   "open_loop_bridge": "Short teasing transition line to the next chapter.",
   "beats": [
     {
-      "narration": "Short punchy spoken line (1-2 sentences) naming the exact proper_name explicitly.",
+      "narration": "In nineteen eleven, Griffith Taylor mapped Blood Falls.",
+      "anchor_phrase": "mapped Blood Falls",
+      "media_type": "image",
       "visual_source": "stock",
-      "stock_queries": ["antarctica glacier ice", "frozen valley mist", "polar cliff aerial"],
-      "must_include_any": ["glacier", "ice", "antarctica"],
+      "stock_queries": ["Blood Falls map", "Taylor Glacier Antarctica", "polar expedition archive"],
+      "must_include_any": ["glacier", "map", "antarctica"],
       "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
       "ai_prompt": "",
+      "sfx_event": "chapter_boom",
       "sfx_tag": "chapter_boom",
-      "mood": "mysterious"
+      "mood": "solemn"
     }
   ]
 }"""
 
-META_SYSTEM_INSTRUCTION = """You are the Head Scriptwriter and Visual Director for a solemn mystery documentary channel.
+META_SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor and Head Scriptwriter for a solemn mystery documentary channel.
+Write punchy 2-4.5s cold-open hook beats (5-10 spoken words each) with `anchor_phrase`, `"media_type": "video"` (preferred for action/scenes/places) or `"image"` (diagrams/maps/history), clean Edge-TTS narration (no brackets/stage cues), and ONE consistent `"music_mood"`.
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
   "title": "Calm curiosity-driven documentary title (max 65 chars)",
-  "mood": "mysterious",
+  "music_mood": "solemn",
+  "mood": "solemn",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
   "tags": ["documentary", "mystery", "history"],
   "hook_beats": [
     {
-      "narration": "Short punchy cold-open sentence confirming the title promise.",
+      "narration": "Dark waves battered the cliffs before midnight.",
+      "anchor_phrase": "Dark waves battered",
+      "media_type": "video",
       "visual_source": "stock",
       "stock_queries": ["dark ocean waves", "misty coastline aerial", "foggy cliff night"],
       "must_include_any": ["ocean", "waves", "coast", "fog"],
       "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
       "ai_prompt": "",
+      "sfx_event": "none",
       "sfx_tag": "none",
-      "mood": "mysterious"
+      "mood": "solemn"
     }
   ]
 }"""
@@ -1094,8 +1329,9 @@ def _generate_script_by_chapter(
             f"Write Chapter {eid} ({entry['chapter_label']}) for documentary '{topic_or_niche}'.\n"
             f"Entity: {pname} ({region}, {entry['coordinates_or_context']}).\n"
             f"Core factual subject: {entry.get('core_hazard_or_subject') or pname}.\n"
-            f"Target: {target_w} spoken words across 12-15 short punchy beats (8-15 words each).\n"
-            f"STRICT: Mention '{pname}' explicitly multiple times. "
+            f"Target: {target_w} spoken words across 18-24 fast 2-4.5s visual beats (5-10 words each, NO paragraph-long holds).\n"
+            f"Include `anchor_phrase` (exact spoken words), `media_type` ('video' for Pixabay B-roll, 'image' for Wikimedia maps/diagrams/history), and `sfx_event` ONLY on chapter start or dramatic reveal.\n"
+            f"STRICT: Mention '{pname}' explicitly multiple times. Clean Edge-TTS sentences only (no brackets or stage cues). "
             "NEVER write 'this Brazilian rock', 'a Scottish island', 'the island', 'this island', 'that island', or 'that place'.\n"
             f"End with an open_loop_bridge teasing {next_hint}.\n"
             "Return valid JSON ONLY."
@@ -1159,9 +1395,10 @@ COPY_EDITOR_SYSTEM_INSTRUCTION = """You are a documentary copy editor preparing 
 
 Review the JSON narration below and fix:
 1. Spelling and exact proper nouns (places, people, scientific terms). Never invent or swap words.
-2. Awkward phrases or typos so every sentence reads smoothly out loud.
-3. Add phonetic spacing or hyphens ONLY if a foreign proper noun is commonly mispronounced by TTS.
-4. Keep the exact same JSON structure, chapter count, and word count.
+2. Awkward phrases or typos so every sentence reads naturally out loud.
+3. Strip ANY brackets, parentheses, asterisks, speaker labels, or stage cues (Edge TTS reads them aloud!).
+4. Add phonetic spacing or hyphens ONLY if a foreign proper noun is commonly mispronounced by TTS.
+5. Keep the exact same JSON structure, chapter count, beat count, and word count.
 
 Return ONLY valid JSON. No markdown fences, no commentary."""
 
@@ -1266,9 +1503,14 @@ def copy_edit_script_for_tts(
     new_hooks: list[dict[str, Any]] = []
     for orig, ed in zip(hook_beats, ed_hooks):
         item = dict(orig)
-        ed_nar = str(ed.get("narration") or "").strip() if isinstance(ed, dict) else ""
+        ed_nar = clean_narration_for_tts(str(ed.get("narration") or "")) if isinstance(ed, dict) else ""
         if ed_nar:
             item["narration"] = ed_nar
+            item["anchor_phrase"] = _extract_anchor_phrase(
+                ed_nar,
+                candidate=str(item.get("anchor_phrase") or ""),
+                fallback_query=str(item.get("exact_query") or ""),
+            )
         new_hooks.append(item)
 
     new_chapters: list[dict[str, Any]] = []
@@ -1276,7 +1518,7 @@ def copy_edit_script_for_tts(
         item = dict(orig)
         if isinstance(ed, dict):
             ed_title = str(ed.get("chapter_title") or "").strip()
-            ed_bridge = str(ed.get("open_loop_bridge") or "").strip()
+            ed_bridge = clean_narration_for_tts(str(ed.get("open_loop_bridge") or ""))
             if ed_title:
                 item["chapter_title"] = ed_title[:70]
             if ed_bridge:
@@ -1286,9 +1528,14 @@ def copy_edit_script_for_tts(
     new_body: list[dict[str, Any]] = []
     for orig, ed in zip(body_beats, ed_beats):
         item = dict(orig)
-        ed_nar = str(ed.get("narration") or "").strip() if isinstance(ed, dict) else ""
+        ed_nar = clean_narration_for_tts(str(ed.get("narration") or "")) if isinstance(ed, dict) else ""
         if ed_nar:
             item["narration"] = ed_nar
+            item["anchor_phrase"] = _extract_anchor_phrase(
+                ed_nar,
+                candidate=str(item.get("anchor_phrase") or ""),
+                fallback_query=str(item.get("exact_query") or ""),
+            )
         new_body.append(item)
 
     # Re-build combined render timeline (`scenes`) keeping exact numbering
@@ -1537,21 +1784,25 @@ def generate_script(
     )
     outline_total_words = sum(int(e.get("target_words") or 180) for e in outline)
     target_words = max(outline_total_words + 60, max(850, min(1400, target_minutes * 130)))
-    target_beats = max(len(outline) * 11, min(75, target_minutes * 9))
+    target_beats = max(len(outline) * 18, min(115, int(round(target_minutes * 18))))
 
     outline_json_str = json.dumps(outline, indent=2, ensure_ascii=False)
     base_prompt = (
         f"Topic / Niche: {topic_or_niche}\n"
         f"LOCKED OUTLINE ({len(outline)} entries — MUST match count exactly and use every `proper_name` explicitly):\n"
         f"{outline_json_str}\n\n"
-        f"Target duration: {target_minutes} minutes (~{target_words} spoken words across 2-3 `hook_beats` + ~{target_beats} short 4-7 second `beats`).\n"
-        "STRICT RULES:\n"
+        f"Target duration: {target_minutes} minutes (~{target_words} spoken words across 3-4 `hook_beats` + ~{target_beats} fast 2-4.5 second `beats`, ~5-10 spoken words per beat).\n"
+        "CRITICAL EDITING RULES:\n"
         f"- Output EXACTLY {len(outline)} entries in `chapters` matching outline ids 1..{len(outline)}.\n"
-        "- Each chapter MUST cover its locked `proper_name` with 160-220 spoken words (11-15 punchy beats) — DO NOT truncate or summarize.\n"
-        "- Mention the exact `proper_name` inside its own chapter's narration. NEVER write generic placeholders like 'this Brazilian rock', 'a Scottish island', 'the island', 'this island', or 'that place'.\n"
-        "- Every chapter title MUST contain or match its `proper_name` and real factual subject (never call an anthrax/sheep site 'radioactive').\n"
-        "- Hybrid 70% stock / 30% AI visual scripting: use `visual_source: \"stock\"` for broad filmable scenes (3 literal `stock_queries`, `must_include_any`, `reject_if_any`, empty `ai_prompt`) and reserve `visual_source: \"ai\"` strictly for 3-6 unfilmable key moments (`ai_prompt` with lighting/camera/mood, empty stock arrays).\n"
-        "- Audio & mood: pick primary `mood` from [\"mysterious\", \"solemn\", \"eerie_arctic\", \"tense_disaster\"]; set `sfx_tag: \"chapter_boom\"` on the first beat of each new chapter and `\"none\"` elsewhere.\n"
+        "- Never hold one visual for an entire paragraph: break every narration segment into short 2-4.5s visual beats (5-10 spoken words each; 18-24 beats per chapter).\n"
+        "- Include `anchor_phrase` on EVERY beat copying the exact spoken key word/phrase that its visual query illustrates.\n"
+        "- Prefer `\"media_type\": \"video\"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places.\n"
+        "- Use `\"media_type\": \"image\"` (Wikimedia Commons + Ken Burns) ONLY for exact diagrams, maps, charts, documents, or historical objects.\n"
+        "- Consistent episode-wide `music_mood` from [\"mysterious\", \"solemn\", \"eerie_arctic\", \"tense_disaster\"]; subtle `sfx_event` (`\"chapter_boom\"`, `\"whoosh\"`, `\"riser\"`, `\"boom\"`) ONLY on transitions or dramatic beats (`\"none\"` elsewhere).\n"
+        "- Clean Edge-TTS narration ONLY: natural spoken sentences with NO brackets, parentheses, asterisks, or stage cues.\n"
+        "- Mention the exact `proper_name` inside its own chapter's narration. NEVER write generic placeholders like 'this Brazilian rock', 'a Scottish island', 'the island', or 'that place'.\n"
+        "- Every chapter title MUST contain or match its `proper_name` and real factual subject.\n"
+        "- Hybrid stock/AI: use `visual_source: \"stock\"` for filmable scenes (`stock_queries`, `must_include_any`, `reject_if_any`, empty `ai_prompt`) and reserve `visual_source: \"ai\"` strictly for 3-6 unfilmable key moments.\n"
         "- Every chapter must end with a natural open-loop bridge into the next chapter, closing on a calm payoff tied to the hook.\n"
         f"Do NOT repeat or overlap with these previously published titles:\n{past_titles_list}\n"
         "Return ONLY valid, complete JSON with NO markdown fences and NO trailing commas."

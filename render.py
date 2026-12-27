@@ -131,6 +131,7 @@ def _env_status_report() -> dict[str, bool]:
     keys = (
         "GEMINI_API_KEY",
         "YOUTUBE_TOKEN_JSON",
+        "COVERR_API_KEY",
         "PEXELS_API_KEY",
         "PIXABAY_API_KEY",
         "FLUXNOTE_API_KEY",
@@ -361,6 +362,7 @@ def _run_shorts_pipeline(
             "privacy_status": DEFAULT_PRIVACY_STATUS,
         }
 
+    coverr_key = os.getenv("COVERR_API_KEY", "").strip()
     pexels_key = os.getenv("PEXELS_API_KEY", "").strip()
     pixabay_key = os.getenv("PIXABAY_API_KEY", "").strip()
     fluxnote_key = os.getenv("FLUXNOTE_API_KEY", "").strip() or None
@@ -460,6 +462,7 @@ def _run_shorts_pipeline(
                 broad_query=broad_q,
                 pexels_key=pexels_key,
                 pixabay_key=pixabay_key,
+                coverr_key=coverr_key,
                 cache=cache,
                 assets_dir=assets_dir,
                 used_keys=used_keys,
