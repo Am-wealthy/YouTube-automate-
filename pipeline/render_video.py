@@ -217,14 +217,17 @@ _pixabay_circuit_open = False
 _freesound_circuit_open = False
 _edge_tts_circuit_open = False
 _edge_tts_consecutive_failures = 0
+_edge_tts_bad_voices: set[str] = set()
+_edge_tts_voice_failures: dict[str, int] = {}
+_edge_tts_working_voice: str = ""
 
 EDGE_TTS_BACKUP_VOICES: tuple[str, ...] = (
     "en-US-ChristopherNeural",
     "en-GB-RyanNeural",
     "en-US-AndrewNeural",
     "en-US-BrianNeural",
-    "en-US-AndrewMultilingualNeural",
 )
+TTS_CONCURRENCY = 4
 
 
 def log(msg: str) -> None:
@@ -1761,6 +1764,9 @@ def fetch_scene_media(
                     existing = best_by_key.get(cand["media_key"])
                     if existing is None or final_score > existing["final_score"]:
                         best_by_key[cand["media_key"]] = cand
+                # Early stop once we already have a strong exact/contextual match (saves ~60% redundant API calls)
+                if best_by_key and max(c["final_score"] for c in best_by_key.values()) >= 9.0:
+                    break
             if best_by_key:
                 break
 
@@ -2108,7 +2114,7 @@ async def synthesize_voiceover_with_cues(
     """Generate solemn documentary voiceover via Edge-TTS (`-10%` rate, `-6Hz` pitch) with
     exact FFmpeg silence pauses (`0.4s` between sentences, `1.0s` before new chapters) and gTTS fallback.
     """
-    global _edge_tts_circuit_open, _edge_tts_consecutive_failures
+    global _edge_tts_circuit_open, _edge_tts_consecutive_failures, _edge_tts_working_voice
 
     sentences = split_narration_sentences(text)
     if not sentences:
@@ -2120,14 +2126,21 @@ async def synthesize_voiceover_with_cues(
             import edge_tts
 
             voices_to_try: list[str] = []
-            for cand in (voice, *EDGE_TTS_BACKUP_VOICES):
+            ordered_cands = (
+                (_edge_tts_working_voice, voice, *EDGE_TTS_BACKUP_VOICES)
+                if _edge_tts_working_voice
+                else (voice, *EDGE_TTS_BACKUP_VOICES)
+            )
+            for cand in ordered_cands:
                 c = str(cand or "").strip()
-                if c and c not in voices_to_try:
+                if c and c not in _edge_tts_bad_voices and c not in voices_to_try:
                     voices_to_try.append(c)
+            if not voices_to_try:
+                voices_to_try = [c for c in EDGE_TTS_BACKUP_VOICES if c]
 
-            # Try up to 3 distinct voices with retries and backoff before switching to gTTS
+            # Try up to 3 healthy voices (2 quick attempts each) — blacklist flaky voices immediately on repeated 1006 drops
             for candidate_voice in voices_to_try[:3]:
-                for attempt in range(1, 4):
+                for attempt in range(1, 3):
                     part_files: list[Path] = []
                     try:
                         if len(sentences) == 1 and leading_silence_sec < 0.01:
@@ -2135,10 +2148,12 @@ async def synthesize_voiceover_with_cues(
                                 _try_edge_tts_single(
                                     edge_tts, sentences[0], candidate_voice, out_mp3, rate=rate, pitch=pitch
                                 ),
-                                timeout=24,
+                                timeout=15,
                             )
                             _edge_tts_consecutive_failures = 0
-                            await asyncio.sleep(0.4)
+                            _edge_tts_voice_failures[candidate_voice] = 0
+                            _edge_tts_working_voice = candidate_voice
+                            await asyncio.sleep(0.08)
                             return cues
 
                         per_sentence_cues: list[list[tuple[float, float, str]]] = []
@@ -2149,7 +2164,7 @@ async def synthesize_voiceover_with_cues(
                                 _try_edge_tts_single(
                                     edge_tts, sent, candidate_voice, part_path, rate=rate, pitch=pitch
                                 ),
-                                timeout=24,
+                                timeout=15,
                             )
                             per_sentence_cues.append(sc)
 
@@ -2165,17 +2180,28 @@ async def synthesize_voiceover_with_cues(
                                 merged_cues.append((off + st, off + en, txt))
 
                         _edge_tts_consecutive_failures = 0
-                        await asyncio.sleep(0.4)
+                        _edge_tts_voice_failures[candidate_voice] = 0
+                        _edge_tts_working_voice = candidate_voice
+                        await asyncio.sleep(0.08)
                         return merged_cues
                     except Exception as exc:
                         last_err = exc
                         err_short = str(exc).replace("\n", " ")[:160]
-                        if attempt < 3:
-                            wait_s = 1.5 * (2 ** (attempt - 1))
-                            log(f"  [TTS] Edge-TTS '{candidate_voice}' attempt {attempt}/3 failed ({err_short}); retrying in {wait_s:.1f}s...")
-                            await asyncio.sleep(wait_s)
+                        vf = _edge_tts_voice_failures.get(candidate_voice, 0) + 1
+                        _edge_tts_voice_failures[candidate_voice] = vf
+                        is_conn_drop = ("1006" in err_short) or ("closed the connection" in err_short.lower())
+                        if vf >= 3 or (is_conn_drop and candidate_voice.lower().find("multilingual") >= 0):
+                            if candidate_voice not in _edge_tts_bad_voices:
+                                _edge_tts_bad_voices.add(candidate_voice)
+                                if _edge_tts_working_voice == candidate_voice:
+                                    _edge_tts_working_voice = ""
+                                log(f"  [TTS] Blacklisting flaky Edge-TTS voice '{candidate_voice}' for rest of run ({err_short}); switching to backup voice.")
+                            break
+                        if attempt < 2:
+                            log(f"  [TTS] Edge-TTS '{candidate_voice}' attempt {attempt}/2 failed ({err_short}); retrying in 0.7s...")
+                            await asyncio.sleep(0.7)
                         else:
-                            log(f"  [TTS] Edge-TTS '{candidate_voice}' failed after 3 attempts ({err_short}); trying next voice...")
+                            log(f"  [TTS] Edge-TTS '{candidate_voice}' failed after 2 attempts ({err_short}); trying next voice...")
                     finally:
                         for pf in part_files:
                             pf.unlink(missing_ok=True)
@@ -2183,7 +2209,7 @@ async def synthesize_voiceover_with_cues(
             last_err = exc
 
         _edge_tts_consecutive_failures += 1
-        if _edge_tts_consecutive_failures >= 2:
+        if _edge_tts_consecutive_failures >= 3:
             _edge_tts_circuit_open = True
             log("  [TTS] Edge-TTS appears blocked/rate-limited on this runner IP — switching to free gTTS HTTPS for rest of run.")
 
@@ -4517,6 +4543,51 @@ def main() -> int:
     min_duration_sec = max(180.0, expected_n_int * 45.0) if expected_n_int >= 3 else 180.0
 
     try:
+        # Pre-synthesize all narration voiceovers concurrently (4x faster than sequential per-beat calls)
+        tts_jobs: list[tuple[int, str, float, Path]] = []
+        _pre_seen_ch: set[int] = set()
+        for idx, sc in enumerate(scenes, start=1):
+            narr = str(sc.get("narration") or "").strip()
+            if not narr:
+                continue
+            ch_n = int(sc.get("chapter_number") or 1)
+            is_new_ch = ch_n not in _pre_seen_ch
+            _pre_seen_ch.add(ch_n)
+            lead_p = CHAPTER_PAUSE_SEC if (is_new_ch and ch_n >= 1 and len(tts_jobs) > 0) else 0.0
+            tts_jobs.append((idx, narr, lead_p, ensure_confined(work_dir / f"vo_{idx:03d}.mp3", out_dir)))
+
+        pre_cues: dict[int, list[tuple[float, float, str]]] = {}
+        if tts_jobs:
+            log(f"Pre-synthesizing {len(tts_jobs)} voiceover beats concurrently (concurrency={TTS_CONCURRENCY}, voice={args.voice})...")
+            t_tts0 = datetime.now(timezone.utc)
+
+            async def _batch_tts() -> dict[int, list[tuple[float, float, str]]]:
+                sem = asyncio.Semaphore(TTS_CONCURRENCY)
+                results: dict[int, list[tuple[float, float, str]]] = {}
+
+                async def _one(b_idx: int, b_narr: str, b_lead: float, b_path: Path) -> None:
+                    async with sem:
+                        cues_out = await asyncio.wait_for(
+                            synthesize_voiceover_with_cues(
+                                b_narr,
+                                args.voice,
+                                b_path,
+                                rate=args.rate,
+                                pitch=args.pitch,
+                                sentence_pause_sec=SENTENCE_PAUSE_SEC,
+                                leading_silence_sec=b_lead,
+                            ),
+                            timeout=90,
+                        )
+                        results[b_idx] = cues_out
+
+                await asyncio.gather(*[_one(*job) for job in tts_jobs])
+                return results
+
+            pre_cues = asyncio.run(_batch_tts())
+            tts_elapsed = (datetime.now(timezone.utc) - t_tts0).total_seconds()
+            log(f"Voiceover batch finished in {tts_elapsed:.1f}s ({len(pre_cues)}/{len(tts_jobs)} beats ready, voice={_edge_tts_working_voice or args.voice}).")
+
         for idx, sc in enumerate(scenes, start=1):
             narration = str(sc.get("narration") or "").strip()
             if not narration:
@@ -4537,24 +4608,27 @@ def main() -> int:
             seg_path = ensure_confined(work_dir / f"seg_{idx:03d}.mp4", out_dir)
 
             leading_chapter_pause = CHAPTER_PAUSE_SEC if (is_new_chapter and ch_num >= 1 and len(rendered_files) > 0) else 0.0
-            log(
-                f"[{idx}/{total}] Voiceover ({len(narration.split())} words, voice={args.voice}, "
-                f"rate={args.rate}, pitch={args.pitch}, lead_pause={leading_chapter_pause:.1f}s)..."
-            )
-            scene_cues = asyncio.run(
-                asyncio.wait_for(
-                    synthesize_voiceover_with_cues(
-                        narration,
-                        args.voice,
-                        vo_path,
-                        rate=args.rate,
-                        pitch=args.pitch,
-                        sentence_pause_sec=SENTENCE_PAUSE_SEC,
-                        leading_silence_sec=leading_chapter_pause,
-                    ),
-                    timeout=180,
+            if idx in pre_cues and vo_path.is_file() and vo_path.stat().st_size > 256:
+                scene_cues = pre_cues[idx]
+            else:
+                log(
+                    f"[{idx}/{total}] Voiceover ({len(narration.split())} words, voice={_edge_tts_working_voice or args.voice}, "
+                    f"rate={args.rate}, pitch={args.pitch}, lead_pause={leading_chapter_pause:.1f}s)..."
                 )
-            )
+                scene_cues = asyncio.run(
+                    asyncio.wait_for(
+                        synthesize_voiceover_with_cues(
+                            narration,
+                            args.voice,
+                            vo_path,
+                            rate=args.rate,
+                            pitch=args.pitch,
+                            sentence_pause_sec=SENTENCE_PAUSE_SEC,
+                            leading_silence_sec=leading_chapter_pause,
+                        ),
+                        timeout=90,
+                    )
+                )
             dur = probe_duration(vo_path)
 
             if scene_cues:
