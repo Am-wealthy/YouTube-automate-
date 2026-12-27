@@ -1,34 +1,36 @@
-name: Render Vertical MapShort
+name: Render YouTube Short (BlokwiseShort)
 
 on:
-  schedule:
-    # Daily at 06:00 UTC (07:00 AM WAT), offset from long-form daily_video.yml (04:30 UTC)
-    - cron: "0 6 * * *"
   workflow_dispatch:
     inputs:
       topic_override:
-        description: "Optional topic override for the map-zoom Short"
+        description: "Optional topic override for the Short"
         required: false
         type: string
         default: ""
       upload_to_youtube:
-        description: "Upload rendered Short to YouTube as Unlisted"
+        description: "Upload rendered Short to YouTube (verify artifact first)"
         required: false
         type: boolean
-        default: true
+        default: false
+      privacy_status:
+        description: "YouTube privacy status when uploading"
+        required: false
+        type: choice
+        options:
+          - unlisted
+          - private
+        default: unlisted
 
 permissions:
   contents: read
 
 concurrency:
-  group: render-map-short
+  group: render-blokwise-short
   cancel-in-progress: false
 
-env:
-  UPLOAD_TO_YOUTUBE: "true"
-
 jobs:
-  render-map-short:
+  render-short:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -48,69 +50,64 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install FFmpeg, fonts, and headless Chromium GL libraries
+      - name: Install FFmpeg and fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            ffmpeg fonts-noto-core fonts-liberation \
-            libnss3 libdbus-1-3 libatk1.0-0 libatk-bridge2.0-0 libcups2 \
-            libgbm1 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
-            libxkbcommon0 libcairo2 libpango-1.0-0 libegl1 libgl1
+          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-core fonts-liberation
 
       - name: Install Python dependencies
         run: |
           python3 -m pip install --upgrade pip
           pip install -r pipeline/requirements.txt
 
-      - name: Generate manifest.json, voiceover, music, and SFX
+      - name: Generate manifest.json, flow_prompts.txt, voiceover, music, and SFX
         env:
           PYTHONUNBUFFERED: "1"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           TOPIC_OVERRIDE: ${{ inputs.topic_override }}
         run: |
-          python3 -u pipeline/generate_map_short.py --out-dir remotion_shorts
-          ls -lh remotion_shorts/manifest.json remotion_shorts/public/audio/voice.mp3
-          test -s remotion_shorts/manifest.json
+          python3 -u pipeline/generate_short.py --out-dir remotion
 
-      - name: Install Remotion and MapLibre dependencies
-        working-directory: remotion_shorts
+      - name: Validate manifest.json and ensure media fallbacks before render
         run: |
-          npm install
+          python3 -u pipeline/generate_short.py --out-dir remotion --validate-only
+          ls -lh remotion/manifest.json remotion/flow_prompts.txt remotion/public/audio/voice.mp3
+          test -s remotion/manifest.json
 
-      - name: Render vertical MapShort (1080x1920, 30fps)
-        working-directory: remotion_shorts
+      - name: Install Remotion dependencies
+        working-directory: remotion
+        run: npm install
+
+      - name: Render BlokwiseShort (1080x1920, 30fps)
+        working-directory: remotion
         run: |
           mkdir -p out
-          npx remotion render src/index.ts MapShort out/short.mp4 --props=./manifest.json --gl=swangle --concurrency=1
+          npx remotion render src/index.ts BlokwiseShort out/short.mp4 --props=./manifest.json --gl=angle --concurrency=1
           ls -lh out/short.mp4
           test -s out/short.mp4
 
-      - name: Upload short.mp4 and manifest.json artifact
+      - name: Upload short.mp4, manifest.json, and flow_prompts.txt artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: map-short-${{ github.run_id }}
+          name: blokwise-short-${{ github.run_id }}
           path: |
-            remotion_shorts/out/short.mp4
-            remotion_shorts/manifest.json
+            remotion/out/short.mp4
+            remotion/manifest.json
+            remotion/flow_prompts.txt
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Upload Short to YouTube as Unlisted
-        if: >-
-          success() &&
-          (
-            (github.event_name == 'workflow_dispatch' && inputs.upload_to_youtube == true) ||
-            (github.event_name != 'workflow_dispatch' && env.UPLOAD_TO_YOUTUBE == 'true')
-          )
+      - name: Upload Short to YouTube
+        if: success() && inputs.upload_to_youtube == true
         env:
           PYTHONUNBUFFERED: "1"
           YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
         run: |
           test -n "${YOUTUBE_TOKEN_JSON:-}" || { echo "ERROR: YOUTUBE_TOKEN_JSON secret is missing."; exit 1; }
-          python3 -u pipeline/generate_map_short.py \
+          python3 -u pipeline/generate_short.py \
             --upload \
-            --out-dir remotion_shorts \
-            --video-path remotion_shorts/out/short.mp4 \
-            --privacy unlisted
+            --out-dir remotion \
+            --video-path remotion/out/short.mp4 \
+            --privacy "${{ inputs.privacy_status || 'unlisted' }}"

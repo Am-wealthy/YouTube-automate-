@@ -1,0 +1,64 @@
+import {staticFile} from 'remotion';
+
+export interface CalloutCircle {
+  x: number; // normalized 0..1 from left
+  y: number; // normalized 0..1 from top
+  radius: number; // normalized fraction of frame width (e.g. 0.08)
+}
+
+export interface BlokwiseBeat {
+  id: number;
+  durationSec: number;
+  attemptNumber: number;
+  stageTitle: string;
+  anchorPhrase: string;
+  narration: string;
+  mediaType: 'video' | 'image';
+  mediaUrl: string;
+  flowPrompt?: string;
+  statusStamp?: string;
+  callouts?: CalloutCircle[];
+  sfxUrl?: string;
+}
+
+export type BlokwiseShortManifest = {
+  title: string;
+  voiceUrl: string;
+  musicUrl: string;
+  beats: BlokwiseBeat[];
+};
+
+export const SHORT_WIDTH = 1080;
+export const SHORT_HEIGHT = 1920;
+export const SHORT_FPS = 30;
+export const SHORT_MAX_SEC = 59;
+export const SHORT_MAX_FRAMES = SHORT_FPS * SHORT_MAX_SEC;
+
+export function getBeatDurationInFrames(durationSec: number, fps: number = SHORT_FPS): number {
+  const safe = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 4.5;
+  return Math.max(15, Math.round(safe * fps));
+}
+
+export function getClampedTotalFrames(
+  beats: BlokwiseBeat[] | undefined,
+  fps: number = SHORT_FPS,
+): number {
+  if (!Array.isArray(beats) || beats.length === 0) {
+    return fps * 10;
+  }
+  const sum = beats.reduce((acc, b) => acc + getBeatDurationInFrames(b.durationSec, fps), 0);
+  return Math.max(fps, Math.min(fps * SHORT_MAX_SEC, Math.round(sum)));
+}
+
+/**
+ * Resolve asset paths written by pipeline/generate_short.py safely for Remotion staticFile().
+ * Strips a leading "public/" prefix because staticFile() resolves relative to remotion/public/.
+ */
+export function resolvePublicAsset(rawPath: string | undefined): string {
+  const trimmed = (rawPath || '').trim();
+  if (!trimmed) return '';
+  if (/^(https?:|data:|blob:)/i.test(trimmed)) return trimmed;
+  const normalized = trimmed.replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/^\/+/, '');
+  const rel = normalized.startsWith('public/') ? normalized.slice('public/'.length) : normalized;
+  return staticFile(rel);
+}

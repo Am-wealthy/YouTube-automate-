@@ -7,8 +7,8 @@ Unified entry point for the automated YouTube pipeline supporting two formats:
    - pipeline/render_video.py     (Coverr, NASA, Pixabay, Pexels, Wikimedia Commons best-match,
                                    Edge-TTS/gTTS voiceover, FFmpeg 1920x1080@30fps)
 2. format == "short":
-   - pipeline/generate_map_short.py  (Gemini API: 6-10 beats, 30-58s, edge-tts, FFmpeg music/SFX)
-   - remotion_shorts/                (Remotion + MapLibre GL JS MapShort, 1080x1920@30fps)
+   - pipeline/generate_short.py  (Gemini API: 6 beats, 30-58s, edge-tts, SFX, flow_prompts.txt, media validation)
+   - remotion/                   (Remotion BlokwiseShort composition, 1080x1920@30fps)
 """
 
 from __future__ import annotations
@@ -23,13 +23,13 @@ from pathlib import Path
 from typing import Any
 
 ROOT_DIR = Path.cwd().resolve()
-REMOTION_DIR = ROOT_DIR / "remotion_shorts"
+REMOTION_DIR = ROOT_DIR / "remotion"
 STATE_FILE = ROOT_DIR / "dashboard_state.json"
 CONFIG_FILE = ROOT_DIR / "config" / "channel_config.json"
 HISTORY_FILE = ROOT_DIR / "history.json"
 PUBLISHED_TITLES_FILE = ROOT_DIR / "data" / "published_titles.json"
 DEFAULT_LONG_NICHE = "World Travel, Hidden History & Mysteries"
-DEFAULT_SHORT_TOPIC = "Why Bir Tawil Is Claimed By No Country On Earth"
+DEFAULT_SHORT_TOPIC = "How Engineers Stopped A River From Eroding A Concrete Dam"
 
 
 def log(msg: str) -> None:
@@ -123,7 +123,7 @@ def main() -> int:
 
     test_render = parse_bool_env("TEST_RENDER", False)
     dry_run = parse_bool_env("DRY_RUN", False)
-    bgm_volume = str(os.getenv("BGM_VOLUME") or config.get("bgmVolume") or ("0.14" if fmt == "short" else "0.09"))
+    bgm_volume = str(os.getenv("BGM_VOLUME") or config.get("bgmVolume") or ("0.14" if fmt == "short" else "0.28"))
     xfade_sec = str(os.getenv("XFADE_DURATION") or config.get("xfadeDurationSec") or "0.45")
 
     root_out = ROOT_DIR / "output"
@@ -137,7 +137,7 @@ def main() -> int:
         upload_short = parse_bool_env("UPLOAD_TO_YOUTUBE", False) and not dry_run and not test_render
 
         gen_cmd = [
-            sys.executable, "-u", str(ROOT_DIR / "pipeline" / "generate_map_short.py"),
+            sys.executable, "-u", str(ROOT_DIR / "pipeline" / "generate_short.py"),
             "--topic", topic,
             "--out-dir", str(REMOTION_DIR),
             "--voice", voice,
@@ -145,12 +145,21 @@ def main() -> int:
         if dry_run:
             gen_cmd.extend(["--sample", "--skip-tts"])
 
-        log(f"Shorts MapShort pipeline active: topic='{topic}', voice='{voice}', dry_run={dry_run}, test_render={test_render}")
-        log("Step 1/2: Generating vertical MapShort manifest.json, voiceover, music, and SFX...")
+        log(f"Shorts BlokwiseShort pipeline active: topic='{topic}', voice='{voice}', dry_run={dry_run}, test_render={test_render}")
+        log("Step 1/2: Generating manifest.json, flow_prompts.txt, voiceover, music, and SFX...")
         gen_proc = subprocess.run(gen_cmd)
         if gen_proc.returncode != 0:
-            log(f"MapShort generation failed with exit code {gen_proc.returncode}.")
+            log(f"Short generation failed with exit code {gen_proc.returncode}.")
             return gen_proc.returncode
+
+        val_proc = subprocess.run([
+            sys.executable, "-u", str(ROOT_DIR / "pipeline" / "generate_short.py"),
+            "--out-dir", str(REMOTION_DIR),
+            "--validate-only",
+        ])
+        if val_proc.returncode != 0:
+            log(f"Manifest validation failed with exit code {val_proc.returncode}.")
+            return val_proc.returncode
 
         if dry_run:
             log("dry_run=true: skipping Remotion render and YouTube upload.")
@@ -158,20 +167,20 @@ def main() -> int:
 
         render_cmd = [
             "npx", "remotion", "render",
-            "src/index.ts", "MapShort", "out/short.mp4",
+            "src/index.ts", "BlokwiseShort", "out/short.mp4",
             "--props=./manifest.json",
-            "--gl=swangle",
+            "--gl=angle",
             "--concurrency=1",
         ]
-        log("Step 2/2: Rendering vertical MapShort (1080x1920, 30fps) via Remotion + MapLibre...")
+        log("Step 2/2: Rendering vertical BlokwiseShort (1080x1920, 30fps) via Remotion...")
         render_proc = subprocess.run(render_cmd, cwd=str(REMOTION_DIR))
         if render_proc.returncode != 0:
-            log(f"MapShort render failed with exit code {render_proc.returncode}.")
+            log(f"BlokwiseShort render failed with exit code {render_proc.returncode}.")
             return render_proc.returncode
 
         if upload_short:
             up_cmd = [
-                sys.executable, "-u", str(ROOT_DIR / "pipeline" / "generate_map_short.py"),
+                sys.executable, "-u", str(ROOT_DIR / "pipeline" / "generate_short.py"),
                 "--upload",
                 "--out-dir", str(REMOTION_DIR),
                 "--video-path", str(REMOTION_DIR / "out" / "short.mp4"),

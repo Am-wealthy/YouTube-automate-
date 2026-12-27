@@ -100,7 +100,7 @@ BT709_COLOR_TAGS: tuple[str, ...] = (
     "-color_trc", "bt709",
 )
 TARGET_LOUDNORM_FILTER = "loudnorm=I=-15:TP=-1.5:LRA=8"
-BGM_DEFAULT_VOLUME = 0.09
+BGM_DEFAULT_VOLUME = 0.28
 BGM_HISTORY_FILE = Path(__file__).resolve().parent.parent / "data" / "used_music.json"
 BGM_HISTORY_MAX = 25
 
@@ -2233,7 +2233,7 @@ async def synthesize_voiceover_with_cues(
     raise RuntimeError(f"All free TTS providers (Edge-TTS & gTTS) failed. Last Edge-TTS error: {last_err}")
 
 
-def _wrap_balanced_caption(text: str, max_chars_per_line: int = 42) -> str:
+def _wrap_balanced_caption(text: str, max_chars_per_line: int = 36) -> str:
     """Wrap caption text cleanly into 1 or 2 balanced lines with no awkward 1-word orphans."""
     clean = re.sub(r"\s+", " ", str(text or "").strip())
     if len(clean) <= max_chars_per_line:
@@ -2270,22 +2270,22 @@ def split_caption_lines(narration: str, duration_sec: float, start_offset: float
         return []
     words = clean.split()
     total_words = len(words)
-    # Build phrases of ~6–12 words targeting <= 78 chars per cue, breaking preferentially at punctuation
+    # Build phrases of ~5–9 words targeting <= 68 chars per cue so larger captions stay 1–2 crisp lines
     chunks: list[str] = []
     cur: list[str] = []
     for w in words:
         cand = " ".join([*cur, w])
-        if cur and (len(cur) >= 11 or len(cand) > 76):
+        if cur and (len(cur) >= 9 or len(cand) > 66):
             chunks.append(" ".join(cur))
             cur = [w]
             continue
         cur.append(w)
-        if len(cur) >= 6 and w.endswith((".", "!", "?", ";", ":", "—")):
+        if len(cur) >= 5 and w.endswith((".", "!", "?", ";", ":", "—")):
             chunks.append(" ".join(cur))
             cur = []
     if cur:
         # Avoid leaving a tiny 1–2 word orphan cue at the end of a sentence
-        if chunks and len(cur) <= 2 and len(chunks[-1]) + 1 + len(" ".join(cur)) <= 84:
+        if chunks and len(cur) <= 2 and len(chunks[-1]) + 1 + len(" ".join(cur)) <= 72:
             chunks[-1] = f"{chunks[-1]} {' '.join(cur)}"
         else:
             chunks.append(" ".join(cur))
@@ -2299,7 +2299,7 @@ def split_caption_lines(narration: str, duration_sec: float, start_offset: float
         cue_end = end_cap if idx == len(chunks) - 1 else min(end_cap, cursor + span)
         if cue_end <= cursor + 0.25:
             cue_end = min(end_cap, cursor + 0.3)
-        out.append((cursor, max(cursor + 0.25, cue_end), _wrap_balanced_caption(chunk)))
+        out.append((cursor, max(cursor + 0.25, cue_end), _wrap_balanced_caption(chunk, max_chars_per_line=36)))
         cursor = cue_end
     return out
 
@@ -2333,14 +2333,14 @@ def write_srt_file(cues: list[tuple[float, float, str]], out_srt: Path) -> None:
 
 
 def write_ass_file(cues: list[tuple[float, float, str]], out_ass: Path, width: int = 1920, height: int = 1080) -> None:
-    """Write cinema-grade documentary ASS subtitles with balanced wrapping, warm ivory type, and soft shadows."""
+    """Write cinema-grade documentary ASS subtitles with bold legible sizing, balanced wrapping, and crisp outlines."""
     fonts = _detect_doc_fonts()
     cap_font = fonts["caption"]
-    font_size = max(30, int(round(height * 0.039)))   # ~42px @ 1080p — refined cinema scale
-    margin_v = max(50, int(round(height * 0.064)))    # ~69px @ 1080p — sits gracefully above progress hairline
-    margin_lr = max(84, int(round(width * 0.09)))
-    outline_w = round(max(1.4, height * 0.0018), 2)
-    shadow_d = round(max(1.6, height * 0.0022), 2)
+    font_size = max(48, int(round(height * 0.062)))   # ~67px @ 1080p — clearly legible on mobile & desktop
+    margin_v = max(58, int(round(height * 0.068)))    # ~73px @ 1080p — clean clearance above bottom hairline
+    margin_lr = max(90, int(round(width * 0.08)))
+    outline_w = round(max(3.0, height * 0.0036), 2)
+    shadow_d = round(max(2.2, height * 0.0026), 2)
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -2353,8 +2353,8 @@ def write_ass_file(cues: list[tuple[float, float, str]], out_ass: Path, width: i
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: DocCaption,{cap_font},{font_size},&H00EEF3F4,&H00EEF3F4,&H99050810,&HA8020408,"
-        f"-1,0,0,0,100,100,0.35,0,1,{outline_w},{shadow_d},2,{margin_lr},{margin_lr},{margin_v},1\n"
+        f"Style: DocCaption,{cap_font},{font_size},&H00F4F7FA,&H00F4F7FA,&HD004060C,&H99020306,"
+        f"-1,0,0,0,100,100,0.4,0,1,{outline_w},{shadow_d},2,{margin_lr},{margin_lr},{margin_v},1\n"
         "\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -2365,12 +2365,12 @@ def write_ass_file(cues: list[tuple[float, float, str]], out_ass: Path, width: i
         raw = str(text or "").strip()
         if not raw:
             continue
-        if "\n" not in raw and len(raw) > 44:
-            raw = _wrap_balanced_caption(raw, max_chars_per_line=44)
+        if "\n" not in raw and len(raw) > 38:
+            raw = _wrap_balanced_caption(raw, max_chars_per_line=36)
         clean = raw.replace("{", "(").replace("}", ")").replace("\n", "\\N")
         rows.append(
             f"Dialogue: 0,{format_ass_time(st)},{format_ass_time(end_t)},DocCaption,,0,0,0,,"
-            f"{{\\fad(140,160)\\blur0.6}}{clean}"
+            f"{{\\fad(120,140)\\blur0.4}}{clean}"
         )
     out_ass.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
 
@@ -3011,17 +3011,18 @@ def resolve_local_mood_music(music_dir: Path, mood_tag: str, used_keys: set[str]
 
 
 def _synthesize_solemn_score_bed(profile: dict[str, Any], out_mp3: Path) -> bool:
-    """Synthesize a rich, deeply solemn 64-second minor chord string/organ drone (no harsh repeating beeps)."""
+    """Synthesize a rich, deeply solemn 64-second minor cello/organ score with warm harmonics audible on phone & desktop speakers."""
     chords = profile["chords"]
-    lpf = int(profile["lpf"])
+    lpf = min(1250, int(profile["lpf"]) + 480)
     chord_parts = []
     for idx, (f0, f1, f2) in enumerate(chords):
         st = idx * 16.0
-        # Smooth 16s overlapping bow swell per minor chord triad
+        # Smooth 16s overlapping bow swell per minor chord triad + warm octave/fifth cello overtones
         expr = (
-            f"0.28*sin(2*PI*{f0:.2f}*t)+0.16*sin(2*PI*{f0 * 1.003:.2f}*t)"
-            f"+0.20*sin(2*PI*{f1:.2f}*t)+0.14*sin(2*PI*{f2:.2f}*t)"
-            f"+0.08*sin(2*PI*{f0 * 0.5:.2f}*t)"
+            f"0.22*sin(2*PI*{f0:.2f}*t)+0.13*sin(2*PI*{f0 * 1.003:.2f}*t)+0.15*sin(2*PI*{f0 * 2.0:.2f}*t)+0.06*sin(2*PI*{f0 * 3.0:.2f}*t)"
+            f"+0.18*sin(2*PI*{f1:.2f}*t)+0.11*sin(2*PI*{f1 * 2.0:.2f}*t)"
+            f"+0.16*sin(2*PI*{f2:.2f}*t)+0.09*sin(2*PI*{f2 * 2.0:.2f}*t)"
+            f"+0.06*sin(2*PI*{f0 * 0.5:.2f}*t)"
         )
         chord_parts.append((st, expr))
 
@@ -3032,22 +3033,22 @@ def _synthesize_solemn_score_bed(profile: dict[str, Any], out_mp3: Path) -> bool
         inputs.extend(["-f", "lavfi", "-i", f"aevalsrc=exprs='{expr}':s=48000:d=19"])
         delay_ms = int(round(st * 1000))
         filters.append(
-            f"[{i}:a]lowpass=f={lpf},highpass=f=42,"
-            "afade=t=in:st=0:d=4.5:curve=qsin,afade=t=out:st=14.0:d=5.0:curve=qsin,"
-            f"adelay={delay_ms}|{delay_ms},volume=0.55[ch{i}]"
+            f"[{i}:a]lowpass=f={lpf},highpass=f=48,"
+            "afade=t=in:st=0:d=4.0:curve=qsin,afade=t=out:st=14.0:d=5.0:curve=qsin,"
+            f"adelay={delay_ms}|{delay_ms},volume=0.58[ch{i}]"
         )
         mix_labels.append(f"[ch{i}]")
 
     air_idx = len(chord_parts)
     inputs.extend(["-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.018:seed=19:s=48000:d=64"])
-    filters.append(f"[{air_idx}:a]bandpass=f=240:width_type=q:w=1.4,lowpass=f=480,volume=0.32[air]")
+    filters.append(f"[{air_idx}:a]bandpass=f=280:width_type=q:w=1.4,lowpass=f=680,volume=0.26[air]")
     mix_labels.append("[air]")
     filters.append(
         f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=longest:normalize=0,"
         "atrim=0:64,asetpts=PTS-STARTPTS,"
-        "aecho=0.82:0.78:190|370|620:0.26|0.18|0.11,"
-        "afade=t=in:st=0:d=2.5,afade=t=out:st=60.5:d=3.5,"
-        "loudnorm=I=-18:TP=-2.0:LRA=8[out]"
+        "aecho=0.82:0.78:190|370|620:0.24|0.17|0.10,"
+        "afade=t=in:st=0:d=2.2,afade=t=out:st=60.5:d=3.5,"
+        "loudnorm=I=-16:TP=-2.0:LRA=8[out]"
     )
     cmd = [
         "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
@@ -3911,9 +3912,9 @@ def build_subtitle_filter(sub_path: Path | None) -> str:
         return f"ass='{escaped}'"
     return (
         f"subtitles='{escaped}':"
-        "force_style='FontName=DejaVu Sans,FontSize=20,Bold=1,"
-        "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H88000000,"
-        "BorderStyle=4,Outline=1,Shadow=0,Alignment=2,MarginV=38'"
+        "force_style='FontName=DejaVu Sans,FontSize=22,Bold=1,"
+        "PrimaryColour=&H00F4F7FA,OutlineColour=&HD004060C,BackColour=&H99000000,"
+        "BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=34'"
     )
 
 
@@ -4092,23 +4093,23 @@ def finalize_with_subtitles_and_ducked_bgm(
                 "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
                 "asplit=2[vo_main][vo_sc]"
             )
-            # 2) Pre-level ANY fetched/synthesized BGM to -16 LUFS FIRST, carve a vocal pocket (-7dB @ 2.2kHz),
-            #    then apply bgm_volume (default 0.09 = -20.9 dB under narration pauses!) so loud MP3s can NEVER overpower voice
-            safe_bgm_vol = max(0.04, min(0.14, float(bgm_volume)))
+            # 2) Pre-level ANY fetched/synthesized solemn BGM to -16 LUFS, gently carve a vocal pocket (-4dB @ 2.2kHz),
+            #    then apply bgm_volume (default 0.28 -> ~-29 dB in pauses, ~-37 dB under speech vs -17 dB voice)
+            #    so the solemn score is clearly audible yet ALWAYS stays softly behind the speaker
+            safe_bgm_vol = max(0.16, min(0.36, float(bgm_volume)))
             bgm_chain = (
                 f"[{bgm_idx}:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
-                "loudnorm=I=-16:TP=-2.0:LRA=9,"
+                "loudnorm=I=-16:TP=-2.0:LRA=8,"
                 "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
                 "highpass=f=50,"
-                "equalizer=f=280:width_type=o:w=1.4:g=-2.5,"
-                "equalizer=f=2200:width_type=o:w=2.0:g=-7.0,"
-                "lowpass=f=5500,"
+                "equalizer=f=2200:width_type=o:w=1.6:g=-4.0,"
+                "lowpass=f=4800,"
                 f"volume={safe_bgm_vol:.3f},"
                 f"afade=t=in:st=0:d={BGM_FADE_IN_SEC:.1f},afade=t=out:st={fade_out_start:.2f}:d={BGM_FADE_OUT_SEC:.1f}[bgm]"
             )
-            # 3) Deep, silky sidechain ducking keyed off the pre-leveled narrator (~23-26+ dB below voice while speaking)
+            # 3) Smooth, musical sidechain ducking keyed off the pre-leveled narrator (~19-20 dB below voice while speaking, ~12 dB in pauses)
             duck_chain = (
-                "[bgm][vo_sc]sidechaincompress=threshold=0.012:ratio=5.5:attack=35:release=650:knee=4:makeup=1[bgm_duck]"
+                "[bgm][vo_sc]sidechaincompress=threshold=0.04:ratio=2.2:attack=35:release=600:knee=4:makeup=1[bgm_duck]"
             )
             a_parts.extend([vo_chain, bgm_chain, duck_chain])
             mix_labels.extend(["[vo_main]", "[bgm_duck]"])
@@ -4169,7 +4170,8 @@ def finalize_with_subtitles_and_ducked_bgm(
             f"Final master rendered in {elapsed_fin:.1f}s "
             f"(duration={total_dur:.1f}s, grade={apply_color_grade}, halation={enable_halation}, "
             f"scrim={use_scrim}, gfx_ass={use_gfx_ass}, progress_bar={use_bar}, "
-            f"bgm_vol={max(0.04, min(0.14, float(bgm_volume))):.3f}, "
+            f"bgm={bgm_path.name if (use_bgm and bgm_path is not None) else 'none'}, "
+            f"bgm_vol={max(0.16, min(0.36, float(bgm_volume))):.3f}, "
             f"lower_thirds={len(chapter_lower_thirds or [])}, trans_sfx={len(valid_trans_times) if use_sfx else 0}, "
             f"loudnorm=-15 LUFS, BT.709)."
         )
@@ -4936,7 +4938,7 @@ def main() -> int:
             stitched_mp4=stitched_path,
             srt_path=sub_to_burn,
             bgm_path=bgm_path,
-            bgm_volume=max(0.04, min(0.14, args.bgm_volume)),
+            bgm_volume=max(0.16, min(0.36, args.bgm_volume)),
             out_mp4=final_video,
             chapter_lower_thirds=chapter_lower_thirds,
             chapter_transition_times=chapter_transition_times,
