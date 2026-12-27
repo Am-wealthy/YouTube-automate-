@@ -185,7 +185,7 @@ def main() -> int:
         else:
             log("test_render=true: skipping live YouTube upload so you can inspect the 3-scene render first.")
 
-        log("Step 2/2: Fetching grounded media (Wikimedia-first -> Pexels -> Pixabay -> Map Card) & rendering 1080p@30fps video...")
+        log("Step 2/2: Scoring best-match media across Coverr, NASA, Pixabay, Pexels & Wikimedia Commons & rendering 1080p@30fps video...")
         render_proc = subprocess.run(render_cmd)
         # Always mirror long-form inspection/manifest/credit artifacts to ./output/ even if QA fails
         for artifact_name in (

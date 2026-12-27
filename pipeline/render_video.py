@@ -533,8 +533,8 @@ def _search_coverr_hits(
 ) -> list[dict[str, Any]]:
     if not api_key or _coverr_circuit_open:
         return []
-    orient = "true" if is_vertical else "false"
-    ck = f"coverr:{orient}:{query.lower()}"
+    orient_filter = "is_vertical:true" if is_vertical else "-is_vertical:true"
+    ck = f"coverr:{orient_filter}:{query.lower()}"
     data = _cached_get_json(
         cache,
         ck,
@@ -543,9 +543,9 @@ def _search_coverr_hits(
             "query": query,
             "page_size": 12,
             "urls": "true",
-            "filter": f"is_vertical:{orient}",
+            "filter": orient_filter,
         },
-        headers={"Authorization": f"Bearer {api_key}"},
+        headers={"x-api-key": api_key},
         provider="coverr",
     )
     if not data:
@@ -1171,6 +1171,480 @@ def _try_wikimedia_photo(
     return None
 
 
+NASA_TOPIC_TERMS: tuple[str, ...] = (
+    "space", "nasa", "planet", "earth", "orbit", "orbital", "satellite",
+    "galaxy", "nebula", "star", "stars", "astronaut", "rocket", "launch",
+    "mars", "moon", "lunar", "solar", "eclipse", "comet", "asteroid",
+    "volcano", "hurricane", "cyclone", "typhoon", "atmosphere", "climate",
+    "glacier", "iceberg", "aurora", "telescope", "observatory", "iss",
+    "spacecraft", "station", "cosmic", "radar", "arctic", "antarctica",
+    "polar", "aerial", "outpost", "remote island", "desert", "continent",
+    "apollo", "voyager", "hubble", "webb", "mission", "cosmos", "horizon",
+)
+
+DIAGRAM_ARCHIVE_TERMS: tuple[str, ...] = (
+    "map", "diagram", "chart", "graph", "blueprint", "cross-section",
+    "manuscript", "document", "artifact", "coin", "treaty", "engraving",
+    "newspaper", "scroll", "historical photo", "archival",
+)
+
+
+def _score_candidate_bonus(
+    source: str,
+    media_kind: str,
+    preferred_media_type: str,
+    candidate_text: str,
+    anchor_phrase: str,
+    is_nasa_topic: bool,
+    is_diagram_or_archive: bool,
+) -> float:
+    """Compute contextual fit bonuses on top of evaluate_media_candidate() base score."""
+    bonus = 0.0
+    cand_low = str(candidate_text or "").lower()
+    anchor_low = re.sub(r"\s+", " ", str(anchor_phrase or "").strip().lower())
+    if anchor_low and len(anchor_low) >= 3 and anchor_low in cand_low:
+        bonus += 2.0
+    if preferred_media_type == "video" and media_kind == "video":
+        bonus += 1.8
+    elif preferred_media_type == "image" and media_kind == "photo":
+        bonus += 1.8
+    if is_nasa_topic and source == "nasa":
+        bonus += 2.5
+    if is_diagram_or_archive and source == "wikimedia":
+        bonus += 2.5
+    if not is_nasa_topic and not is_diagram_or_archive and source == "coverr" and media_kind == "video":
+        bonus += 1.2
+    return round(bonus, 2)
+
+
+def _pick_best_nasa_mp4(items: list[Any]) -> str:
+    """Select the most suitable MP4 stream URL from a NASA collection.json items list."""
+    mp4s = [str(u).strip() for u in items if isinstance(u, str) and u.lower().endswith(".mp4") and is_safe_https_url(u)]
+    if not mp4s:
+        return ""
+    for suffix in ("~large.mp4", "~medium.mp4", "~mobile.mp4", "~small.mp4", "~orig.mp4"):
+        for u in mp4s:
+            if suffix in u.lower():
+                return u
+    return mp4s[0]
+
+
+def _pick_best_nasa_image(items: list[Any]) -> str:
+    """Select a high-res JPG/PNG URL from a NASA collection.json items list."""
+    imgs = [
+        str(u).strip() for u in items
+        if isinstance(u, str)
+        and u.lower().endswith((".jpg", ".jpeg", ".png"))
+        and is_safe_https_url(u)
+    ]
+    if not imgs:
+        return ""
+    for suffix in ("~large.jpg", "~medium.jpg", "~orig.jpg", "~orig.png", "~small.jpg"):
+        for u in imgs:
+            if suffix in u.lower():
+                return u
+    return imgs[0]
+
+
+def _collect_nasa_candidates(
+    query: str,
+    media_kind: str,
+    cache: ApiCache,
+    assets_dir: Path,
+    used_keys: set[str],
+    proper_name: str,
+    country_or_region: str,
+    narration: str,
+    must_include_any: list[str] | None,
+    reject_if_any: list[str] | None,
+) -> list[dict[str, Any]]:
+    """Search NASA Image and Video Library (free, no API key, public domain) and return scored lazy candidates."""
+    nasa_mt = "video" if media_kind == "video" else "image"
+    ck = f"nasa_{nasa_mt}:{query.lower()}"
+    data = _cached_get_json(
+        cache,
+        ck,
+        "https://images-api.nasa.gov/search",
+        params={"q": query, "media_type": nasa_mt, "page_size": 10},
+        provider="nasa",
+    )
+    if not data:
+        return []
+    raw_items = ((data.get("collection") or {}).get("items")) or []
+    out: list[dict[str, Any]] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        meta_list = item.get("data") or []
+        if not (meta_list and isinstance(meta_list[0], dict)):
+            continue
+        meta = meta_list[0]
+        nasa_id = str(meta.get("nasa_id") or "").strip()
+        if not nasa_id:
+            continue
+        prefix = "nasa_v" if nasa_mt == "video" else "nasa_i"
+        media_key = f"{prefix}:{nasa_id}"
+        if media_key in used_keys:
+            continue
+        title = str(meta.get("title") or f"NASA {nasa_id}").strip()[:120]
+        desc = str(meta.get("description") or "").strip()[:360]
+        keywords = meta.get("keywords")
+        kw_str = " ".join(str(k) for k in keywords) if isinstance(keywords, list) else str(keywords or "")
+        manifest_url = str(item.get("href") or "").strip()
+        links = item.get("links") or []
+        preview_url = ""
+        for lnk in links:
+            if isinstance(lnk, dict) and str(lnk.get("rel") or "") == "preview" and lnk.get("href"):
+                preview_url = str(lnk["href"]).strip()
+                break
+        if nasa_mt == "video" and not manifest_url.startswith("http"):
+            continue
+        if nasa_mt == "image" and not (preview_url.startswith("http") or manifest_url.startswith("http")):
+            continue
+
+        cand_text = f"{title} {desc} {kw_str}"
+        ev = evaluate_media_candidate(
+            candidate_text=cand_text,
+            proper_name=proper_name,
+            country_or_region=country_or_region,
+            query=query,
+            narration=narration,
+            source="nasa",
+            must_include_any=must_include_any,
+            reject_if_any=reject_if_any,
+        )
+        if not ev["accepted"]:
+            continue
+
+        page_url = f"https://images.nasa.gov/details/{nasa_id}"
+        safe_id = sanitize_slug(nasa_id, max_len=36)
+
+        def _make_materializer(
+            _mk=media_key,
+            _mt=nasa_mt,
+            _prefix=prefix,
+            _sid=safe_id,
+            _man=manifest_url,
+            _prev=preview_url,
+            _title=title,
+            _page=page_url,
+            _score=ev["score"],
+            _q=query,
+        ):
+            def _materialize() -> dict[str, Any] | None:
+                dl_url = ""
+                if _man and is_safe_https_url(_man):
+                    man_ck = f"nasa_manifest:{_mk}"
+                    man_data = cache.get(man_ck)
+                    if not isinstance(man_data, list):
+                        try:
+                            import requests
+                            r = requests.get(_man, timeout=HTTP_TIMEOUT)
+                            if r.status_code == 200:
+                                parsed = r.json()
+                                if isinstance(parsed, list):
+                                    man_data = parsed
+                                elif isinstance(parsed, dict):
+                                    man_data = (parsed.get("collection") or {}).get("items") or []
+                                if isinstance(man_data, list):
+                                    cache.set(man_ck, man_data)
+                        except Exception:
+                            man_data = None
+                    if isinstance(man_data, list):
+                        dl_url = _pick_best_nasa_mp4(man_data) if _mt == "video" else _pick_best_nasa_image(man_data)
+                if not dl_url and _mt == "image" and _prev and is_safe_https_url(_prev):
+                    dl_url = _prev
+                if not dl_url:
+                    return None
+                ext = ".mp4" if _mt == "video" else (Path(urlparse(dl_url).path).suffix.lower() or ".jpg")
+                if _mt == "image" and ext not in (".jpg", ".jpeg", ".png"):
+                    ext = ".jpg"
+                dest = ensure_confined(assets_dir / f"{_prefix}_{_sid}{ext}", assets_dir)
+                dl_kind = "video" if _mt == "video" else "image"
+                if is_valid_media_file(dest, dl_kind) or download_to_local(dl_url, dest, media_type=dl_kind):
+                    used_keys.add(_mk)
+                    return {
+                        "path": dest,
+                        "media_type": "video" if _mt == "video" else "photo",
+                        "source": "nasa",
+                        "provider": "nasa",
+                        "query": _q,
+                        "title": _title,
+                        "author": "NASA",
+                        "license": "Public Domain (NASA)",
+                        "source_url": _page,
+                        "relevance_score": _score,
+                        "verified": True,
+                        "credit": {
+                            "source": "nasa",
+                            "title": _title,
+                            "author": "NASA",
+                            "license": "Public Domain (NASA)",
+                            "url": _page,
+                        },
+                    }
+                return None
+            return _materialize
+
+        out.append({
+            "media_key": media_key,
+            "source": "nasa",
+            "media_kind": "video" if nasa_mt == "video" else "photo",
+            "base_score": ev["score"],
+            "candidate_text": cand_text,
+            "title": title,
+            "query": query,
+            "materialize": _make_materializer(),
+        })
+    return out
+
+
+def _gather_all_source_candidates(
+    query: str,
+    coverr_key: str,
+    pexels_key: str,
+    pixabay_key: str,
+    cache: ApiCache,
+    assets_dir: Path,
+    used_keys: set[str],
+    target_width: int,
+    target_height: int,
+    proper_name: str,
+    country_or_region: str,
+    narration: str,
+    must_include_any: list[str] | None,
+    reject_if_any: list[str] | None,
+    preferred_media_type: str,
+    is_nasa_topic: bool,
+    is_diagram_or_archive: bool,
+) -> list[dict[str, Any]]:
+    """Collect metadata-only scored candidates from ALL enabled sources without downloading any losing files."""
+    candidates: list[dict[str, Any]] = []
+    is_vertical = target_height > target_width
+
+    # 1) Coverr (video + poster image)
+    if coverr_key and not _coverr_circuit_open:
+        for hit in _search_coverr_hits(query, coverr_key, cache, is_vertical=is_vertical):
+            if not isinstance(hit, dict):
+                continue
+            vid_id = str(hit.get("id") or "").strip()
+            if not vid_id:
+                continue
+            title = str(hit.get("title") or f"Coverr {vid_id}").strip()[:120]
+            desc = str(hit.get("description") or "").strip()
+            tags = hit.get("tags")
+            tag_str = " ".join(str(t) for t in tags) if isinstance(tags, list) else str(tags or "")
+            page_url = f"https://coverr.co/videos/{vid_id}"
+            cand_text = f"{title} {desc} {tag_str} {page_url}"
+            ev = evaluate_media_candidate(
+                candidate_text=cand_text,
+                proper_name=proper_name,
+                country_or_region=country_or_region,
+                query=query,
+                narration=narration,
+                source="coverr",
+                must_include_any=must_include_any,
+                reject_if_any=reject_if_any,
+            )
+            if not ev["accepted"]:
+                continue
+            urls = hit.get("urls") if isinstance(hit.get("urls"), dict) else {}
+            vid_url = str(urls.get("mp4") or urls.get("mp4_download") or urls.get("mp4_preview") or "").strip()
+            poster_url = str(hit.get("poster") or hit.get("thumbnail") or "").strip()
+            if vid_url.startswith("http") and f"coverr_v:{vid_id}" not in used_keys:
+                mk = f"coverr_v:{vid_id}"
+                def _cov_v(_u=vid_url, _id=vid_id, _mk=mk, _t=title, _p=page_url, _s=ev["score"], _q=query):
+                    dest = ensure_confined(assets_dir / f"coverr_v_{_id}.mp4", assets_dir)
+                    if is_valid_media_file(dest, "video") or download_to_local(_u, dest, media_type="video"):
+                        used_keys.add(_mk)
+                        return {"path": dest, "media_type": "video", "source": "coverr", "provider": "coverr", "query": _q, "title": _t, "author": "Coverr", "license": "Coverr Free License", "source_url": _p, "relevance_score": _s, "verified": True, "credit": {"source": "coverr", "title": _t, "author": "Coverr", "license": "Coverr Free License", "url": _p}}
+                    return None
+                candidates.append({"media_key": mk, "source": "coverr", "media_kind": "video", "base_score": ev["score"], "candidate_text": cand_text, "title": title, "query": query, "materialize": _cov_v})
+            if preferred_media_type == "image" and poster_url.startswith("http") and f"coverr_i:{vid_id}" not in used_keys:
+                mk = f"coverr_i:{vid_id}"
+                def _cov_i(_u=poster_url, _id=vid_id, _mk=mk, _t=title, _p=page_url, _s=ev["score"], _q=query):
+                    dest = ensure_confined(assets_dir / f"coverr_i_{_id}.jpg", assets_dir)
+                    if is_valid_media_file(dest, "image") or download_to_local(_u, dest, media_type="image"):
+                        used_keys.add(_mk)
+                        return {"path": dest, "media_type": "photo", "source": "coverr", "provider": "coverr", "query": _q, "title": _t, "author": "Coverr", "license": "Coverr Free License", "source_url": _p, "relevance_score": _s, "verified": True, "credit": {"source": "coverr", "title": _t, "author": "Coverr", "license": "Coverr Free License", "url": _p}}
+                    return None
+                candidates.append({"media_key": mk, "source": "coverr", "media_kind": "photo", "base_score": ev["score"], "candidate_text": cand_text, "title": title, "query": query, "materialize": _cov_i})
+
+    # 2) NASA Image & Video Library (no key, public domain)
+    nasa_kinds = ("video", "photo") if (preferred_media_type != "image" and is_nasa_topic) else ("photo", "video") if is_nasa_topic else (("photo",) if preferred_media_type == "image" else ("video",))
+    for nk in nasa_kinds:
+        candidates.extend(
+            _collect_nasa_candidates(
+                query, nk, cache, assets_dir, used_keys,
+                proper_name, country_or_region, narration, must_include_any, reject_if_any,
+            )
+        )
+
+    # 3) Pixabay (video + photo)
+    if pixabay_key and not _pixabay_circuit_open:
+        if preferred_media_type != "image":
+            pb_v = _cached_get_json(cache, f"pixabay_vid:{query.lower()}", "https://pixabay.com/api/videos/", params={"key": pixabay_key, "q": query, "per_page": 8, "safesearch": "true"}, provider="pixabay")
+            for hit in (pb_v or {}).get("hits") or []:
+                vid_id = str(hit.get("id") or "")
+                mk = f"pixabay_v:{vid_id}"
+                if not vid_id or mk in used_keys:
+                    continue
+                videos = hit.get("videos") or {}
+                chosen = ""
+                for tier in ("large", "medium"):
+                    cand = videos.get(tier)
+                    if isinstance(cand, dict) and cand.get("url") and int(cand.get("width") or 0) >= 1000 and int(cand.get("width") or 0) > int(cand.get("height") or 0):
+                        chosen = str(cand["url"])
+                        break
+                if not chosen:
+                    continue
+                tags = str(hit.get("tags") or "")
+                page_url = str(hit.get("pageURL") or f"https://pixabay.com/videos/id-{vid_id}/")
+                author = str(hit.get("user") or "Pixabay Creator").strip()[:100]
+                cand_text = f"{tags} {page_url}"
+                ev = evaluate_media_candidate(cand_text, proper_name, country_or_region, query, narration, source="pixabay", must_include_any=must_include_any, reject_if_any=reject_if_any)
+                if not ev["accepted"]:
+                    continue
+                title = (tags or f"Pixabay Video {vid_id}")[:120]
+                def _pb_v(_u=chosen, _id=vid_id, _mk=mk, _t=title, _a=author, _p=page_url, _s=ev["score"], _q=query):
+                    dest = ensure_confined(assets_dir / f"pixabay_v_{_id}.mp4", assets_dir)
+                    if is_valid_media_file(dest, "video") or download_to_local(_u, dest, media_type="video"):
+                        used_keys.add(_mk)
+                        return {"path": dest, "media_type": "video", "source": "pixabay", "provider": "pixabay", "query": _q, "title": _t, "author": _a, "license": "Pixabay Content License", "source_url": _p, "relevance_score": _s, "verified": True, "credit": {"source": "pixabay", "title": _t, "author": _a, "license": "Pixabay Content License", "url": _p}}
+                    return None
+                candidates.append({"media_key": mk, "source": "pixabay", "media_kind": "video", "base_score": ev["score"], "candidate_text": cand_text, "title": title, "query": query, "materialize": _pb_v})
+        else:
+            pb_i = _cached_get_json(cache, f"pixabay_img:{query.lower()}", "https://pixabay.com/api/", params={"key": pixabay_key, "q": query, "image_type": "photo", "orientation": "horizontal", "per_page": 8, "safesearch": "true"}, provider="pixabay")
+            for hit in (pb_i or {}).get("hits") or []:
+                pid = str(hit.get("id") or "")
+                mk = f"pixabay_p:{pid}"
+                if not pid or mk in used_keys or int(hit.get("imageWidth") or 0) < 1000 or int(hit.get("imageWidth") or 0) <= int(hit.get("imageHeight") or 0):
+                    continue
+                url = str(hit.get("largeImageURL") or "")
+                if not url:
+                    continue
+                tags = str(hit.get("tags") or "")
+                page_url = str(hit.get("pageURL") or f"https://pixabay.com/photos/id-{pid}/")
+                author = str(hit.get("user") or "Pixabay Creator").strip()[:100]
+                cand_text = f"{tags} {page_url}"
+                ev = evaluate_media_candidate(cand_text, proper_name, country_or_region, query, narration, source="pixabay", must_include_any=must_include_any, reject_if_any=reject_if_any)
+                if not ev["accepted"]:
+                    continue
+                title = (tags or f"Pixabay Photo {pid}")[:120]
+                def _pb_i(_u=url, _id=pid, _mk=mk, _t=title, _a=author, _p=page_url, _s=ev["score"], _q=query):
+                    dest = ensure_confined(assets_dir / f"pixabay_p_{_id}.jpg", assets_dir)
+                    if is_valid_media_file(dest, "image") or download_to_local(_u, dest, media_type="image"):
+                        used_keys.add(_mk)
+                        return {"path": dest, "media_type": "photo", "source": "pixabay", "provider": "pixabay", "query": _q, "title": _t, "author": _a, "license": "Pixabay Content License", "source_url": _p, "relevance_score": _s, "verified": True, "credit": {"source": "pixabay", "title": _t, "author": _a, "license": "Pixabay Content License", "url": _p}}
+                    return None
+                candidates.append({"media_key": mk, "source": "pixabay", "media_kind": "photo", "base_score": ev["score"], "candidate_text": cand_text, "title": title, "query": query, "materialize": _pb_i})
+
+    # 4) Pexels (video or photo)
+    if pexels_key and not _pexels_circuit_open:
+        if preferred_media_type != "image":
+            px_v = _cached_get_json(cache, f"pexels_vid:{query.lower()}", "https://api.pexels.com/videos/search", params={"query": query, "orientation": "landscape", "per_page": 8}, headers={"Authorization": pexels_key}, provider="pexels")
+            for video in (px_v or {}).get("videos") or []:
+                vid_id = str(video.get("id") or "")
+                mk = f"pexels_v:{vid_id}"
+                if not vid_id or mk in used_keys:
+                    continue
+                hd = [f for f in (video.get("video_files") or []) if int(f.get("width") or 0) >= 1280 and int(f.get("width") or 0) > int(f.get("height") or 0) and str(f.get("file_type") or "").lower() == "video/mp4" and f.get("link")]
+                hd.sort(key=lambda f: abs(int(f.get("width") or 0) - target_width))
+                if not hd:
+                    continue
+                page_url = str(video.get("url") or f"https://www.pexels.com/video/{vid_id}/")
+                author = str((video.get("user") or {}).get("name") or "Pexels Creator").strip()[:100]
+                tags_list = video.get("tags") if isinstance(video.get("tags"), list) else []
+                cand_text = " ".join([page_url, " ".join(str(t) for t in tags_list), str(hd[0].get("link") or "")])
+                ev = evaluate_media_candidate(cand_text, proper_name, country_or_region, query, narration, source="pexels", must_include_any=must_include_any, reject_if_any=reject_if_any)
+                if not ev["accepted"]:
+                    continue
+                title = f"Pexels Video {vid_id}"
+                def _px_v(_u=str(hd[0]["link"]), _id=vid_id, _mk=mk, _t=title, _a=author, _p=page_url, _s=ev["score"], _q=query):
+                    dest = ensure_confined(assets_dir / f"pexels_v_{_id}.mp4", assets_dir)
+                    if is_valid_media_file(dest, "video") or download_to_local(_u, dest, media_type="video"):
+                        used_keys.add(_mk)
+                        return {"path": dest, "media_type": "video", "source": "pexels", "provider": "pexels", "query": _q, "title": _t, "author": _a, "license": "Pexels License", "source_url": _p, "relevance_score": _s, "verified": True, "credit": {"source": "pexels", "title": _t, "author": _a, "license": "Pexels License", "url": _p}}
+                    return None
+                candidates.append({"media_key": mk, "source": "pexels", "media_kind": "video", "base_score": ev["score"], "candidate_text": cand_text, "title": title, "query": query, "materialize": _px_v})
+        else:
+            px_i = _cached_get_json(cache, f"pexels_img:{query.lower()}", "https://api.pexels.com/v1/search", params={"query": query, "orientation": "landscape", "per_page": 8}, headers={"Authorization": pexels_key}, provider="pexels")
+            for photo in (px_i or {}).get("photos") or []:
+                pid = str(photo.get("id") or "")
+                mk = f"pexels_p:{pid}"
+                if not pid or mk in used_keys or int(photo.get("width") or 0) < 1000 or int(photo.get("width") or 0) <= int(photo.get("height") or 0):
+                    continue
+                src = photo.get("src") or {}
+                url = str(src.get("large2x") or src.get("large") or src.get("original") or "")
+                if not url:
+                    continue
+                alt_text = str(photo.get("alt") or "").strip()
+                page_url = str(photo.get("url") or f"https://www.pexels.com/photo/{pid}/")
+                author = str(photo.get("photographer") or "Pexels Photographer").strip()[:100]
+                cand_text = f"{alt_text} {page_url}"
+                ev = evaluate_media_candidate(cand_text, proper_name, country_or_region, query, narration, source="pexels", must_include_any=must_include_any, reject_if_any=reject_if_any)
+                if not ev["accepted"]:
+                    continue
+                title = (alt_text or f"Pexels Photo {pid}")[:120]
+                def _px_i(_u=url, _id=pid, _mk=mk, _t=title, _a=author, _p=page_url, _s=ev["score"], _q=query):
+                    dest = ensure_confined(assets_dir / f"pexels_p_{_id}.jpg", assets_dir)
+                    if is_valid_media_file(dest, "image") or download_to_local(_u, dest, media_type="image"):
+                        used_keys.add(_mk)
+                        return {"path": dest, "media_type": "photo", "source": "pexels", "provider": "pexels", "query": _q, "title": _t, "author": _a, "license": "Pexels License", "source_url": _p, "relevance_score": _s, "verified": True, "credit": {"source": "pexels", "title": _t, "author": _a, "license": "Pexels License", "url": _p}}
+                    return None
+                candidates.append({"media_key": mk, "source": "pexels", "media_kind": "photo", "base_score": ev["score"], "candidate_text": cand_text, "title": title, "query": query, "materialize": _px_i})
+
+    # 5) Wikimedia Commons (always active for archival photos, maps, diagrams, landmarks)
+    wk_data = _cached_get_json(
+        cache,
+        f"wikimedia:{query.lower()}",
+        "https://commons.wikimedia.org/w/api.php",
+        params={"action": "query", "generator": "search", "gsrnamespace": "6", "gsrsearch": query, "gsrlimit": "8", "prop": "imageinfo", "iiprop": "url|size|extmetadata|mime", "iiurlwidth": "1920", "format": "json"},
+        headers={"User-Agent": WIKIMEDIA_USER_AGENT},
+        provider="wikimedia",
+    )
+    pages = ((wk_data or {}).get("query") or {}).get("pages") or {}
+    if isinstance(pages, dict):
+        for page in pages.values():
+            if not isinstance(page, dict):
+                continue
+            title = str(page.get("title") or "").strip()
+            mk = f"wiki:{title}"
+            if not title or mk in used_keys:
+                continue
+            infos = page.get("imageinfo") or []
+            if not infos or not isinstance(infos[0], dict):
+                continue
+            info = infos[0]
+            w, h = int(info.get("width") or 0), int(info.get("height") or 0)
+            if w < 1000 or w <= h:
+                continue
+            dl_url = str(info.get("thumburl") or info.get("url") or "")
+            ext = Path(urlparse(dl_url).path).suffix.lower()
+            if ext not in (".jpg", ".jpeg", ".png"):
+                continue
+            extmeta = info.get("extmetadata") or {}
+            img_desc = strip_html_tags((extmeta.get("ImageDescription") or {}).get("value") or "")
+            cats = strip_html_tags((extmeta.get("Categories") or {}).get("value") or "")
+            author = strip_html_tags((extmeta.get("Artist") or {}).get("value") or "Unknown author")
+            license_name = strip_html_tags((extmeta.get("LicenseShortName") or {}).get("value") or (extmeta.get("UsageTerms") or {}).get("value") or "CC / Public Domain")
+            desc_url = str(info.get("descriptionurl") or f"https://commons.wikimedia.org/wiki/{title.replace(' ', '_')}")
+            cand_text = f"{title} {img_desc} {cats} {desc_url}"
+            ev = evaluate_media_candidate(cand_text, proper_name, country_or_region, query, narration, source="wikimedia", must_include_any=must_include_any, reject_if_any=reject_if_any)
+            if not ev["accepted"]:
+                continue
+            def _wk_i(_u=dl_url, _ext=ext, _t=title, _mk=mk, _a=author[:120], _l=license_name[:80], _p=desc_url, _s=ev["score"], _q=query):
+                digest = hashlib.sha1(_t.encode("utf-8")).hexdigest()[:12]
+                dest = ensure_confined(assets_dir / f"wiki_{digest}{_ext}", assets_dir)
+                if is_valid_media_file(dest, "image") or download_to_local(_u, dest, headers={"User-Agent": WIKIMEDIA_USER_AGENT}, media_type="image"):
+                    used_keys.add(_mk)
+                    return {"path": dest, "media_type": "photo", "source": "wikimedia", "provider": "wikimedia", "query": _q, "title": _t, "author": _a, "license": _l, "source_url": _p, "relevance_score": _s, "verified": True, "credit": {"source": "wikimedia", "title": _t, "author": _a, "license": _l, "url": _p}}
+                return None
+            candidates.append({"media_key": mk, "source": "wikimedia", "media_kind": "photo", "base_score": ev["score"], "candidate_text": cand_text, "title": title, "query": query, "materialize": _wk_i})
+
+    return candidates
+
+
 def fetch_scene_media(
     exact_query: str,
     broad_query: str,
@@ -1204,10 +1678,12 @@ def fetch_scene_media(
     coverr_key: str = "",
 ) -> dict[str, Any] | None:
     """
-    3-tier "Coverr-first stock, AI-fallback" media resolver with negative topic filtering:
-      1. Primary (`source: "stock"`): Coverr FIRST (videos + high-res poster frames), then
-         Pixabay / Pexels / Wikimedia Commons (keeping Wikimedia FIRST only for explicit maps,
-         diagrams, charts, or historical archive objects).
+    Smart multi-source best-match media resolver with AI fallback:
+      1. Primary (`source: "stock"`): Scores candidates across ALL enabled sources side-by-side:
+         Coverr (videos/posters), NASA Image & Video Library (public domain, no key),
+         Pixabay, Pexels, and Wikimedia Commons — picking the single clip/image that best
+         matches what is being spoken (`anchor_phrase`, `proper_name`, narration nouns,
+         media-type match, and topic fit) before downloading.
       2. Fallback 1 (`source: "fluxnote"`): FluxNote API when `FLUXNOTE_API_KEY` is set.
       3. Fallback 2 (`source: "pollinations"`): Free no-key Pollinations.ai backstop.
       - Final safety net: clean labeled map/coordinate card (`source: "map_card"`).
@@ -1234,51 +1710,75 @@ def fetch_scene_media(
 
     mode = str(visual_mode or "video_preferred").strip().lower()
     pref_mt = str(preferred_media_type or "").strip().lower()
-    is_diagram_or_archive = any(
-        kw in f"{exact_query} {anchor_phrase} {narration}".lower()
-        for kw in ("map", "diagram", "chart", "graph", "blueprint", "cross-section", "manuscript", "document", "artifact", "coin", "treaty", "engraving", "newspaper", "scroll")
-    )
-    if pref_mt == "image" or (not pref_mt and mode == "photo_motion"):
-        if is_diagram_or_archive:
-            # Explicit diagrams, maps, charts, and historical artifacts: Wikimedia FIRST, then Coverr poster
-            tier_plan = (
-                lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-                lambda q: _try_coverr_photo(q, effective_coverr_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_width, target_height),
-                lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-                lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-                lambda q: _try_coverr_video(q, effective_coverr_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_height),
-                lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-                lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-            )
-        else:
-            # General still-image beats: fire Coverr poster FIRST, then Wikimedia -> Pexels -> Pixabay
-            tier_plan = (
-                lambda q: _try_coverr_photo(q, effective_coverr_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_width, target_height),
-                lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-                lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-                lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-                lambda q: _try_coverr_video(q, effective_coverr_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_height),
-                lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-                lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-            )
-    else:
-        # Action, scenes, weather, people, machines, and places: fire Coverr video FIRST, then Pixabay & Pexels video
-        tier_plan = (
-            lambda q: _try_coverr_video(q, effective_coverr_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_height),
-            lambda q: _try_pixabay_video(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-            lambda q: _try_pexels_video(q, pexels_key, cache, assets_dir, used_keys, target_width, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-            lambda q: _try_coverr_photo(q, effective_coverr_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any, target_width, target_height),
-            lambda q: _try_wikimedia_photo(q, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-            lambda q: _try_pexels_photo(q, pexels_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-            lambda q: _try_pixabay_photo(q, pixabay_key, cache, assets_dir, used_keys, proper_name, country_or_region, narration, must_include_any, reject_if_any),
-        )
+    if pref_mt not in ("video", "image"):
+        pref_mt = "image" if mode == "photo_motion" else "video"
+
+    topic_probe = f"{exact_query} {anchor_phrase} {proper_name} {narration}".lower()
+    is_nasa_topic = any(kw in topic_probe for kw in NASA_TOPIC_TERMS)
+    is_diagram_or_archive = any(kw in f"{exact_query} {anchor_phrase}".lower() for kw in DIAGRAM_ARCHIVE_TERMS)
 
     force_ai = str(visual_source or "stock").strip().lower() == "ai"
     if not force_ai:
-        for finder in tier_plan:
-            for q in queries:
-                hit = finder(q)
+        best_by_key: dict[str, dict[str, Any]] = {}
+        # Pass 1: score across ALL available sources on top 3 focused queries
+        # Pass 2 (only if nothing accepted in Pass 1): check remaining fallback queries
+        query_batches = (queries[:3], queries[3:])
+        for batch in query_batches:
+            if not batch:
+                continue
+            for q in batch:
+                gathered = _gather_all_source_candidates(
+                    query=q,
+                    coverr_key=effective_coverr_key,
+                    pexels_key=pexels_key,
+                    pixabay_key=pixabay_key,
+                    cache=cache,
+                    assets_dir=assets_dir,
+                    used_keys=used_keys,
+                    target_width=target_width,
+                    target_height=target_height,
+                    proper_name=proper_name,
+                    country_or_region=country_or_region,
+                    narration=narration,
+                    must_include_any=must_include_any,
+                    reject_if_any=reject_if_any,
+                    preferred_media_type=pref_mt,
+                    is_nasa_topic=is_nasa_topic,
+                    is_diagram_or_archive=is_diagram_or_archive,
+                )
+                for cand in gathered:
+                    bonus = _score_candidate_bonus(
+                        source=cand["source"],
+                        media_kind=cand["media_kind"],
+                        preferred_media_type=pref_mt,
+                        candidate_text=cand["candidate_text"],
+                        anchor_phrase=anchor_phrase,
+                        is_nasa_topic=is_nasa_topic,
+                        is_diagram_or_archive=is_diagram_or_archive,
+                    )
+                    final_score = round(float(cand["base_score"]) + bonus, 2)
+                    cand["final_score"] = final_score
+                    existing = best_by_key.get(cand["media_key"])
+                    if existing is None or final_score > existing["final_score"]:
+                        best_by_key[cand["media_key"]] = cand
+            if best_by_key:
+                break
+
+        if best_by_key:
+            ranked = sorted(best_by_key.values(), key=lambda c: c["final_score"], reverse=True)
+            counts: dict[str, int] = {}
+            for c in ranked:
+                counts[c["source"]] = counts.get(c["source"], 0) + 1
+            count_summary = ", ".join(f"{src}({cnt})" for src, cnt in sorted(counts.items()))
+            for winner in ranked[:12]:
+                hit = winner["materialize"]()
                 if hit:
+                    hit["relevance_score"] = winner["final_score"]
+                    log(
+                        f"  [media rank] Checked {len(ranked)} candidates across {count_summary} "
+                        f"-> winner: {winner['source']}:{winner['media_kind']} "
+                        f"(score={winner['final_score']:.1f}, base={winner['base_score']:.1f}) '{winner['title'][:52]}'"
+                    )
                     return tag_stock_asset(hit)
 
     # Tiers 2 & 3: FluxNote API (max 5/video, silent fallback) -> Pollinations.ai (46s rate limit)
@@ -3931,7 +4431,10 @@ def main() -> int:
     freesound_key = os.getenv("FREESOUND_API_KEY", "").strip()
     if not coverr_key:
         _coverr_circuit_open = True
-        log("COVERR_API_KEY not set — skipping Coverr tier cleanly (Pixabay -> Pexels -> Wikimedia Commons active).")
+        log("COVERR_API_KEY not set — skipping Coverr tier cleanly.")
+    else:
+        log("COVERR_API_KEY detected — Coverr enabled in cross-source best-match ranking.")
+    log("NASA Image & Video Library active (free, public domain, no key) + Wikimedia Commons active.")
     if not pexels_key:
         _pexels_circuit_open = True
         log("PEXELS_API_KEY not set — skipping Pexels tier cleanly.")
