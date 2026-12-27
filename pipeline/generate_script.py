@@ -37,7 +37,9 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from longform_qa import (  # noqa: E402
+    GENERIC_PLACEHOLDER_PATTERNS,
     extract_listicle_count,
+    find_generic_placeholders,
     normalize_outline_entries,
     sanitize_chapter_title,
     validate_outline,
@@ -1856,6 +1858,51 @@ def generate_script(
             print(f"Stage 2 script normalization failed (attempt {attempt}/3): {exc}", file=sys.stderr)
             continue
 
+        def _repair_generic_placeholders(target_script: dict[str, Any]) -> int:
+            ol_names: dict[int, str] = {
+                int(e.get("id") or i): str(e.get("proper_name") or "").strip()
+                for i, e in enumerate(outline, start=1)
+                if str(e.get("proper_name") or "").strip()
+            }
+            ch_names: dict[int, str] = {}
+            for ch in (target_script.get("chapters") or []):
+                if isinstance(ch, dict):
+                    cn = int(ch.get("chapter_number") or 0)
+                    pn = str(ch.get("proper_name") or ol_names.get(cn) or "").strip()
+                    if cn >= 1 and pn:
+                        ch_names[cn] = pn
+            repaired_beats = 0
+            fallback_name = next(iter(ol_names.values()), "")
+            for b in [*(target_script.get("hook_beats") or []), *(target_script.get("beats") or [])]:
+                if not isinstance(b, dict):
+                    continue
+                nar = str(b.get("narration") or "")
+                if not nar or not find_generic_placeholders(nar):
+                    continue
+                cn = int(b.get("chapter_number") or 0)
+                pname = str(b.get("proper_name") or ch_names.get(cn) or ol_names.get(cn) or "").strip()
+                if not pname and cn == 0:
+                    pname = fallback_name
+                if not pname:
+                    continue
+                updated = nar
+                for pat, _lbl in GENERIC_PLACEHOLDER_PATTERNS:
+                    # Replace placeholder cleanly while keeping any trailing possessive `'s` intact
+                    updated = re.sub(pat, pname, updated, flags=re.IGNORECASE)
+                # Clean accidental doubled proper_name (e.g. "Poveglia Poveglia")
+                dup_re = re.compile(rf"\b({re.escape(pname)})\s+\1\b", flags=re.IGNORECASE)
+                updated = dup_re.sub(pname, updated)
+                if updated != nar:
+                    b["narration"] = updated
+                    repaired_beats += 1
+            if repaired_beats:
+                print(
+                    f"Auto-replaced generic placeholder(s) in {repaired_beats} beat(s) with locked proper_name.",
+                    flush=True,
+                )
+            return repaired_beats
+
+        _repair_generic_placeholders(script)
         validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
         if not validation["valid"]:
             def _find_short_sections(val_obj: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1950,11 +1997,13 @@ def generate_script(
                         print(f"Section {ch_id} expansion round {exp_round}/2 failed ({exc}).", file=sys.stderr)
                 if not round_changed:
                     break
+                _repair_generic_placeholders(script)
                 validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
                 if validation["valid"]:
                     break
                 short_sections = _find_short_sections(validation)
             if expanded_any:
+                _repair_generic_placeholders(script)
                 validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
 
         script["validation"] = validation
