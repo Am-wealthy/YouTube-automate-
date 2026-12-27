@@ -66,8 +66,8 @@ from media_fetcher import (  # noqa: E402
     tag_stock_asset,
 )
 
-ALLOWED_MOTIONS = ("zoom_in", "zoom_out", "pan_left", "pan_right")
-ALLOWED_TRANSITIONS = ("fade", "fadeblack", "dissolve", "wipeleft", "smoothup", "cut")
+ALLOWED_MOTIONS = ("zoom_in", "zoom_out", "pan_left", "pan_right", "drift_tl", "drift_tr")
+ALLOWED_TRANSITIONS = ("fade", "fadeblack", "fadegrays", "dissolve", "smoothleft", "smoothup", "cut")
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm"}
 AUDIO_EXTENSIONS = {".mp3", ".wav", ".m4a", ".ogg"}
@@ -78,15 +78,24 @@ XFADE_BATCH_SIZE = 6
 SFX_VOLUME = 0.07
 TRANSITION_SFX_VOLUME = 0.18
 INTRA_CHAPTER_XFADE = "fade"
-INTRA_CHAPTER_XFADE_SEC = 0.45
+INTRA_CHAPTER_XFADE_SEC = 0.50
 CHAPTER_XFADE = "fadeblack"
-CHAPTER_XFADE_SEC = 0.75
-CHAPTER_LOWER_THIRD_SEC = 3.8
-KEN_BURNS_MAX_ZOOM = 1.09
+CHAPTER_XFADE_SEC = 0.85
+CHAPTER_LOWER_THIRD_SEC = 4.2
+KEN_BURNS_MAX_ZOOM = 1.10
+# 35mm documentary color science: deband -> filmic print S-curve -> cool/warm split-tone -> CAS micro-contrast
 DOC_COLOR_GRADE_FILTER = (
-    "eq=contrast=1.08:brightness=-0.015:saturation=0.88,"
-    "colorbalance=rs=-0.025:gs=-0.01:bs=0.03:rh=0.02:gh=0.01:bh=-0.015,"
-    "unsharp=3:3:0.35:3:3:0.0,noise=alls=3:allf=t,vignette=PI/4.6"
+    "gradfun=strength=1.1:radius=16,"
+    "curves=all='0/0.025 0.25/0.22 0.50/0.50 0.78/0.80 1/0.965',"
+    "colorbalance=rs=-0.028:gs=-0.008:bs=0.032:rm=0.0:gm=0.0:bm=0.004:rh=0.032:gh=0.014:bh=-0.024,"
+    "eq=contrast=1.02:gamma=0.985:saturation=0.86,"
+    "cas=0.20"
+)
+DOC_FILM_FINISH_FILTER = "noise=alls=3.5:allf=t+u,vignette=angle=PI/4.3:mode=forward"
+BT709_COLOR_TAGS: tuple[str, ...] = (
+    "-colorspace", "bt709",
+    "-color_primaries", "bt709",
+    "-color_trc", "bt709",
 )
 TARGET_LOUDNORM_FILTER = "loudnorm=I=-15:TP=-1.5:LRA=8"
 BGM_DEFAULT_VOLUME = 0.09
@@ -315,15 +324,56 @@ def run_ffmpeg(cmd: list[str], context: str = "ffmpeg") -> None:
 
 def find_system_font() -> str | None:
     candidates = [
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
         "/System/Library/Fonts/Helvetica.ttc",
     ]
     for path in candidates:
         if Path(path).is_file():
             return path
     return None
+
+
+_DOC_FONTS_CACHE: dict[str, str] | None = None
+
+
+def _detect_doc_fonts() -> dict[str, str]:
+    """Detect the best installed editorial documentary font pairing via fontconfig with clean fallbacks."""
+    global _DOC_FONTS_CACHE
+    if _DOC_FONTS_CACHE is not None:
+        return dict(_DOC_FONTS_CACHE)
+
+    installed: set[str] = set()
+    try:
+        res = subprocess.run(
+            ["fc-list", ":lang=en", "family"],
+            capture_output=True,
+            text=True,
+            timeout=6,
+            check=False,
+        )
+        for line in (res.stdout or "").splitlines():
+            for fam in line.split(","):
+                f = fam.strip()
+                if f:
+                    installed.add(f.lower())
+    except Exception:
+        pass
+
+    def _pick(prefs: tuple[str, ...], fallback: str) -> str:
+        for name in prefs:
+            if name.lower() in installed:
+                return name
+        return fallback
+
+    _DOC_FONTS_CACHE = {
+        "caption": _pick(("Noto Sans", "Liberation Sans", "DejaVu Sans"), "DejaVu Sans"),
+        "serif": _pick(("Liberation Serif", "DejaVu Serif"), "DejaVu Serif"),
+        "mono": _pick(("Liberation Mono", "DejaVu Sans Mono", "JetBrains Mono"), "DejaVu Sans Mono"),
+    }
+    return dict(_DOC_FONTS_CACHE)
 
 
 def is_valid_media_file(path: Path, media_type: str) -> bool:
@@ -1509,10 +1559,14 @@ def write_srt_file(cues: list[tuple[float, float, str]], out_srt: Path) -> None:
 
 
 def write_ass_file(cues: list[tuple[float, float, str]], out_ass: Path, width: int = 1920, height: int = 1080) -> None:
-    """Write broadcast documentary ASS subtitles with smooth fade-in/out and balanced ivory typography."""
-    font_size = max(32, int(round(height * 0.041)))   # ~44px @ 1080p
-    margin_v = max(44, int(round(height * 0.062)))    # ~67px @ 1080p
-    margin_lr = max(72, int(round(width * 0.08)))
+    """Write cinema-grade documentary ASS subtitles with balanced wrapping, warm ivory type, and soft shadows."""
+    fonts = _detect_doc_fonts()
+    cap_font = fonts["caption"]
+    font_size = max(30, int(round(height * 0.039)))   # ~42px @ 1080p — refined cinema scale
+    margin_v = max(50, int(round(height * 0.064)))    # ~69px @ 1080p — sits gracefully above progress hairline
+    margin_lr = max(84, int(round(width * 0.09)))
+    outline_w = round(max(1.4, height * 0.0018), 2)
+    shadow_d = round(max(1.6, height * 0.0022), 2)
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -1525,8 +1579,8 @@ def write_ass_file(cues: list[tuple[float, float, str]], out_ass: Path, width: i
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
         "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
-        f"Style: DocCaption,DejaVu Sans,{font_size},&H00F4F6FA,&H00F4F6FA,&HAA080C14,&H8A05080F,"
-        f"-1,0,0,0,100,100,0.4,0,1,2.6,1.8,2,{margin_lr},{margin_lr},{margin_v},1\n"
+        f"Style: DocCaption,{cap_font},{font_size},&H00EEF3F4,&H00EEF3F4,&H99050810,&HA8020408,"
+        f"-1,0,0,0,100,100,0.35,0,1,{outline_w},{shadow_d},2,{margin_lr},{margin_lr},{margin_v},1\n"
         "\n"
         "[Events]\n"
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
@@ -1534,13 +1588,235 @@ def write_ass_file(cues: list[tuple[float, float, str]], out_ass: Path, width: i
     rows: list[str] = []
     for st, en, text in cues:
         end_t = max(st + 0.35, en)
-        clean = str(text or "").strip().replace("{", "(").replace("}", ")").replace("\n", "\\N")
-        if not clean:
+        raw = str(text or "").strip()
+        if not raw:
             continue
+        if "\n" not in raw and len(raw) > 44:
+            raw = _wrap_balanced_caption(raw, max_chars_per_line=44)
+        clean = raw.replace("{", "(").replace("}", ")").replace("\n", "\\N")
         rows.append(
-            f"Dialogue: 0,{format_ass_time(st)},{format_ass_time(end_t)},DocCaption,,0,0,0,,{{\\fad(120,140)}}{clean}"
+            f"Dialogue: 0,{format_ass_time(st)},{format_ass_time(end_t)},DocCaption,,0,0,0,,"
+            f"{{\\fad(140,160)\\blur0.6}}{clean}"
         )
     out_ass.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
+
+
+def _build_bottom_scrim_png(out_png: Path, width: int, height: int) -> bool:
+    """Generate a velvety cosine-eased bottom gradient scrim (+ whisper-light top edge shade) via FFmpeg geq."""
+    w = max(2, int(width) - (int(width) % 2))
+    h = max(2, int(height) - (int(height) % 2))
+    # Transparent from 0..64% height -> smooth quadratic ramp to dark slate (alpha 152/255 = ~60%) at bottom edge;
+    # subtle top optical shade from 0..14% height (max alpha 58/255 = ~22%) for cinema framing depth.
+    alpha_expr = (
+        f"if(gt(Y\\,{h}*0.62)\\,152*pow((Y-{h}*0.62)/({h}*0.38)\\,1.65)\\,"
+        f"if(lt(Y\\,{h}*0.14)\\,56*pow(1-Y/({h}*0.14)\\,1.8)\\,0))"
+    )
+    cmd = [
+        "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+        "-f", "lavfi", "-i", f"color=c=0x05080F:s={w}x{h}:d=1,format=yuva420p",
+        "-vf", f"geq=r=5:g=8:b=15:a='{alpha_expr}'",
+        "-frames:v", "1", "-update", "1",
+        str(out_png),
+    ]
+    try:
+        run_ffmpeg(cmd, context="build_bottom_scrim_png")
+        return out_png.is_file() and out_png.stat().st_size > 200
+    except Exception as exc:
+        log(f"Warning: bottom scrim generation skipped ({str(exc)[:140]}).")
+        return False
+
+
+def _ass_escape_text(text: str) -> str:
+    return re.sub(r"\s+", " ", str(text or "").strip()).replace("{", "(").replace("}", ")")
+
+
+def write_graphics_ass_file(
+    out_ass: Path,
+    width: int,
+    height: int,
+    lower_thirds: list[dict[str, Any]] | None = None,
+    doc_title: str = "",
+    opening_eyebrow: str = "DOCUMENTARY",
+    total_dur: float = 0.0,
+) -> bool:
+    """Render native libass vector motion graphics: animated opening title card & two-tier serif chapter lower-thirds.
+
+    Uses smooth \\move, \\fad, and animated \\clip wipes — zero stiff pop-in drawboxes.
+    """
+    lts = list(lower_thirds or [])
+    clean_title = _ass_escape_text(doc_title)
+    show_opening = bool(clean_title) and (total_dur <= 0.0 or total_dur >= 7.0)
+    if not lts and not show_opening:
+        return False
+
+    fonts = _detect_doc_fonts()
+    sans = fonts["caption"]
+    serif = fonts["serif"]
+    mono = fonts["mono"]
+
+    title_fs = max(42, int(round(height * 0.056)))       # ~60px @ 1080p
+    eye_open_fs = max(16, int(round(height * 0.0175)))   # ~19px @ 1080p
+    lt_eye_fs = max(14, int(round(height * 0.0165)))     # ~18px @ 1080p
+    lt_head_fs = max(26, int(round(height * 0.035)))     # ~38px @ 1080p
+
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {width}\n"
+        f"PlayResY: {height}\n"
+        "WrapStyle: 2\n"
+        "ScaledBorderAndShadow: yes\n"
+        "\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Shape,{sans},20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,"
+        "0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n"
+        f"Style: OpenEye,{mono},{eye_open_fs},&H0037AFD4,&H0037AFD4,&HBB04060A,&H99020408,"
+        "-1,0,0,0,100,100,6.0,0,1,1.2,2.2,5,80,80,40,1\n"
+        f"Style: OpenTitle,{serif},{title_fs},&H00EFF2F5,&H00EFF2F5,&HAA04060A,&HB8020408,"
+        "-1,0,0,0,100,100,0.8,0,1,2.2,4.2,5,120,120,40,1\n"
+        f"Style: LtEye,{mono},{lt_eye_fs},&H0037AFD4,&H0037AFD4,&H00000000,&H00000000,"
+        "-1,0,0,0,100,100,3.2,0,1,0,1.0,7,0,0,0,1\n"
+        f"Style: LtHead,{serif},{lt_head_fs},&H00EFF4F6,&H00EFF4F6,&H9904060A,&H88020408,"
+        "-1,0,0,0,100,100,0.3,0,1,0.8,1.8,7,0,0,0,1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    rows: list[str] = []
+
+    # 1) Refined opening documentary title card (seamless edge-free cinema lockup with animated gold rule)
+    if show_opening:
+        t_start = 0.65
+        t_end = min(4.95, max(3.0, total_dur - 1.5)) if total_dur > 0 else 4.95
+        cx = width // 2
+        cy = int(round(height * 0.485))
+        wrapped_title = _wrap_balanced_caption(clean_title, max_chars_per_line=36).replace("\n", "\\N")
+        num_lines = wrapped_title.count("\\N") + 1
+        rule_half = min(int(round(width * 0.16)), max(120, int(round(len(clean_title) * 6.5))))
+        rule_y = cy - int(round(title_fs * (0.78 if num_lines == 1 else 1.25)))
+        eye_y = rule_y - int(round(eye_open_fs * 1.45))
+
+        st_s = format_ass_time(t_start)
+        en_s = format_ass_time(t_end)
+        # Eyebrow above animated gold divider
+        rows.append(
+            f"Dialogue: 2,{st_s},{en_s},OpenEye,,0,0,0,,"
+            f"{{\\pos({cx},{eye_y})\\fad(520,680)\\blur0.6}}{_ass_escape_text(opening_eyebrow).upper()}"
+        )
+        # Animated center-expanding antique gold hairline rule
+        rows.append(
+            f"Dialogue: 2,{st_s},{en_s},Shape,,0,0,0,,"
+            f"{{\\pos({cx - rule_half},{rule_y})\\1c&H37AFD4&\\1a&H18&\\fad(260,620)"
+            f"\\clip({cx - 2},{rule_y - 4},{cx + 2},{rule_y + 6})"
+            f"\\t(60,720,\\clip({cx - rule_half},{rule_y - 4},{cx + rule_half},{rule_y + 6}))"
+            f"\\p1}}m 0 0 l {rule_half * 2} 0 l {rule_half * 2} 2 l 0 2{{\\p0}}"
+        )
+        # Subtle full-width cinema atmosphere band (no visible box corners!) for effortless bright-sky legibility
+        band_h = int(round(height * 0.34))
+        band_y = max(0, cy - band_h // 2 - 12)
+        rows.append(
+            f"Dialogue: 0,{st_s},{en_s},Shape,,0,0,0,,"
+            f"{{\\pos(0,{band_y})\\1c&H0A0603&\\1a&HC4&\\blur60\\fad(520,700)"
+            f"\\p1}}m 0 0 l {width} 0 l {width} {band_h} l 0 {band_h}{{\\p0}}"
+        )
+        # Prestigious serif documentary title with gentle upward settle
+        rows.append(
+            f"Dialogue: 3,{st_s},{en_s},OpenTitle,,0,0,0,,"
+            f"{{\\move({cx},{cy + 14},{cx},{cy},0,680)\\fad(560,720)\\blur0.6}}{wrapped_title}"
+        )
+
+    # 2) Animated two-tier serif chapter lower-thirds (slides + fades + animated gold wipes)
+    for item in lts:
+        raw_text = str(item.get("text") or "").strip()
+        if not raw_text:
+            continue
+        start_s = max(0.0, float(item.get("start_sec") or 0.0))
+        disp_s = max(1.2, min(CHAPTER_LOWER_THIRD_SEC, float(item.get("duration_sec") or CHAPTER_LOWER_THIRD_SEC)))
+        end_s = start_s + disp_s
+        if total_dur > 0 and end_s > total_dur - 0.5:
+            end_s = max(start_s + 1.0, total_dur - 0.5)
+        if end_s <= start_s + 0.4:
+            continue
+
+        m_ch = re.match(r"^(\d{1,2})\.\s*(.+)$", raw_text)
+        eyebrow = f"CHAPTER {int(m_ch.group(1)):02d}" if m_ch else "CHAPTER"
+        rest = m_ch.group(2).strip() if m_ch else raw_text
+        if " — " in rest:
+            headline, region = [p.strip() for p in rest.split(" — ", 1)]
+            if region:
+                eyebrow = f"{eyebrow}   •   {region.upper()}"
+        else:
+            headline = rest
+
+        # Keep headline crisp and well-proportioned on 1080p lower-third card
+        headline_disp = _ass_escape_text(headline[:58])
+        eyebrow_disp = _ass_escape_text(eyebrow[:56])
+
+        x0 = max(54, int(round(width * 0.044)))
+        slide_dx = max(20, int(round(width * 0.014)))
+        bar_w = max(5, int(round(height * 0.0046)))
+        pad_x = max(20, int(round(height * 0.022)))
+        pad_y = max(13, int(round(height * 0.015)))
+
+        est_head_w = len(headline_disp) * lt_head_fs * 0.60
+        est_eye_w = len(eyebrow_disp) * lt_eye_fs * 0.78
+        panel_w = int(round(max(360, min(width * 0.66, max(est_head_w, est_eye_w) + bar_w + pad_x * 2 + 18))))
+        panel_h = int(round(lt_eye_fs + lt_head_fs + pad_y * 2 + 18))
+        y0 = height - max(208, int(round(height * 0.258)))
+
+        st_s = format_ass_time(start_s)
+        en_s = format_ass_time(end_s)
+        tx = x0 + bar_w + pad_x
+        eye_y = y0 + pad_y
+        rule_y = eye_y + lt_eye_fs + 7
+        head_y = rule_y + 7
+
+        # Layer 1: Obsidian glass panel sliding gently right + fading
+        rows.append(
+            f"Dialogue: 1,{st_s},{en_s},Shape,,0,0,0,,"
+            f"{{\\move({x0 - slide_dx},{y0},{x0},{y0},0,420)\\1c&H140C07&\\1a&H34&\\fad(300,460)"
+            f"\\p1}}m 0 0 l {panel_w} 0 l {panel_w} {panel_h} l 0 {panel_h}{{\\p0}}"
+        )
+        # Layer 2: Subtle translucent bottom trim hairline on panel
+        rows.append(
+            f"Dialogue: 2,{st_s},{en_s},Shape,,0,0,0,,"
+            f"{{\\move({x0 - slide_dx},{y0 + panel_h - 1},{x0},{y0 + panel_h - 1},0,420)"
+            f"\\1c&H37AFD4&\\1a&H98&\\fad(320,460)"
+            f"\\p1}}m 0 0 l {panel_w} 0 l {panel_w} 1 l 0 1{{\\p0}}"
+        )
+        # Layer 3: Animated vertical antique-gold accent bar wiping downward
+        rows.append(
+            f"Dialogue: 3,{st_s},{en_s},Shape,,0,0,0,,"
+            f"{{\\pos({x0},{y0})\\1c&H37AFD4&\\1a&H0A&\\fad(180,460)"
+            f"\\clip({x0},{y0},{x0 + bar_w + 2},{y0 + 2})"
+            f"\\t(0,380,\\clip({x0},{y0},{x0 + bar_w + 2},{y0 + panel_h}))"
+            f"\\p1}}m 0 0 l {bar_w} 0 l {bar_w} {panel_h} l 0 {panel_h}{{\\p0}}"
+        )
+        # Layer 4: Animated horizontal hairline gold rule between eyebrow & serif headline
+        rule_w = max(80, panel_w - bar_w - pad_x * 2)
+        rows.append(
+            f"Dialogue: 3,{st_s},{en_s},Shape,,0,0,0,,"
+            f"{{\\pos({tx},{rule_y})\\1c&H37AFD4&\\1a&H78&\\fad(260,440)"
+            f"\\clip({tx},{rule_y - 2},{tx + 2},{rule_y + 4})"
+            f"\\t(140,560,\\clip({tx},{rule_y - 2},{tx + rule_w},{rule_y + 4}))"
+            f"\\p1}}m 0 0 l {rule_w} 0 l {rule_w} 1 l 0 1{{\\p0}}"
+        )
+        # Layer 5: Tracked uppercase gold eyebrow + location metadata
+        rows.append(
+            f"Dialogue: 4,{st_s},{en_s},LtEye,,0,0,0,,"
+            f"{{\\move({tx - int(slide_dx * 0.7)},{eye_y},{tx},{eye_y},40,460)\\fad(320,440)\\blur0.3}}{eyebrow_disp}"
+        )
+        # Layer 6: Warm ivory serif headline
+        rows.append(
+            f"Dialogue: 4,{st_s},{en_s},LtHead,,0,0,0,,"
+            f"{{\\move({tx - int(slide_dx * 0.85)},{head_y},{tx},{head_y},80,500)\\fad(360,460)\\blur0.5}}{headline_disp}"
+        )
+
+    out_ass.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
+    return True
 
 
 def _load_used_music_keys(history_file: Path = BGM_HISTORY_FILE) -> list[str]:
@@ -2047,52 +2323,74 @@ def select_background_music(
 # ---------------------------------------------------------------------------
 
 def build_photo_zoompan_filter(motion: str, duration_sec: float, width: int, height: int) -> str:
-    """Anti-jitter Ken Burns motion (1.0x -> 1.08x): upscale ~1.33x before zoompan with smoothstep easing.
+    """Cinema-smooth supersampled Ken Burns motion (1.0x <-> 1.10x) with cosine ease-in-out and Lanczos scaling.
 
-    Vignette & color grading are applied once at final assembly so still images and stock video match uniformly.
+    Uses a 1.85x supersampled canvas to eliminate micro-shimmer on fine architecture, maps, and archival prints.
     """
     frames = max(FPS, int(round(duration_sec * FPS)))
     denom = max(1, frames - 1)
-    zoom_delta = KEN_BURNS_MAX_ZOOM - 1.0  # 0.08 (1.0x <-> 1.08x)
-    # 1.33x canvas (2560x1440 for 1080p landscape, 1440x2560 for 1080x1920 Shorts) keeps 8% zoom smooth
+    zoom_delta = KEN_BURNS_MAX_ZOOM - 1.0  # 0.10
     if height > width:
-        sw = max(1440, int(round(width * 1.33 / 2)) * 2)
-        sh = max(2560, int(round(height * 1.33 / 2)) * 2)
+        sw = min(2160, max(1800, int(round(width * 1.85 / 2)) * 2))
+        sh = min(3840, max(3200, int(round(height * 1.85 / 2)) * 2))
     else:
-        sw = max(2560, int(round(width * 1.33 / 2)) * 2)
-        sh = max(1440, int(round(height * 1.33 / 2)) * 2)
-    # Cubic smoothstep ease curve on frame index `on`: p*p*(3 - 2*p)
-    p = f"(on/{denom})"
-    ease = f"({p}*{p}*(3-2*{p}))"
+        sw = min(3840, max(3200, int(round(width * 1.85 / 2)) * 2))
+        sh = min(2160, max(1800, int(round(height * 1.85 / 2)) * 2))
+    # Smooth cosine ease-in-out for organic motorized-slider feel: 0.5 - 0.5*cos(PI*on/denom)
+    ease = f"(0.5-0.5*cos(PI*on/{denom}))"
 
     if motion == "zoom_out":
         zp = (
-            f"zoompan=z='{KEN_BURNS_MAX_ZOOM:.2f}-{zoom_delta:.2f}*{ease}':"
+            f"zoompan=z='{KEN_BURNS_MAX_ZOOM:.3f}-{zoom_delta:.3f}*{ease}':"
             "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
     elif motion == "pan_left":
         zp = (
-            f"zoompan=z='{KEN_BURNS_MAX_ZOOM:.2f}':"
+            f"zoompan=z='{KEN_BURNS_MAX_ZOOM:.3f}':"
             f"x='(iw-iw/zoom)*(1-{ease})':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
     elif motion == "pan_right":
         zp = (
-            f"zoompan=z='{KEN_BURNS_MAX_ZOOM:.2f}':"
+            f"zoompan=z='{KEN_BURNS_MAX_ZOOM:.3f}':"
             f"x='(iw-iw/zoom)*{ease}':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
-    else:  # zoom_in (smooth 1.0x -> 1.08x documentary push)
+    elif motion == "drift_tl":
         zp = (
-            f"zoompan=z='1.0+{zoom_delta:.2f}*{ease}':"
+            f"zoompan=z='1.02+{(zoom_delta - 0.02):.3f}*{ease}':"
+            f"x='(iw-iw/zoom)*(0.82-0.55*{ease})':y='(ih-ih/zoom)*(0.75-0.45*{ease})':"
+            f"d={frames}:s={width}x{height}:fps={FPS}"
+        )
+    elif motion == "drift_tr":
+        zp = (
+            f"zoompan=z='1.02+{(zoom_delta - 0.02):.3f}*{ease}':"
+            f"x='(iw-iw/zoom)*(0.18+0.55*{ease})':y='(ih-ih/zoom)*(0.72-0.42*{ease})':"
+            f"d={frames}:s={width}x{height}:fps={FPS}"
+        )
+    else:  # zoom_in (smooth documentary push)
+        zp = (
+            f"zoompan=z='1.0+{zoom_delta:.3f}*{ease}':"
             "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
     return (
-        f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=bicubic,"
+        f"scale={sw}:{sh}:force_original_aspect_ratio=increase:flags=lanczos,"
         f"crop={sw}:{sh},{zp},fps={FPS},setsar=1,format=yuv420p"
     )
+
+
+def _needs_archival_pillarbox(media_path: Path, target_w: int, target_h: int) -> bool:
+    """Return True when a still image would be heavily cropped on a landscape canvas (e.g. portrait/square archival photo)."""
+    if target_w <= target_h:
+        return False
+    meta = _probe_stream_info(media_path)
+    src_w = max(1, int(meta.get("width") or 1))
+    src_h = max(1, int(meta.get("height") or 1))
+    src_ar = src_w / src_h
+    dst_ar = target_w / max(1, target_h)
+    return (src_ar / dst_ar) < 0.72
 
 
 def format_chapter_lower_third(
@@ -2308,7 +2606,12 @@ def compute_xfade_offsets(
             })
             cumulative += clip_dur
         else:
-            xf = trans if trans in ("fade", "fadeblack", "dissolve", "wipeleft", "smoothup") else INTRA_CHAPTER_XFADE
+            raw_trans = "dissolve" if trans == "wipeleft" else trans
+            xf = (
+                raw_trans
+                if raw_trans in ("fade", "fadeblack", "fadegrays", "dissolve", "smoothleft", "smoothup")
+                else INTRA_CHAPTER_XFADE
+            )
             offset = max(0.05, cumulative - safe_fade)
             new_cum = cumulative + clip_dur - safe_fade
             steps.append({
@@ -2353,21 +2656,77 @@ def render_scene_segment(
         height=height,
     )
 
+    is_archival_frame = False
     if media_type == "video":
         base_vf = (
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
             f"crop={width}:{height},fps={FPS},setsar=1,format=yuv420p"
         )
         input_args = ["-stream_loop", "-1", "-i", str(media_path)]
+    elif _needs_archival_pillarbox(media_path, width, height):
+        # Museum documentary framing: blurred dark backdrop + delicate bordered full-height archival photo + gentle push
+        is_archival_frame = True
+        input_args = ["-loop", "1", "-framerate", str(FPS), "-i", str(media_path)]
+        frames = max(FPS, int(round(total_dur * FPS)))
+        denom = max(1, frames - 1)
+        ease = f"(0.5-0.5*cos(PI*on/{denom}))"
+        fg_h = int(round(height * 0.90))
+        fg_w = int(round(width * 0.88))
+        base_vf = (
+            f"split=2[bg_in][fg_in];"
+            f"[bg_in]scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
+            f"crop={width}:{height},gblur=sigma=34,eq=brightness=-0.20:saturation=0.45[bg_blur];"
+            f"[fg_in]scale={fg_w}:{fg_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad=iw+6:ih+6:3:3:color=0xD8D2C2@0.65[fg_framed];"
+            f"[bg_blur][fg_framed]overlay=(W-w)/2:(H-h)/2:format=auto,"
+            f"zoompan=z='1.0+0.065*{ease}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+            f"d={frames}:s={width}x{height}:fps={FPS},fps={FPS},setsar=1,format=yuv420p"
+        )
     else:
         base_vf = build_photo_zoompan_filter(motion, total_dur, width, height)
         input_args = ["-loop", "1", "-framerate", str(FPS), "-i", str(media_path)]
 
-    vf = f"{base_vf},{card_vf}" if card_vf else base_vf
     a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
     has_sfx = sfx_path is not None and _is_valid_audio_file(sfx_path)
 
-    if has_sfx:
+    if is_archival_frame:
+        v_fc = f"[0:v]{base_vf}{',' + card_vf if card_vf else ''}[vout]"
+        if has_sfx:
+            fc = (
+                f"{v_fc};"
+                f"[1:a]{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[vo];"
+                f"[2:a]{a_norm},lowpass=f=3800,volume={SFX_VOLUME:.2f},atrim=0:{min(total_dur, 4.0):.3f},asetpts=PTS-STARTPTS[sfx];"
+                f"[vo][sfx]amix=inputs=2:duration=first:dropout_transition=1:normalize=0,{a_norm}[aout]"
+            )
+            cmd = [
+                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                *input_args, "-i", str(voice_mp3), "-i", str(sfx_path),
+                "-t", f"{total_dur:.3f}", "-filter_complex", fc,
+                "-map", "[vout]", "-map", "[aout]",
+                "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-threads", "0",
+                *BT709_COLOR_TAGS,
+                "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                str(out_mp4),
+            ]
+        else:
+            fc = (
+                f"{v_fc};"
+                f"[1:a]{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[aout]"
+            )
+            cmd = [
+                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                *input_args, "-i", str(voice_mp3),
+                "-t", f"{total_dur:.3f}", "-filter_complex", fc,
+                "-map", "[vout]", "-map", "[aout]",
+                "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-threads", "0",
+                *BT709_COLOR_TAGS,
+                "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
+                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                str(out_mp4),
+            ]
+    elif has_sfx:
+        vf = f"{base_vf},{card_vf}" if card_vf else base_vf
         fc = (
             f"[0:v]{vf}[vout];"
             f"[1:a]{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[vo];"
@@ -2383,13 +2742,15 @@ def render_scene_segment(
             "-filter_complex", fc,
             "-map", "[vout]",
             "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "superfast", "-crf", "19", "-threads", "0",
+            "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-threads", "0",
+            *BT709_COLOR_TAGS,
             "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             str(out_mp4),
         ]
     else:
-        # Keep voiceover clean, 48kHz stereo fltp & level-consistent before final mix/sidechain/loudnorm=-16 pass
+        vf = f"{base_vf},{card_vf}" if card_vf else base_vf
+        # Keep voiceover clean, 48kHz stereo fltp & level-consistent before final mix/sidechain/loudnorm=-15 pass
         af = f"{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS"
         cmd = [
             "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
@@ -2401,7 +2762,8 @@ def render_scene_segment(
             # Strictly exclude input 0 source audio (mutes noisy stock clips)
             "-map", "0:v:0",
             "-map", "1:a:0",
-            "-c:v", "libx264", "-preset", "superfast", "-crf", "19", "-threads", "0",
+            "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-threads", "0",
+            *BT709_COLOR_TAGS,
             "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             str(out_mp4),
@@ -2589,7 +2951,8 @@ def stitch_batch_xfade(
             *inputs,
             "-filter_complex", ";".join(parts),
             "-map", cur_v, "-map", cur_a,
-            "-c:v", "libx264", "-preset", "superfast", "-crf", "19", "-threads", "0",
+            "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-threads", "0",
+            *BT709_COLOR_TAGS,
             "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
             str(out_mp4),
@@ -2752,150 +3115,250 @@ def finalize_with_subtitles_and_ducked_bgm(
     transition_sfx_path: Path | None = None,
     font_path: str | None = None,
     apply_color_grade: bool = True,
+    doc_title: str = "",
+    opening_eyebrow: str = "DOCUMENTARY",
+    enable_halation: bool = True,
+    enable_progress_bar: bool = True,
 ) -> None:
-    """Apply unified documentary color grade, chapter lower-thirds, burned-in subtitles,
-    sidechain-ducked BGM, chapter-transition whoosh/riser SFX, and loudnorm=-15 LUFS (48kHz stereo).
+    """Apply cinema 35mm color grade + optical halation + organic grain, velvety bottom scrim,
+    animated ASS opening title & two-tier serif chapter lower-thirds, burned-in captions,
+    bottom timeline hairline, sidechain-ducked BGM, transition SFX, and loudnorm=-15 LUFS (BT.709 H.264).
     """
     stream_meta = _probe_stream_info(stitched_mp4)
     total_dur = max(0.5, float(stream_meta["duration"]))
-    height = int(stream_meta["height"])
+    width = max(2, int(stream_meta["width"]))
+    height = max(2, int(stream_meta["height"]))
     fade_out_start = max(0.5, total_dur - 3.0)
+    v_fade_in = min(1.05, total_dur * 0.14)
+    v_fade_out = min(2.0, total_dur * 0.20)
+    v_fade_out_st = max(0.1, total_dur - v_fade_out)
 
-    # Video chain: unified documentary grade FIRST, then crisp lower-thirds & subtitles on top
-    v_filters: list[str] = []
-    if apply_color_grade:
-        v_filters.append(DOC_COLOR_GRADE_FILTER)
-    lt_filter = build_chapter_lower_thirds_chain(chapter_lower_thirds, font_path=font_path, height=height)
-    if lt_filter:
-        v_filters.append(lt_filter)
-    sub_filter = build_subtitle_filter(srt_path)
-    if sub_filter:
-        v_filters.append(sub_filter)
-    v_chain = f"[0:v]{','.join(v_filters)}[vout]" if v_filters else "[0:v]null[vout]"
+    # Create temporary helper graphic assets alongside output
+    gfx_dir = out_mp4.parent
+    scrim_png = gfx_dir / f".{out_mp4.stem}_scrim.png"
+    gfx_ass = gfx_dir / f".{out_mp4.stem}_graphics.ass"
+    temp_gfx_files: list[Path] = []
 
-    # Always normalize sample rate/format/layout before sidechaincompress/amix and AFTER loudnorm (loudnorm outputs 192kHz!)
-    a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
-    post_loudnorm = f"{TARGET_LOUDNORM_FILTER},aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    use_scrim = _build_bottom_scrim_png(scrim_png, width, height)
+    if use_scrim:
+        temp_gfx_files.append(scrim_png)
 
-    cmd: list[str] = ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", str(stitched_mp4)]
-    next_input_idx = 1
-
-    use_bgm = bgm_path is not None and _is_valid_audio_file(bgm_path)
-    bgm_idx: int | None = None
-    if use_bgm:
-        bgm_idx = next_input_idx
-        cmd.extend(["-stream_loop", "-1", "-i", str(bgm_path)])
-        next_input_idx += 1
-
-    valid_trans_times = sorted(
-        {
-            round(max(0.0, float(t)), 3)
-            for t in (chapter_transition_times or [])
-            if 0.0 <= float(t) < max(0.0, total_dur - 0.15)
-        }
-    )[:25]
-    use_sfx = (
-        transition_sfx_path is not None
-        and _is_valid_audio_file(transition_sfx_path, min_duration=0.15)
-        and bool(valid_trans_times)
+    use_gfx_ass = write_graphics_ass_file(
+        out_ass=gfx_ass,
+        width=width,
+        height=height,
+        lower_thirds=chapter_lower_thirds,
+        doc_title=doc_title,
+        opening_eyebrow=opening_eyebrow,
+        total_dur=total_dur,
     )
-    sfx_idx: int | None = None
-    if use_sfx:
-        sfx_idx = next_input_idx
-        cmd.extend(["-i", str(transition_sfx_path)])
-        next_input_idx += 1
+    if use_gfx_ass:
+        temp_gfx_files.append(gfx_ass)
 
-    a_parts: list[str] = []
-    mix_labels: list[str] = []
+    try:
+        # Always normalize sample rate/format/layout before sidechaincompress/amix and AFTER loudnorm (loudnorm outputs 192kHz!)
+        a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+        post_loudnorm = f"{TARGET_LOUDNORM_FILTER},aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
 
-    if use_bgm and bgm_idx is not None:
-        # 1) Pre-level narration cleanly to -15 LUFS with warm vocal clarity EQ + compression so voice ALWAYS dominates
-        vo_chain = (
-            f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
-            "highpass=f=80,lowpass=f=12000,"
-            "equalizer=f=180:width_type=o:w=1.2:g=1.4,"
-            "equalizer=f=3200:width_type=o:w=1.5:g=2.2,"
-            "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
-            "loudnorm=I=-15:TP=-1.5:LRA=6,"
-            "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-            "asplit=2[vo_main][vo_sc]"
-        )
-        # 2) Pre-level ANY fetched/synthesized BGM to -16 LUFS FIRST, carve a vocal pocket (-7dB @ 2.2kHz),
-        #    then apply bgm_volume (default 0.09 = -20.9 dB under narration pauses!) so loud MP3s can NEVER overpower voice
-        safe_bgm_vol = max(0.04, min(0.14, float(bgm_volume)))
-        bgm_chain = (
-            f"[{bgm_idx}:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
-            "loudnorm=I=-16:TP=-2.0:LRA=9,"
-            "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-            "highpass=f=50,"
-            "equalizer=f=280:width_type=o:w=1.4:g=-2.5,"
-            "equalizer=f=2200:width_type=o:w=2.0:g=-7.0,"
-            "lowpass=f=5500,"
-            f"volume={safe_bgm_vol:.3f},"
-            f"afade=t=in:st=0:d={BGM_FADE_IN_SEC:.1f},afade=t=out:st={fade_out_start:.2f}:d={BGM_FADE_OUT_SEC:.1f}[bgm]"
-        )
-        # 3) Deep, silky sidechain ducking keyed off the pre-leveled narrator (~26-30 dB below voice while speaking)
-        duck_chain = (
-            "[bgm][vo_sc]sidechaincompress=threshold=0.012:ratio=5.5:attack=35:release=650:knee=4:makeup=1[bgm_duck]"
-        )
-        a_parts.extend([vo_chain, bgm_chain, duck_chain])
-        mix_labels.extend(["[vo_main]", "[bgm_duck]"])
-    else:
-        a_parts.append(
-            f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
-            "highpass=f=80,lowpass=f=12000,"
-            "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
-            "loudnorm=I=-15:TP=-1.5:LRA=6,"
-            "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[vo_main]"
-        )
-        mix_labels.append("[vo_main]")
+        cmd: list[str] = ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", str(stitched_mp4)]
+        next_input_idx = 1
 
-    if use_sfx and sfx_idx is not None:
-        # Place a refined low-passed sub boom/riser at every chapter transition via integer-ms adelay
-        n_cues = len(valid_trans_times)
-        if n_cues == 1:
-            split_labels = ["[sfx_raw0]"]
-            a_parts.append(f"[{sfx_idx}:a]{a_norm},lowpass=f=2400,volume={TRANSITION_SFX_VOLUME:.2f}[sfx_raw0]")
+        use_bgm = bgm_path is not None and _is_valid_audio_file(bgm_path)
+        bgm_idx: int | None = None
+        if use_bgm:
+            bgm_idx = next_input_idx
+            cmd.extend(["-stream_loop", "-1", "-i", str(bgm_path)])
+            next_input_idx += 1
+
+        valid_trans_times = sorted(
+            {
+                round(max(0.0, float(t)), 3)
+                for t in (chapter_transition_times or [])
+                if 0.0 <= float(t) < max(0.0, total_dur - 0.15)
+            }
+        )[:25]
+        use_sfx = (
+            transition_sfx_path is not None
+            and _is_valid_audio_file(transition_sfx_path, min_duration=0.15)
+            and bool(valid_trans_times)
+        )
+        sfx_idx: int | None = None
+        if use_sfx:
+            sfx_idx = next_input_idx
+            cmd.extend(["-i", str(transition_sfx_path)])
+            next_input_idx += 1
+
+        scrim_idx: int | None = None
+        if use_scrim:
+            scrim_idx = next_input_idx
+            cmd.extend(["-loop", "1", "-framerate", str(FPS), "-i", str(scrim_png)])
+            next_input_idx += 1
+
+        bar_idx: int | None = None
+        use_bar = bool(enable_progress_bar) and total_dur >= 2.0
+        if use_bar:
+            bar_h = max(2, int(round(height * 0.0028)))
+            bar_idx = next_input_idx
+            cmd.extend(["-f", "lavfi", "-i", f"color=c=0xD4AF37@0.78:s={width}x{bar_h}:r={FPS}:d={total_dur:.3f},format=yuva420p"])
+            next_input_idx += 1
+
+        # Build cinema video filtergraph
+        v_parts: list[str] = []
+        if apply_color_grade:
+            v_parts.append(f"[0:v]{DOC_COLOR_GRADE_FILTER}[v_graded]")
+            if enable_halation:
+                # Subtle optical cinema highlight halation: isolate brights -> Gaussian bloom -> gentle screen blend
+                v_parts.append("[v_graded]split=2[v_base][v_hi]")
+                v_parts.append(
+                    "[v_hi]lutyuv=y='if(gt(val\\,185)\\,(val-185)*3.0\\,0)':u=128:v=128,"
+                    "gblur=sigma=22,format=yuv420p[v_glow]"
+                )
+                v_parts.append(
+                    "[v_base][v_glow]blend=all_mode=screen:all_opacity=0.14,"
+                    f"{DOC_FILM_FINISH_FILTER}[v_film]"
+                )
+            else:
+                v_parts.append(f"[v_graded]{DOC_FILM_FINISH_FILTER}[v_film]")
+            cur_v = "[v_film]"
         else:
-            split_labels = [f"[sfx_raw{i}]" for i in range(n_cues)]
-            a_parts.append(
-                f"[{sfx_idx}:a]{a_norm},lowpass=f=2400,volume={TRANSITION_SFX_VOLUME:.2f},asplit={n_cues}{''.join(split_labels)}"
-            )
-        for i, ts in enumerate(valid_trans_times):
-            delay_ms = max(0, int(round(max(0.0, ts - 0.15) * 1000)))
-            lbl = f"[sfx_cue{i}]"
-            a_parts.append(f"{split_labels[i]}adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{lbl}")
-            mix_labels.append(lbl)
+            cur_v = "[0:v]"
 
-    if len(mix_labels) == 1:
-        a_parts.append(f"{mix_labels[0]}alimiter=limit=0.92:attack=5:release=50,{post_loudnorm}[aout]")
-    else:
-        a_parts.append(
-            f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=2:normalize=0,"
-            f"alimiter=limit=0.92:attack=5:release=50,{post_loudnorm}[aout]"
+        # Smooth cinema opening & closing fades on the film plate
+        v_parts.append(
+            f"{cur_v}fade=t=in:st=0:d={v_fade_in:.2f}:color=0x04060A,"
+            f"fade=t=out:st={v_fade_out_st:.3f}:d={v_fade_out:.2f}:color=0x04060A[v_faded]"
         )
+        cur_v = "[v_faded]"
 
-    fc = f"{v_chain};{';'.join(a_parts)}"
-    cmd.extend([
-        "-t", f"{total_dur:.3f}",
-        "-filter_complex", fc,
-        "-map", "[vout]", "-map", "[aout]",
-        "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-threads", "0",
-        "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
-        "-movflags", "+faststart",
-        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-        str(out_mp4),
-    ])
+        # Velvety bottom gradient scrim so ivory subtitles & lower-thirds read cleanly on bright scenes
+        if use_scrim and scrim_idx is not None:
+            v_parts.append(f"{cur_v}[{scrim_idx}:v]overlay=0:0:shortest=1:format=auto[v_scrim]")
+            cur_v = "[v_scrim]"
 
-    t0 = datetime.now(timezone.utc)
-    run_ffmpeg(cmd, context="finalize_master")
-    elapsed_fin = (datetime.now(timezone.utc) - t0).total_seconds()
-    log(
-        f"Final master rendered in {elapsed_fin:.1f}s "
-        f"(duration={total_dur:.1f}s, grade={apply_color_grade}, "
-        f"bgm_vol={max(0.04, min(0.14, float(bgm_volume))):.3f}, "
-        f"lower_thirds={len(chapter_lower_thirds or [])}, trans_sfx={len(valid_trans_times) if use_sfx else 0}, loudnorm=-15 LUFS)."
-    )
+        # Animated vector graphics overlay (opening title + serif lower-thirds) & burned-in captions
+        overlay_text_filters: list[str] = []
+        if use_gfx_ass:
+            overlay_text_filters.append(f"ass='{escape_subtitles_path(gfx_ass)}'")
+        elif chapter_lower_thirds:
+            lt_fallback = build_chapter_lower_thirds_chain(chapter_lower_thirds, font_path=font_path, height=height)
+            if lt_fallback:
+                overlay_text_filters.append(lt_fallback)
+        sub_filter = build_subtitle_filter(srt_path)
+        if sub_filter:
+            overlay_text_filters.append(sub_filter)
+
+        if overlay_text_filters:
+            v_parts.append(f"{cur_v}{','.join(overlay_text_filters)}[v_titled]")
+            cur_v = "[v_titled]"
+
+        # Ultra-thin antique-gold timeline progress hairline along bottom edge
+        if use_bar and bar_idx is not None:
+            v_parts.append(
+                f"{cur_v}[{bar_idx}:v]overlay=x='-w+w*min(1\\,t/{total_dur:.3f})':y=H-h:shortest=1:format=auto,"
+                f"format=yuv420p[vout]"
+            )
+        else:
+            v_parts.append(f"{cur_v}format=yuv420p[vout]")
+
+        a_parts: list[str] = []
+        mix_labels: list[str] = []
+
+        if use_bgm and bgm_idx is not None:
+            # 1) Pre-level narration cleanly to -15 LUFS with warm vocal clarity EQ + compression so voice ALWAYS dominates
+            vo_chain = (
+                f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
+                "highpass=f=80,lowpass=f=12000,"
+                "equalizer=f=180:width_type=o:w=1.2:g=1.4,"
+                "equalizer=f=3200:width_type=o:w=1.5:g=2.2,"
+                "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
+                "loudnorm=I=-15:TP=-1.5:LRA=6,"
+                "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                "asplit=2[vo_main][vo_sc]"
+            )
+            # 2) Pre-level ANY fetched/synthesized BGM to -16 LUFS FIRST, carve a vocal pocket (-7dB @ 2.2kHz),
+            #    then apply bgm_volume (default 0.09 = -20.9 dB under narration pauses!) so loud MP3s can NEVER overpower voice
+            safe_bgm_vol = max(0.04, min(0.14, float(bgm_volume)))
+            bgm_chain = (
+                f"[{bgm_idx}:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                "loudnorm=I=-16:TP=-2.0:LRA=9,"
+                "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                "highpass=f=50,"
+                "equalizer=f=280:width_type=o:w=1.4:g=-2.5,"
+                "equalizer=f=2200:width_type=o:w=2.0:g=-7.0,"
+                "lowpass=f=5500,"
+                f"volume={safe_bgm_vol:.3f},"
+                f"afade=t=in:st=0:d={BGM_FADE_IN_SEC:.1f},afade=t=out:st={fade_out_start:.2f}:d={BGM_FADE_OUT_SEC:.1f}[bgm]"
+            )
+            # 3) Deep, silky sidechain ducking keyed off the pre-leveled narrator (~23-26+ dB below voice while speaking)
+            duck_chain = (
+                "[bgm][vo_sc]sidechaincompress=threshold=0.012:ratio=5.5:attack=35:release=650:knee=4:makeup=1[bgm_duck]"
+            )
+            a_parts.extend([vo_chain, bgm_chain, duck_chain])
+            mix_labels.extend(["[vo_main]", "[bgm_duck]"])
+        else:
+            a_parts.append(
+                f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
+                "highpass=f=80,lowpass=f=12000,"
+                "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
+                "loudnorm=I=-15:TP=-1.5:LRA=6,"
+                "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[vo_main]"
+            )
+            mix_labels.append("[vo_main]")
+
+        if use_sfx and sfx_idx is not None:
+            # Place a refined low-passed sub boom/riser at every chapter transition via integer-ms adelay
+            n_cues = len(valid_trans_times)
+            if n_cues == 1:
+                split_labels = ["[sfx_raw0]"]
+                a_parts.append(f"[{sfx_idx}:a]{a_norm},lowpass=f=2400,volume={TRANSITION_SFX_VOLUME:.2f}[sfx_raw0]")
+            else:
+                split_labels = [f"[sfx_raw{i}]" for i in range(n_cues)]
+                a_parts.append(
+                    f"[{sfx_idx}:a]{a_norm},lowpass=f=2400,volume={TRANSITION_SFX_VOLUME:.2f},asplit={n_cues}{''.join(split_labels)}"
+                )
+            for i, ts in enumerate(valid_trans_times):
+                delay_ms = max(0, int(round(max(0.0, ts - 0.15) * 1000)))
+                lbl = f"[sfx_cue{i}]"
+                a_parts.append(f"{split_labels[i]}adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{lbl}")
+                mix_labels.append(lbl)
+
+        if len(mix_labels) == 1:
+            a_parts.append(f"{mix_labels[0]}alimiter=limit=0.92:attack=5:release=50,{post_loudnorm}[aout]")
+        else:
+            a_parts.append(
+                f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=2:normalize=0,"
+                f"alimiter=limit=0.92:attack=5:release=50,{post_loudnorm}[aout]"
+            )
+
+        fc = ";".join([*v_parts, *a_parts])
+        cmd.extend([
+            "-t", f"{total_dur:.3f}",
+            "-filter_complex", fc,
+            "-map", "[vout]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "18",
+            "-profile:v", "high", "-level", "4.1", "-aq-mode", "3", "-bf", "2", "-g", str(FPS * 2),
+            *BT709_COLOR_TAGS,
+            "-threads", "0",
+            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
+            "-movflags", "+faststart",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            str(out_mp4),
+        ])
+
+        t0 = datetime.now(timezone.utc)
+        run_ffmpeg(cmd, context="finalize_master")
+        elapsed_fin = (datetime.now(timezone.utc) - t0).total_seconds()
+        log(
+            f"Final master rendered in {elapsed_fin:.1f}s "
+            f"(duration={total_dur:.1f}s, grade={apply_color_grade}, halation={enable_halation}, "
+            f"scrim={use_scrim}, gfx_ass={use_gfx_ass}, progress_bar={use_bar}, "
+            f"bgm_vol={max(0.04, min(0.14, float(bgm_volume))):.3f}, "
+            f"lower_thirds={len(chapter_lower_thirds or [])}, trans_sfx={len(valid_trans_times) if use_sfx else 0}, "
+            f"loudnorm=-15 LUFS, BT.709)."
+        )
+    finally:
+        for tf in temp_gfx_files:
+            tf.unlink(missing_ok=True)
 
 
 def cleanup_temp_files(work_dir: Path, assets_dir: Path) -> None:
@@ -3437,7 +3900,13 @@ def main() -> int:
                 seg_fade_dur = 0.0
             else:
                 raw_t = str(sc.get("transition") or INTRA_CHAPTER_XFADE).lower()
-                seg_trans = INTRA_CHAPTER_XFADE if raw_t not in ("cut", "fade", "fadeblack", "dissolve", "wipeleft", "smoothup") else raw_t
+                if raw_t == "wipeleft":
+                    raw_t = "dissolve"
+                seg_trans = (
+                    INTRA_CHAPTER_XFADE
+                    if raw_t not in ("cut", "fade", "fadeblack", "fadegrays", "dissolve", "smoothleft", "smoothup")
+                    else raw_t
+                )
                 seg_fade_dur = 0.0 if seg_trans == "cut" else args.xfade
             rendered_transitions.append(seg_trans)
             rendered_transition_durs.append(seg_fade_dur)
@@ -3592,6 +4061,10 @@ def main() -> int:
             transition_sfx_path=transition_sfx_path,
             font_path=font_path,
             apply_color_grade=True,
+            doc_title=title,
+            opening_eyebrow="DOCUMENTARY",
+            enable_halation=True,
+            enable_progress_bar=True,
         )
 
         final_duration_sec = probe_duration(final_video)
