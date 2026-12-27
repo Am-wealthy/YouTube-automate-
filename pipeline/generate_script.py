@@ -1858,30 +1858,43 @@ def generate_script(
 
         validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
         if not validation["valid"]:
-            short_sections = [
-                st for st in (validation.get("section_stats") or [])
-                if st.get("word_count", 0) < max(85, int(round(int(st.get("target_words") or 180) * 0.62)))
-            ]
-            if short_sections:
-                expanded = False
+            def _find_short_sections(val_obj: dict[str, Any]) -> list[dict[str, Any]]:
+                out_short: list[dict[str, Any]] = []
+                for st in (val_obj.get("section_stats") or []):
+                    tgt_w = int(st.get("target_words") or 180)
+                    min_req = max(85, int(round(tgt_w * 0.62)))
+                    if int(st.get("word_count") or 0) < min_req:
+                        out_short.append(st)
+                return out_short
+
+            short_sections = _find_short_sections(validation)
+            expanded_any = False
+            for exp_round in range(1, 3):
+                if not short_sections:
+                    break
+                round_changed = False
                 for st in short_sections:
                     ch_id = int(st.get("id") or 1)
                     pname = str(st.get("proper_name") or "").strip()
                     cur_words = int(st.get("word_count") or 0)
                     tgt_words = int(st.get("target_words") or 180)
-                    need_words = max(60, tgt_words - cur_words + 25)
-                    extra_beats_n = max(6, min(14, int(round(need_words / 8))))
+                    min_req = max(85, int(round(tgt_words * 0.62)))
+                    # Aim comfortably past target (or at least +45 words above min_req)
+                    need_words = max(55, max(tgt_words - cur_words + 15, min_req - cur_words + 40))
+                    extra_beats_n = max(6, min(12, int(round(need_words / 10))))
                     entry = next((e for e in outline if int(e.get("id") or 0) == ch_id), {})
-                    existing_lines = " ".join(
-                        str(b.get("narration") or "")
-                        for b in (script.get("beats") or [])
+                    existing_beats = [
+                        b for b in (script.get("beats") or [])
                         if int(b.get("chapter_number") or 0) == ch_id
-                    )
+                    ]
+                    existing_lines = " ".join(str(b.get("narration") or "") for b in existing_beats)
                     exp_prompt = (
                         f"Continue Chapter {ch_id} ('{pname}', {entry.get('country_or_region', '')}) "
-                        f"with {extra_beats_n} additional fast 2-4.5s visual beats (~{need_words} spoken words total).\n"
+                        f"with EXACTLY {extra_beats_n} additional documentary visual beats (~{need_words} spoken words total, "
+                        "about 9-12 spoken words per beat).\n"
                         f"Current narration (do NOT repeat verbatim): {existing_lines[:1200]}\n"
                         f"STRICT: Mention '{pname}' explicitly at least twice. Clean Edge-TTS sentences only (no brackets or stage cues). "
+                        "Keep `stock_queries` short (2-3 words) and `reject_if_any` brief (3-4 words) so JSON stays compact.\n"
                         "NEVER write generic placeholders like 'the island', 'this place', or 'that place'.\n"
                         "Return valid JSON ONLY with key `beats` (same schema as CHAPTER_SYSTEM_INSTRUCTION)."
                     )
@@ -1891,10 +1904,14 @@ def generate_script(
                             exp_prompt,
                             primary_model=model,
                             system_instruction=CHAPTER_SYSTEM_INSTRUCTION,
-                            max_output_tokens=2048,
+                            max_output_tokens=6144,
                         )
                         exp_obj = parse_json_lenient(raw_exp) if raw_exp else {}
-                        extra_list = exp_obj.get("beats") if isinstance(exp_obj, dict) else None
+                        extra_list = None
+                        if isinstance(exp_obj, dict):
+                            extra_list = exp_obj.get("beats") or exp_obj.get("scenes")
+                        elif isinstance(exp_obj, list):
+                            extra_list = exp_obj
                         if isinstance(extra_list, list) and extra_list:
                             new_items = []
                             for eb in extra_list:
@@ -1902,28 +1919,43 @@ def generate_script(
                                     continue
                                 item = dict(eb)
                                 item["chapter_number"] = ch_id
+                                item.setdefault("chapter_title", entry.get("chapter_title") or pname)
+                                item.setdefault("chapter_label", entry.get("chapter_label") or f"CH {ch_id}")
+                                item.setdefault("proper_name", pname)
                                 new_items.append(item)
                             if new_items:
-                                merged = list(parsed.get("beats") or [])
-                                insert_at = len(merged)
-                                for mi, mb in enumerate(merged):
-                                    if isinstance(mb, dict) and int(mb.get("chapter_number") or mb.get("chapter") or 0) == ch_id:
+                                merged_beats = list(script.get("beats") or [])
+                                insert_at = len(merged_beats)
+                                for mi, mb in enumerate(merged_beats):
+                                    if int(mb.get("chapter_number") or 0) == ch_id:
                                         insert_at = mi + 1
-                                parsed["beats"] = merged[:insert_at] + new_items + merged[insert_at:]
-                                expanded = True
+                                updated_raw = dict(script)
+                                updated_raw["beats"] = merged_beats[:insert_at] + new_items + merged_beats[insert_at:]
+                                updated_raw.pop("validation", None)
+                                script = normalize_script(
+                                    updated_raw,
+                                    topic=topic_or_niche,
+                                    outline=outline,
+                                    expected_count=expected_count,
+                                )
+                                expanded_any = True
+                                round_changed = True
+                                added_words = sum(len(str(x.get("narration") or "").split()) for x in new_items)
                                 print(
-                                    f"Expanded truncated Section {ch_id} ('{pname}') with {len(new_items)} extra beats "
-                                    f"(was {cur_words} words, target {tgt_words}).",
+                                    f"Expanded truncated Section {ch_id} ('{pname}', round {exp_round}/2) with "
+                                    f"{len(new_items)} extra beats (+~{added_words} words; was {cur_words}, min {min_req}, target {tgt_words}).",
                                     flush=True,
                                 )
                     except Exception as exc:
-                        print(f"Section {ch_id} expansion failed ({exc}); continuing retry loop.", file=sys.stderr)
-                if expanded:
-                    try:
-                        script = normalize_script(parsed, topic=topic_or_niche, outline=outline, expected_count=expected_count)
-                        validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
-                    except Exception as exc:
-                        print(f"Re-normalization after expansion failed ({exc}).", file=sys.stderr)
+                        print(f"Section {ch_id} expansion round {exp_round}/2 failed ({exc}).", file=sys.stderr)
+                if not round_changed:
+                    break
+                validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
+                if validation["valid"]:
+                    break
+                short_sections = _find_short_sections(validation)
+            if expanded_any:
+                validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
 
         script["validation"] = validation
         last_validation = validation
