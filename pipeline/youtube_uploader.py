@@ -171,6 +171,27 @@ def build_video_status_body(
     }
 
 
+# Suppress subscriber notifications during the 7-day launch window (2026-12-28 -> 2027-01-04 WAT).
+# Override via env var NOTIFY_SUBSCRIBERS_QUIET_UNTIL (ISO-8601 timestamp or empty string to disable).
+DEFAULT_NOTIFY_QUIET_UNTIL_WAT = "2027-01-04T23:59:59+01:00"
+
+
+def should_notify_subscribers(requested: bool, now_utc: datetime | None = None) -> bool:
+    """Return False during the initial 7-day quiet window; otherwise honor `requested`."""
+    raw_until = os.getenv("NOTIFY_SUBSCRIBERS_QUIET_UNTIL", DEFAULT_NOTIFY_QUIET_UNTIL_WAT).strip()
+    if raw_until:
+        try:
+            quiet_until = datetime.fromisoformat(raw_until.replace("Z", "+00:00"))
+            if quiet_until.tzinfo is None:
+                quiet_until = quiet_until.replace(tzinfo=WAT_TZ)
+            now_wat = (now_utc or datetime.now(timezone.utc)).astimezone(WAT_TZ)
+            if now_wat <= quiet_until:
+                return False
+        except ValueError:
+            pass
+    return bool(requested)
+
+
 def upload_video_to_youtube(
     video_path: Path,
     title: str,
@@ -200,6 +221,7 @@ def upload_video_to_youtube(
             effective_publish_at = compute_wat_publish_at(publish_hour=raw_hr, video_type=resolved_vtype)
 
     status_body = build_video_status_body(privacy_status=privacy_status, publish_at=effective_publish_at)
+    effective_notify = should_notify_subscribers(bool(notify_subscribers))
 
     safe_tags = list(tags or (
         ["shorts", "space", "earth", "science", "engineering", "mystery"]
@@ -225,9 +247,12 @@ def upload_video_to_youtube(
 
     from googleapiclient.http import MediaFileUpload
     media = MediaFileUpload(str(video_path), mimetype="video/mp4", resumable=True, chunksize=8 * 1024 * 1024)
-    insert_kwargs: dict[str, Any] = {"part": "snippet,status", "body": body, "media_body": media}
-    if resolved_vtype == "long":
-        insert_kwargs["notifySubscribers"] = bool(notify_subscribers)
+    insert_kwargs: dict[str, Any] = {
+        "part": "snippet,status",
+        "body": body,
+        "media_body": media,
+        "notifySubscribers": effective_notify,
+    }
 
     request = yt.videos().insert(**insert_kwargs)
     response = None
@@ -250,13 +275,14 @@ def upload_video_to_youtube(
 
     print(
         f"[youtube_upload] Uploaded {resolved_vtype} {vid_id} | privacyStatus={final_privacy} | "
-        f"publishAt={final_publish_at or 'immediate/manual'} | url={watch_url}",
+        f"notifySubscribers={effective_notify} | publishAt={final_publish_at or 'immediate/manual'} | url={watch_url}",
         flush=True,
     )
     return {
         "videoId": vid_id,
         "videoType": resolved_vtype,
         "privacyStatus": final_privacy,
+        "notifySubscribers": effective_notify,
         "publishAt": final_publish_at,
         "watchUrl": watch_url,
         "thumbnailUploaded": thumb_uploaded,
