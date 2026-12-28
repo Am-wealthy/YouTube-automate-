@@ -41,6 +41,7 @@ from thumbnail_builder import (  # noqa: E402
     upload_thumbnail_safe,
 )
 from music_picker import build_short_music_bed  # noqa: E402
+from style_variants import pick_short_style  # noqa: E402
 
 try:
     from dotenv import load_dotenv
@@ -172,8 +173,11 @@ def _pick_default_topic() -> str:
     override = os.getenv("TOPIC_OVERRIDE", "").strip()
     if override:
         return override
-    day_idx = datetime.now(timezone.utc).timetuple().tm_yday
-    return DEFAULT_TOPICS[day_idx % len(DEFAULT_TOPICS)]
+    now = datetime.now(timezone.utc)
+    day_idx = now.timetuple().tm_yday
+    # Map the 3 daily upload runs (05:00, 10:00, 13:00 UTC = 6am, 11am, 2pm WAT) to distinct topics
+    slot_idx = 0 if now.hour < 8 else (1 if now.hour < 12 else 2)
+    return DEFAULT_TOPICS[(day_idx * 3 + slot_idx) % len(DEFAULT_TOPICS)]
 
 
 def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
@@ -349,7 +353,11 @@ def write_flow_prompts(path: Path, title: str, beats: list[dict[str, Any]]) -> N
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
-def generate_script_with_gemini(topic: str, media_dir: Path) -> dict[str, Any]:
+def generate_script_with_gemini(
+    topic: str,
+    media_dir: Path,
+    story_angle: dict[str, str] | None = None,
+) -> dict[str, Any]:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
         raise RuntimeError("GEMINI_API_KEY is required in environment.")
@@ -366,15 +374,22 @@ def generate_script_with_gemini(topic: str, media_dir: Path) -> dict[str, Any]:
         if m not in models:
             models.append(m)
 
+    angle_block = ""
+    if story_angle and story_angle.get("instruction"):
+        angle_block = (
+            f"\nSTORY STRUCTURE FOR THIS VIDEO ({story_angle.get('label', 'Unique Angle')}):\n"
+            f"- {story_angle['instruction']}\n"
+        )
+
     prompt = f"""You are a viral YouTube Shorts documentary writer covering fascinating real-world stories: animals, nature, life, history, mysteries, science, space, and engineering.
 Write ONE ultra-gripping, high-retention vertical Short about:
 "{topic}"
-
+{angle_block}
 STRICT RULES:
 1. Return ONLY valid JSON (no markdown fences, no commentary).
 2. Produce EXACTLY 6 fast-paced beats that build curiosity and keep viewers watching until the final twist/payoff.
 3. Total spoken duration MUST be between 34 and 50 seconds (~95 to 128 spoken words total; 15-22 words per beat).
-4. Beat 1 MUST open with an irresistible hook that makes scrolling impossible.
+4. Beat 1 MUST open with an irresistible hook that makes scrolling impossible (vary phrasing — never use repetitive cliches).
 5. Beat 6 MUST deliver a satisfying mind-blowing reveal or payoff (and loop nicely back into Beat 1 if natural).
 6. "anchorPhrase" MUST be an exact 2-4 word substring copied from that beat's narration.
 7. "badgeLabel" MUST be a short natural label matching the story type (e.g. "FACT 1", "CLUE 2", "SECRET 3", "STAGE 4", or "ATTEMPT 1" only for engineering attempts).
@@ -684,6 +699,8 @@ def synthesize_beats_voiceover(
     voice_out: Path,
     voice: str = DEFAULT_VOICE,
     skip_tts: bool = False,
+    rate: str = "+10%",
+    pitch: str = "-2Hz",
 ) -> list[dict[str, Any]]:
     """Synthesize per-beat narration into one voice.mp3 and lock beat durationSec strictly to 30-58s."""
     voice_out.parent.mkdir(parents=True, exist_ok=True)
@@ -725,7 +742,7 @@ def synthesize_beats_voiceover(
                     continue
                 for attempt in range(1, 3):
                     try:
-                        words_for_beat = asyncio.run(asyncio.wait_for(_tts_edge(b["narration"], part_mp3, cand_v), timeout=18))
+                        words_for_beat = asyncio.run(asyncio.wait_for(_tts_edge(b["narration"], part_mp3, cand_v, rate=rate, pitch=pitch), timeout=18))
                         active_voice = cand_v
                         synthesized = True
                         break
@@ -862,82 +879,22 @@ def validate_and_repair_manifest(out_dir: Path) -> dict[str, Any]:
 def upload_short_to_youtube(
     video_path: Path,
     title: str,
-    privacy: str = "unlisted",
+    privacy: str = "private",
     description: str = "",
     thumbnail_path: Path | None = None,
 ) -> dict[str, Any]:
-    from google.auth.transport.requests import Request
-    from google.oauth2.credentials import Credentials
-    from googleapiclient.discovery import build
-    from googleapiclient.http import MediaFileUpload
-
-    scopes = ["https://www.googleapis.com/auth/youtube.upload"]
-    token_raw = os.getenv("YOUTUBE_TOKEN_JSON", "").strip()
-    if token_raw:
-        info = json.loads(token_raw)
-        if not isinstance(info, dict):
-            raise RuntimeError("YOUTUBE_TOKEN_JSON must be a JSON object.")
-        if info.get("refresh_token") and info.get("client_id") and info.get("client_secret"):
-            creds = Credentials.from_authorized_user_info(info, scopes=scopes)
-        else:
-            creds = Credentials(
-                token=info.get("token"),
-                refresh_token=info.get("refresh_token"),
-                token_uri=info.get("token_uri") or "https://oauth2.googleapis.com/token",
-                client_id=info.get("client_id"),
-                client_secret=info.get("client_secret"),
-                scopes=scopes,
-            )
-        if not creds.valid and creds.refresh_token:
-            creds.refresh(Request())
-    else:
-        client_id = os.getenv("YOUTUBE_CLIENT_ID", "").strip()
-        client_secret = os.getenv("YOUTUBE_CLIENT_SECRET", "").strip()
-        refresh_token = os.getenv("YOUTUBE_REFRESH_TOKEN", "").strip()
-        if not (client_id and client_secret and refresh_token):
-            raise RuntimeError(
-                "Provide YOUTUBE_TOKEN_JSON or YOUTUBE_CLIENT_ID + YOUTUBE_CLIENT_SECRET + YOUTUBE_REFRESH_TOKEN for upload."
-            )
-        creds = Credentials(
-            token=None,
-            refresh_token=refresh_token,
-            token_uri="https://oauth2.googleapis.com/token",
-            client_id=client_id,
-            client_secret=client_secret,
-            scopes=scopes,
-        )
-        creds.refresh(Request())
+    from youtube_uploader import upload_video_to_youtube
 
     final_desc = (description or "").strip() or build_engaging_short_description(title)
-    youtube = build("youtube", "v3", credentials=creds)
-    body = {
-        "snippet": {
-            "title": title[:100],
-            "description": final_desc[:5000],
-            "tags": ["shorts", "space", "earth", "science", "engineering", "mystery"],
-            "categoryId": "27",
-        },
-        "status": {
-            "privacyStatus": privacy if privacy in ("unlisted", "private", "public") else "unlisted",
-            "selfDeclaredMadeForKids": False,
-        },
-    }
-    media = MediaFileUpload(str(video_path), mimetype="video/mp4", resumable=True, chunksize=8 * 1024 * 1024)
-    req = youtube.videos().insert(part="snippet,status", body=body, media_body=media)
-    resp = None
-    while resp is None:
-        _, resp = req.next_chunk()
-    vid_id = resp.get("id")
-    thumb_uploaded = False
-    if vid_id and thumbnail_path is not None and thumbnail_path.is_file():
-        thumb_uploaded = upload_thumbnail_safe(youtube, vid_id, thumbnail_path)
-        log(f"Custom Short thumbnail upload for {vid_id}: {'OK' if thumb_uploaded else 'skipped/restricted'}")
-    return {
-        "videoId": vid_id,
-        "privacyStatus": resp.get("status", {}).get("privacyStatus", privacy),
-        "watchUrl": f"https://www.youtube.com/shorts/{vid_id}" if vid_id else "",
-        "thumbnailUploaded": thumb_uploaded,
-    }
+    return upload_video_to_youtube(
+        video_path=video_path,
+        title=title,
+        description=final_desc,
+        video_type="short",
+        privacy_status=privacy,
+        publish_hour=os.getenv("PUBLISH_HOUR", ""),
+        thumbnail_path=thumbnail_path,
+    )
 
 
 def main() -> int:
@@ -966,13 +923,15 @@ def main() -> int:
         thumb_path = out_dir / "out" / "thumbnail.jpg"
         if not thumb_path.is_file():
             try:
+                fb_style = pick_short_style(title, persist=False)
                 generate_cosmic_thumbnail(
                     title=title,
                     out_path=thumb_path,
                     width=1080,
                     height=1920,
-                    kicker="EARTH & SPACE",
+                    kicker=fb_style["thumbnail"]["kicker"],
                     allow_network=True,
+                    style_variant=fb_style["thumbnail"],
                 )
             except Exception as exc:
                 log(f"Warning: Short thumbnail generation skipped ({exc}).")
@@ -981,6 +940,15 @@ def main() -> int:
         desc = desc_path.read_text(encoding="utf-8") if desc_path.is_file() else build_engaging_short_description(title, manifest.get("beats"))
         res = upload_short_to_youtube(mp4, title=title, privacy=args.privacy, description=desc, thumbnail_path=thumb_path)
         log(f"Uploaded Short -> {res}")
+        summary_path = os.getenv("GITHUB_STEP_SUMMARY", "").strip()
+        if summary_path:
+            with open(summary_path, "a", encoding="utf-8") as fh:
+                fh.write("## YouTube Short Upload\n")
+                fh.write(f"- **Title:** {title}\n")
+                fh.write(f"- **URL:** {res.get('watchUrl') or 'N/A'}\n")
+                fh.write(f"- **Privacy Status:** `{res.get('privacyStatus')}`\n")
+                fh.write(f"- **Scheduled Publish (WAT):** `{res.get('publishAt') or 'manual'}`\n")
+                fh.write(f"- **Custom Thumbnail:** {'Uploaded' if res.get('thumbnailUploaded') else 'Skipped/Restricted'}\n")
         return 0
 
     if args.validate_only:
@@ -992,18 +960,33 @@ def main() -> int:
     ensure_fallback_image(out_dir)
 
     topic = args.topic.strip() or _pick_default_topic()
-    plan = build_sample_plan(topic, media_dir) if args.sample else generate_script_with_gemini(topic, media_dir)
+    style_bundle = pick_short_style(topic, persist=not args.sample)
+    chosen_voice = args.voice if os.getenv("EDGE_TTS_VOICE", "").strip() else style_bundle["voice"]["name"]
+    chosen_rate = style_bundle["voice"]["rate"]
+    chosen_pitch = style_bundle["voice"]["pitch"]
+    log(
+        f"Style variant selected: theme={style_bundle['visual']['id']}, "
+        f"thumb={style_bundle['thumbnail']['id']} ({style_bundle['thumbnail']['kicker']}), "
+        f"angle={style_bundle['storyAngle']['id']}, voice={chosen_voice} ({chosen_rate}/{chosen_pitch})"
+    )
+    plan = (
+        build_sample_plan(topic, media_dir)
+        if args.sample
+        else generate_script_with_gemini(topic, media_dir, story_angle=style_bundle["storyAngle"])
+    )
 
     log("Synthesizing SFX pack & topic-matched music bed...")
     synthesize_sfx_pack(out_dir / "public" / "sfx")
     synthesize_ambient_music(out_dir / "public" / "audio" / "music.mp3", duration_sec=64.0, topic=plan["title"])
 
-    log(f"Synthesizing voiceover ({len(plan['beats'])} beats, voice={args.voice})...")
+    log(f"Synthesizing voiceover ({len(plan['beats'])} beats, voice={chosen_voice}, rate={chosen_rate})...")
     beats = synthesize_beats_voiceover(
         plan["beats"],
         out_dir / "public" / "audio" / "voice.mp3",
-        voice=args.voice,
+        voice=chosen_voice,
         skip_tts=args.skip_tts,
+        rate=chosen_rate,
+        pitch=chosen_pitch,
     )
 
     if not args.sample and not args.no_auto_media:
@@ -1039,6 +1022,8 @@ def main() -> int:
         "title": plan["title"],
         "voiceUrl": "public/audio/voice.mp3",
         "musicUrl": "public/audio/music.mp3",
+        "visualStyle": style_bundle["visual"],
+        "styleId": style_bundle["id"],
         "beats": beats,
     }
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1048,7 +1033,10 @@ def main() -> int:
     write_flow_prompts(flow_prompts_path, manifest["title"], beats)
 
     desc_path = out_dir / "description.txt"
-    desc_path.write_text(build_engaging_short_description(manifest["title"], beats) + "\n", encoding="utf-8")
+    desc_path.write_text(
+        build_engaging_short_description(manifest["title"], beats, desc_seed=style_bundle["descVariantIndex"]) + "\n",
+        encoding="utf-8",
+    )
 
     thumb_path = out_dir / "out" / "thumbnail.jpg"
     try:
@@ -1057,10 +1045,11 @@ def main() -> int:
             out_path=thumb_path,
             width=1080,
             height=1920,
-            kicker="EARTH & SPACE",
+            kicker=style_bundle["thumbnail"]["kicker"],
             allow_network=not args.sample,
+            style_variant=style_bundle["thumbnail"],
         )
-        log(f"Generated cosmic Short thumbnail -> {thumb_path} ({thumb_path.stat().st_size} bytes)")
+        log(f"Generated Short thumbnail ({style_bundle['thumbnail']['id']}) -> {thumb_path} ({thumb_path.stat().st_size} bytes)")
     except Exception as exc:
         log(f"Warning: Short thumbnail generation skipped ({exc}).")
 

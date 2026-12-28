@@ -390,11 +390,21 @@ def _compose_with_pillow(
     width: int,
     height: int,
     kicker: str,
+    style_variant: dict[str, Any] | None = None,
 ) -> bool:
     try:
         from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
     except ImportError:
         return False
+
+    sv = style_variant or {}
+    badge_bg = tuple(sv.get("badgeBg") or (220, 38, 38, 245))
+    badge_fg = tuple(sv.get("badgeFg") or (255, 255, 255, 255))
+    line_primary = tuple(sv.get("linePrimary") or (255, 255, 255, 255))
+    line_accent = tuple(sv.get("lineAccent") or (250, 204, 21, 255))
+    show_accent_bar = bool(sv.get("accentBar", False))
+    is_vertical = height > width
+    layout = str(sv.get("layoutShort") if is_vertical else sv.get("layoutLong") or ("bottom_band" if is_vertical else "left_scrim"))
 
     if raw_bytes:
         try:
@@ -410,48 +420,73 @@ def _compose_with_pillow(
             _render_procedural_space_bg(fb, width, height)
             base = Image.open(fb).convert("RGB")
 
-    # Center-crop & resize cleanly to exact YouTube aspect ratio
-    canvas = ImageOps.fit(base, (width, height), method=Image.Resampling.LANCZOS, centering=(0.5, 0.45))
+    # Vary crop centering slightly per layout so focal subject sits opposite the text
+    centering = (0.35, 0.45) if layout == "right_scrim" else ((0.65, 0.45) if layout == "left_scrim" else (0.5, 0.42))
+    canvas = ImageOps.fit(base, (width, height), method=Image.Resampling.LANCZOS, centering=centering)
 
-    # Dramatic high-contrast cosmic color polish
     canvas = ImageEnhance.Contrast(canvas).enhance(1.24)
-    canvas = ImageEnhance.Color(canvas).enhance(1.28)
+    canvas = ImageEnhance.Color(canvas).enhance(1.26)
     canvas = ImageEnhance.Sharpness(canvas).enhance(1.18)
 
-    # Edge-focused dark gradient scrim so bold hook text pops cleanly without hiding the cosmic scene
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     od = ImageDraw.Draw(overlay)
-    is_vertical = height > width
     if is_vertical:
-        # Bottom-focused dark scrim + light top framing for 9:16 Shorts cover
-        for y in range(height):
-            t = y / max(1, height - 1)
-            if t < 0.16:
-                alpha = int(120 * (1 - t / 0.16) ** 1.4)
-            elif t > 0.50:
-                alpha = int(205 * ((t - 0.50) / 0.50) ** 1.25)
-            else:
-                alpha = 0
-            if alpha > 0:
-                od.line([(0, y), (width, y)], fill=(4, 6, 14, alpha))
+        if layout == "top_hero":
+            for y in range(height):
+                t = y / max(1, height - 1)
+                if t < 0.48:
+                    alpha = int(205 * (1 - t / 0.48) ** 1.2)
+                    od.line([(0, y), (width, y)], fill=(4, 6, 14, alpha))
+                elif t > 0.84:
+                    alpha = int(120 * ((t - 0.84) / 0.16) ** 1.4)
+                    od.line([(0, y), (width, y)], fill=(4, 6, 14, alpha))
+        elif layout == "center_punch":
+            for y in range(height):
+                t = y / max(1, height - 1)
+                dist = abs(t - 0.50)
+                if dist < 0.34:
+                    alpha = int(175 * (1 - dist / 0.34) ** 1.3)
+                    od.line([(0, y), (width, y)], fill=(4, 6, 14, alpha))
+        else:
+            for y in range(height):
+                t = y / max(1, height - 1)
+                if t < 0.16:
+                    alpha = int(120 * (1 - t / 0.16) ** 1.4)
+                elif t > 0.48:
+                    alpha = int(210 * ((t - 0.48) / 0.52) ** 1.25)
+                else:
+                    alpha = 0
+                if alpha > 0:
+                    od.line([(0, y), (width, y)], fill=(4, 6, 14, alpha))
     else:
-        # Left + bottom dramatic scrim for 16:9 long-form thumbnails (planet/rock shines on right!)
-        for x in range(width):
-            t = x / max(1, width - 1)
-            if t < 0.62:
-                alpha = int(175 * (1 - t / 0.62) ** 1.35)
-                od.line([(x, 0), (x, height)], fill=(4, 6, 14, alpha))
-        for y in range(int(height * 0.55), height):
-            t = (y - height * 0.55) / max(1, height * 0.45)
-            alpha = int(140 * (t ** 1.4))
-            od.line([(0, y), (width, y)], fill=(4, 6, 14, alpha))
+        if layout == "right_scrim":
+            for x in range(width):
+                t = x / max(1, width - 1)
+                if t > 0.38:
+                    alpha = int(185 * ((t - 0.38) / 0.62) ** 1.3)
+                    od.line([(x, 0), (x, height)], fill=(4, 6, 14, alpha))
+        elif layout == "bottom_cinematic":
+            for y in range(height):
+                t = y / max(1, height - 1)
+                if t > 0.36:
+                    alpha = int(215 * ((t - 0.36) / 0.64) ** 1.2)
+                    od.line([(0, y), (width, y)], fill=(4, 6, 14, alpha))
+        else:
+            for x in range(width):
+                t = x / max(1, width - 1)
+                if t < 0.62:
+                    alpha = int(180 * (1 - t / 0.62) ** 1.35)
+                    od.line([(x, 0), (x, height)], fill=(4, 6, 14, alpha))
+            for y in range(int(height * 0.55), height):
+                t = (y - height * 0.55) / max(1, height * 0.45)
+                alpha = int(140 * (t ** 1.4))
+                od.line([(0, y), (width, y)], fill=(4, 6, 14, alpha))
 
     canvas = Image.alpha_composite(canvas.convert("RGBA"), overlay)
 
-    # Typography
     font_path = _find_bold_font()
-    title_size = int(round((width if is_vertical else height) * (0.115 if is_vertical else 0.155)))
-    kicker_size = max(24, int(round(title_size * 0.31)))
+    title_size = int(round((width if is_vertical else height) * (0.115 if is_vertical else 0.15)))
+    kicker_size = max(24, int(round(title_size * 0.30)))
     if font_path:
         title_font = ImageFont.truetype(font_path, title_size)
         kicker_font = ImageFont.truetype(font_path, kicker_size)
@@ -459,20 +494,21 @@ def _compose_with_pillow(
         title_font = ImageFont.load_default()
         kicker_font = ImageFont.load_default()
 
-    max_chars = 12 if is_vertical else 13
+    max_chars = 12 if is_vertical else (18 if layout == "bottom_cinematic" else 13)
     lines = _wrap_hook_lines(hook_text, max_chars=max_chars)
-    draw = ImageDraw.Draw(canvas)
-
-    # Position text block
     pad_x = int(round(width * 0.065))
     line_gap = int(round(title_size * 1.12))
     block_h = len(lines) * line_gap
     if is_vertical:
-        start_y = int(round(height * 0.66)) - block_h // 2
+        if layout == "top_hero":
+            start_y = int(round(height * 0.25)) - block_h // 2
+        elif layout == "center_punch":
+            start_y = int(round(height * 0.50)) - block_h // 2
+        else:
+            start_y = int(round(height * 0.67)) - block_h // 2
     else:
-        start_y = int(round(height * 0.54)) - block_h // 2
+        start_y = (int(round(height * 0.72)) if layout == "bottom_cinematic" else int(round(height * 0.54))) - block_h // 2
 
-    # Draw soft drop shadow layer underneath, then crisp badge + outlined hook text once on top
     stroke_w = max(5, int(round(title_size * 0.085)))
     shadow_layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow_layer)
@@ -481,24 +517,43 @@ def _compose_with_pillow(
     badge_text = kicker.upper()[:22]
     bb = measure.textbbox((0, 0), badge_text, font=kicker_font)
     bw, bh = bb[2] - bb[0], bb[3] - bb[1]
-    bx = (width - bw) // 2 - 22 if is_vertical else pad_x
-    by = max(40, start_y - bh - 46)
+    if is_vertical or layout == "bottom_cinematic":
+        bx = (width - bw) // 2 - 22
+    elif layout == "right_scrim":
+        bx = width - pad_x - bw - 44
+    else:
+        bx = pad_x
+    by = max(44, start_y - bh - 46)
 
     positioned_lines: list[tuple[int, int, str, tuple[int, int, int, int]]] = []
     for idx, line in enumerate(lines):
         lb = measure.textbbox((0, 0), line, font=title_font, stroke_width=stroke_w)
         lw = lb[2] - lb[0]
-        tx = (width - lw) // 2 if is_vertical else pad_x
+        if is_vertical or layout == "bottom_cinematic":
+            tx = (width - lw) // 2
+        elif layout == "right_scrim":
+            tx = width - pad_x - lw
+        else:
+            tx = pad_x
         ty = start_y + idx * line_gap
-        fill_color = (250, 204, 21, 255) if (len(lines) >= 2 and idx == len(lines) - 1) else (255, 255, 255, 255)
+        fill_color = line_accent if (len(lines) >= 2 and idx == len(lines) - 1) else line_primary
         sd.text((tx + 6, ty + 8), line, font=title_font, fill=(0, 0, 0, 220))
         positioned_lines.append((tx, ty, line, fill_color))
 
     shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=8))
     final_img = Image.alpha_composite(canvas, shadow_layer)
     fd = ImageDraw.Draw(final_img)
-    fd.rounded_rectangle([bx, by, bx + bw + 44, by + bh + 22], radius=10, fill=(220, 38, 38, 245))
-    fd.text((bx + 22, by + 9 - bb[1]), badge_text, font=kicker_font, fill=(255, 255, 255, 255))
+    if show_accent_bar:
+        if layout == "right_scrim" and not is_vertical:
+            fd.rectangle([width - 14, 0, width, height], fill=badge_bg)
+        elif layout == "bottom_cinematic" and not is_vertical:
+            fd.rectangle([0, height - 14, width, height], fill=badge_bg)
+        elif is_vertical:
+            fd.rectangle([0, 0, width, 16], fill=badge_bg)
+        else:
+            fd.rectangle([0, 0, 14, height], fill=badge_bg)
+    fd.rounded_rectangle([bx, by, bx + bw + 44, by + bh + 22], radius=8 if show_accent_bar else 18, fill=badge_bg)
+    fd.text((bx + 22, by + 9 - bb[1]), badge_text, font=kicker_font, fill=badge_fg)
     for tx, ty, line, fill_color in positioned_lines:
         fd.text(
             (tx, ty),
@@ -525,8 +580,16 @@ def _compose_with_ffmpeg(
     width: int,
     height: int,
     kicker: str,
+    style_variant: dict[str, Any] | None = None,
 ) -> bool:
     """Pure FFmpeg fallback composite when Pillow is not installed."""
+    sv = style_variant or {}
+    badge_hex = str(sv.get("badgeHex") or "#dc2626")
+    accent_hex = str(sv.get("accentHex") or "#facc15")
+    is_vertical = height > width
+    layout = str(sv.get("layoutShort") if is_vertical else sv.get("layoutLong") or ("bottom_band" if is_vertical else "left_scrim"))
+    show_bar = bool(sv.get("accentBar", False))
+
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
         bg_path = Path(td) / "bg.jpg"
@@ -536,17 +599,25 @@ def _compose_with_ffmpeg(
             _render_procedural_space_bg(bg_path, width, height)
 
         font_path = _find_bold_font()
-        is_vertical = height > width
         title_size = int(round((width if is_vertical else height) * (0.10 if is_vertical else 0.135)))
         kicker_size = max(22, int(round(title_size * 0.34)))
-        lines = _wrap_hook_lines(hook_text, max_chars=12 if is_vertical else 14)
+        lines = _wrap_hook_lines(hook_text, max_chars=12 if is_vertical else (18 if layout == "bottom_cinematic" else 14))
 
         vf_parts = [
             f"scale={width}:{height}:force_original_aspect_ratio=increase",
             f"crop={width}:{height}",
-            "eq=contrast=1.22:saturation=1.28:brightness=-0.03",
+            "eq=contrast=1.22:saturation=1.26:brightness=-0.03",
             "vignette=angle=PI/3.4",
         ]
+        if show_bar:
+            if layout == "right_scrim" and not is_vertical:
+                vf_parts.append(f"drawbox=x={width - 14}:y=0:w=14:h={height}:color={badge_hex}@0.95:t=fill")
+            elif layout == "bottom_cinematic" and not is_vertical:
+                vf_parts.append(f"drawbox=x=0:y={height - 14}:w={width}:h=14:color={badge_hex}@0.95:t=fill")
+            elif is_vertical:
+                vf_parts.append(f"drawbox=x=0:y=0:w={width}:h=16:color={badge_hex}@0.95:t=fill")
+            else:
+                vf_parts.append(f"drawbox=x=0:y=0:w=14:h={height}:color={badge_hex}@0.95:t=fill")
 
         def _esc_txt(s: str) -> str:
             return s.replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace("%", "\\%")
@@ -554,24 +625,33 @@ def _compose_with_ffmpeg(
         font_arg = f":fontfile='{font_path}'" if font_path else ""
         pad_x = int(width * 0.065)
         line_gap = int(title_size * 1.15)
-        start_y = int(height * (0.64 if is_vertical else 0.38))
+        if is_vertical:
+            start_y = int(height * (0.24 if layout == "top_hero" else (0.48 if layout == "center_punch" else 0.65)))
+            tx_expr = "(w-text_w)/2"
+        elif layout == "right_scrim":
+            start_y = int(height * 0.38)
+            tx_expr = f"w-text_w-{pad_x}"
+        elif layout == "bottom_cinematic":
+            start_y = int(height * 0.60)
+            tx_expr = "(w-text_w)/2"
+        else:
+            start_y = int(height * 0.38)
+            tx_expr = str(pad_x)
 
-        badge_x = f"(w-text_w)/2" if is_vertical else str(pad_x)
         vf_parts.append(
             f"drawtext=text='{_esc_txt(kicker.upper()[:22])}'{font_arg}"
             f":fontsize={kicker_size}:fontcolor=white"
-            f":box=1:boxcolor=#dc2626@0.95:boxborderw=14"
-            f":x={badge_x}:y={max(36, start_y - kicker_size - 48)}"
+            f":box=1:boxcolor={badge_hex}@0.95:boxborderw=14"
+            f":x={tx_expr}:y={max(36, start_y - kicker_size - 48)}"
         )
 
         for idx, ln in enumerate(lines):
-            color = "#facc15" if (len(lines) >= 2 and idx == len(lines) - 1) else "white"
-            tx = "(w-text_w)/2" if is_vertical else str(pad_x)
+            color = accent_hex if (len(lines) >= 2 and idx == len(lines) - 1) else "white"
             vf_parts.append(
                 f"drawtext=text='{_esc_txt(ln)}'{font_arg}"
                 f":fontsize={title_size}:fontcolor={color}"
                 f":borderw=6:bordercolor=black@0.96:shadowcolor=black@0.8:shadowx=5:shadowy=6"
-                f":x={tx}:y={start_y + idx * line_gap}"
+                f":x={tx_expr}:y={start_y + idx * line_gap}"
             )
 
         subprocess.run(
@@ -591,15 +671,22 @@ def generate_cosmic_thumbnail(
     out_path: Path,
     width: int = 1280,
     height: int = 720,
-    kicker: str = "EARTH & SPACE",
+    kicker: str = "",
     allow_network: bool = True,
+    style_variant: dict[str, Any] | None = None,
 ) -> Path:
-    """Create a dramatic Earth/space-rock/planet/chaos JPEG thumbnail strictly <= 2 MB."""
+    """Create a distinct high-CTR JPEG thumbnail strictly <= 2 MB using rotating layouts and palettes."""
+    sv = dict(style_variant or {})
+    seed_i = int(hashlib.sha256(str(title).encode("utf-8", errors="ignore")).hexdigest()[:8], 16)
+    resolved_kicker = str(kicker or sv.get("kicker") or "HIDDEN TRUTH").strip()
+    if not sv:
+        from style_variants import THUMB_VARIANTS
+        sv = dict(THUMB_VARIANTS[seed_i % len(THUMB_VARIANTS)])
     hook_text = _extract_hook_words(title, max_words=4)
     raw_bytes = fetch_dramatic_space_background(title, width=width, height=height) if allow_network else None
-    ok = _compose_with_pillow(raw_bytes, out_path, hook_text, width, height, kicker)
+    ok = _compose_with_pillow(raw_bytes, out_path, hook_text, width, height, resolved_kicker, style_variant=sv)
     if not ok:
-        _compose_with_ffmpeg(raw_bytes, out_path, hook_text, width, height, kicker)
+        _compose_with_ffmpeg(raw_bytes, out_path, hook_text, width, height, resolved_kicker, style_variant=sv)
     if not out_path.is_file():
         raise RuntimeError(f"Thumbnail generation failed for: {out_path}")
     return out_path
@@ -629,30 +716,55 @@ def upload_thumbnail_safe(youtube_client: Any, video_id: str, thumbnail_path: Pa
         return False
 
 
+_LONG_INTROS = (
+    "In this deep-dive documentary, we investigate the hidden forces, extreme places, and real clues behind this story.",
+    "From remote landscapes to unanswered scientific records, here is the full story most people never hear.",
+    "Every detail in this film points back to a stranger reality than the textbook version. Watch closely.",
+    "We traced the evidence, history, and real-world footage behind one of the most fascinating subjects on Earth.",
+    "Some mysteries survive centuries because nobody looks in the right place. Tonight, we do.",
+)
+_LONG_CTAS = (
+    "Which chapter surprised you the most? Let us know in the comments.",
+    "Have you ever visited or heard of any of these? Share your thoughts below.",
+    "Which part would you want us to investigate deeper next?",
+    "Drop a comment with the moment that caught you off guard.",
+)
+_SHORT_CTAS = (
+    "Which part surprised you the most? Comment below.",
+    "Did you already know this, or was that a twist? Tell us below.",
+    "Wait—what topic should we uncover next? Drop it in the comments.",
+    "Would you have guessed the ending before the last second?",
+    "Rewatch the opening knowing how it ends.",
+)
+
+
 def build_engaging_long_description(
     title: str,
     hook: str,
     chapter_timestamps: list[dict[str, Any]],
     asset_credits: list[dict[str, Any]] | None = None,
     tags: list[str] | None = None,
+    desc_seed: int | None = None,
 ) -> str:
-    """Create a punchy, curiosity-driven long-form YouTube description with chapters, CTA & credits."""
-    clean_hook = str(hook or "").strip() or f"Some places and cosmic events defy everything we thought we knew about our planet."
+    """Create a varied, curiosity-driven long-form YouTube description with chapters, CTA & credits."""
+    clean_hook = str(hook or "").strip() or "Some places and cosmic events defy everything we thought we knew about our planet."
     clean_title = re.sub(r"#\w+", "", str(title or "")).strip()
+    seed = desc_seed if desc_seed is not None else int(hashlib.sha256(clean_title.encode("utf-8", errors="ignore")).hexdigest()[:8], 16)
+    intro_line = _LONG_INTROS[seed % len(_LONG_INTROS)]
+    cta_line = _LONG_CTAS[(seed // 3) % len(_LONG_CTAS)]
 
     lines: list[str] = [
-        f"🔥 {clean_title}" if clean_title else "🔥 Inside the strangest mysteries on Earth and beyond.",
+        clean_title or "Inside the strangest mysteries on Earth and beyond.",
         "",
         clean_hook,
         "",
-        "In this deep-dive documentary, we uncover the hidden forces, extreme environments, and unanswered mysteries shaping our world and the cosmos around it.",
+        intro_line,
         "",
-        "👇 Which moment shocked you the most? Drop your thoughts in the comments!",
-        "🔔 Subscribe for daily deep dives into Earth mysteries, space phenomena, and forgotten history.",
+        cta_line,
     ]
 
     if chapter_timestamps:
-        lines.extend(["", "⏱️ CHAPTERS:"])
+        lines.extend(["", "CHAPTERS:"])
         lines.extend(f"{c['timestamp']} {c['chapter_title']}" for c in chapter_timestamps)
 
     if asset_credits:
@@ -670,31 +782,55 @@ def build_engaging_long_description(
             if len(seen_c) >= 25:
                 break
 
-    hash_tags = ["#documentary", "#earth", "#space", "#science", "#mystery", "#cosmos"]
+    hash_tags = ["#documentary"]
     for t in (tags or []):
         slug = re.sub(r"[^a-zA-Z0-9]", "", str(t or "")).lower()
-        if slug and f"#{slug}" not in hash_tags and len(hash_tags) < 10:
+        if slug and f"#{slug}" not in hash_tags and len(hash_tags) < 8:
             hash_tags.append(f"#{slug}")
+    for extra in ("#earth", "#science", "#mystery", "#history", "#nature"):
+        if extra not in hash_tags and len(hash_tags) < 8:
+            hash_tags.append(extra)
     lines.extend(["", " ".join(hash_tags)])
     return "\n".join(lines).strip()[:5000]
 
 
-def build_engaging_short_description(title: str, beats: list[dict[str, Any]] | None = None) -> str:
-    """Create a punchy, high-retention YouTube Shorts description that encourages replays and comments."""
+def build_engaging_short_description(
+    title: str,
+    beats: list[dict[str, Any]] | None = None,
+    desc_seed: int | None = None,
+) -> str:
+    """Create a varied, high-retention YouTube Shorts description matching the specific video topic."""
     clean_title = re.sub(r"#\w+", "", str(title or "")).strip()
+    seed = desc_seed if desc_seed is not None else int(hashlib.sha256(clean_title.encode("utf-8", errors="ignore")).hexdigest()[:8], 16)
     teaser = ""
     if beats:
         first_line = str(beats[0].get("narration") or "").strip()
         if first_line:
             teaser = first_line
+    cta_line = _SHORT_CTAS[seed % len(_SHORT_CTAS)]
+
+    # Build topic-relevant hashtags rather than the exact same static string every upload
+    topic_words = [
+        re.sub(r"[^a-zA-Z0-9]", "", w).lower()
+        for w in clean_title.split()
+        if len(w) >= 4 and w.lower() not in STOP_WORDS
+    ]
+    tags = ["#shorts"]
+    for w in topic_words:
+        tag = f"#{w}"
+        if tag not in tags and len(tags) < 6:
+            tags.append(tag)
+    for fallback_tag in ("#facts", "#science", "#mystery", "#nature"):
+        if fallback_tag not in tags and len(tags) < 6:
+            tags.append(fallback_tag)
+
     lines = [
-        f"🚨 {clean_title}" if clean_title else "🚨 Wait until the final attempt...",
+        clean_title or "Wait until the final second...",
         "",
-        teaser or "Watch how every early attempt breaks down until one surprising twist changes everything.",
+        teaser or "Watch closely as the story unfolds to a surprising reveal.",
         "",
-        "⚡ Which attempt would you have tried first? Comment below!",
-        "🔔 Follow for daily bite-sized stories on Earth, space, science & engineering.",
+        cta_line,
         "",
-        "#shorts #space #earth #science #engineering #mystery",
+        " ".join(tags),
     ]
     return "\n".join(lines).strip()[:5000]

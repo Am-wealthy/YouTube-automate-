@@ -29,7 +29,12 @@ from typing import Any, Callable
 
 import requests
 
-from media_fetcher import MediaFallbackState, resolve_ai_fallback
+from media_fetcher import (
+    MediaFallbackState,
+    fetch_cloudflare_image,
+    has_cloudflare_configured,
+    resolve_ai_fallback,
+)
 
 SHORT_W = 1080
 SHORT_H = 1920
@@ -567,14 +572,18 @@ def _materialize_candidate(ctx: ShortMediaContext, cand: dict[str, Any], beat_id
     return "image", f"public/media/{dest.name}", cand["provider"]
 
 
-def _try_ai_image(ctx: ShortMediaContext, prompt: str, beat_idx: int) -> tuple[str, str, str] | None:
-    """Generate a tailored vertical 9:16 image via Cloudflare Workers AI -> FluxNote -> Pollinations."""
+def _try_ai_image(ctx: ShortMediaContext, prompt: str, beat_idx: int, cloudflare_only: bool = False) -> tuple[str, str, str] | None:
+    """Generate a tailored vertical 9:16 B-roll image via Cloudflare Workers AI (or FluxNote -> Pollinations)."""
     full_prompt = (
         f"Vertical 9:16 ultra-sharp photorealistic documentary photography: {prompt.strip()}. "
         "Dramatic natural lighting, rich depth of field, crystal-clear single subject, "
         "zero text, zero watermarks, zero logos."
     )
-    hit = resolve_ai_fallback(prompt=full_prompt, aspect_ratio="9:16", state=ctx.ai_state)
+    hit = (
+        fetch_cloudflare_image(prompt=full_prompt, aspect_ratio="9:16", state=ctx.ai_state)
+        if cloudflare_only
+        else resolve_ai_fallback(prompt=full_prompt, aspect_ratio="9:16", state=ctx.ai_state)
+    )
     if not hit:
         return None
     src_path = Path(hit["path"])
@@ -674,13 +683,13 @@ def resolve_beat_media(
             if hit is not None:
                 return hit
 
-    # 3. If beat explicitly asks for AI (unseen historical/deep-sea/cosmic scene with no matching stock video),
-    # generate a crisp 9:16 Cloudflare Workers AI / FluxNote / Pollinations image.
-    if pref == "ai":
-        ai_hit = _try_ai_image(ctx, ai_prompt, beat_idx)
-        if ai_hit is not None:
-            ctx.log(f"  [Beat {beat_idx}] Generated {ai_hit[2]} AI image -> {ai_hit[1]}")
-            return ai_hit
+    # 3. When stock video APIs (Coverr, Pexels, Pixabay) don't have a matching video,
+    # generate exact custom 9:16 B-roll with Cloudflare Workers AI first (if configured).
+    if has_cloudflare_configured() and not ctx.ai_state.cloudflare_disabled:
+        cf_hit = _try_ai_image(ctx, ai_prompt, beat_idx, cloudflare_only=True)
+        if cf_hit is not None:
+            ctx.log(f"  [Beat {beat_idx}] No stock video match -> generated Cloudflare Workers AI B-roll -> {cf_hit[1]}")
+            return cf_hit
 
     # 4. Curated high-res photo sources (Wikimedia Commons, NASA Images, Pexels, Pixabay)
     for q in queries[:2]:

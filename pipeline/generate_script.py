@@ -1251,8 +1251,14 @@ def generate_outline(
 ) -> list[dict[str, Any]]:
     """Stage 1: Lock a strict entity outline JSON BEFORE writing any narration."""
     target_n = expected_count if expected_count is not None else 5
+    from style_variants import pick_long_style
+    story_angle = pick_long_style(topic_or_niche, persist=False)["storyAngle"]
+    angle_note = (
+        f"Narrative Angle For This Film ({story_angle['label']}): {story_angle['instruction']}\n"
+    )
     base_prompt = (
         f"Topic / Niche: {topic_or_niche}\n"
+        f"{angle_note}"
         f"Create a locked outline with EXACTLY {target_n} distinct, real-world named entries "
         "(id, proper_name, country_or_region, coordinates_or_context, search_queries [2-3 concrete geographic queries], "
         "target_words [160-220], chapter_label, chapter_title, core_hazard_or_subject).\n"

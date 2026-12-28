@@ -33,6 +33,7 @@ FLUXNOTE_MAX_PER_VIDEO = 5
 CLOUDFLARE_MODELS: tuple[str, ...] = (
     "@cf/black-forest-labs/flux-1-schnell",
     "@cf/black-forest-labs/flux-2-dev",
+    "@cf/stabilityai/stable-diffusion-xl-base-1.0",
 )
 CLOUDFLARE_ACCOUNT_ID_RE = re.compile(r"^[a-f0-9]{16,64}$", re.IGNORECASE)
 POLLINATIONS_BASE_URL = "https://image.pollinations.ai/prompt"
@@ -160,6 +161,7 @@ class MediaFallbackState:
     fluxnote_disabled: bool = False
     cloudflare_used: int = 0
     cloudflare_disabled: bool = False
+    cloudflare_account_id: str = ""
     pollinations_used: int = 0
     last_pollinations_ts: float | None = None
     _log_fn: Callable[[str], None] = field(default=_default_log, repr=False)
@@ -447,6 +449,67 @@ def fetch_pollinations_image(
     return _make_ai_asset_dict("pollinations", saved, prompt, norm_ar, source_url=url, cached=False)
 
 
+def has_cloudflare_configured(api_token: str | None = None) -> bool:
+    """Return True when a Cloudflare API token is present (account ID can be env-supplied or auto-discovered)."""
+    token = (
+        api_token
+        if api_token is not None
+        else (os.getenv("CF_API_TOKEN") or os.getenv("CLOUDFLARE_API_TOKEN") or "")
+    ).strip()
+    return bool(token)
+
+
+def _resolve_cloudflare_account_id(
+    token: str,
+    account_id: str | None,
+    state: MediaFallbackState,
+    http_client: requests.Session | Any,
+    timeout: tuple[int, int],
+) -> str:
+    """Use configured CF_ACCOUNT_ID or auto-discover the first accessible account via Cloudflare API."""
+    if state.cloudflare_account_id and CLOUDFLARE_ACCOUNT_ID_RE.match(state.cloudflare_account_id):
+        return state.cloudflare_account_id
+
+    env_acct = (
+        account_id
+        if account_id is not None
+        else (os.getenv("CF_ACCOUNT_ID") or os.getenv("CLOUDFLARE_ACCOUNT_ID") or "")
+    ).strip()
+    if env_acct:
+        if CLOUDFLARE_ACCOUNT_ID_RE.match(env_acct):
+            state.cloudflare_account_id = env_acct
+            return env_acct
+        state.log("  [cloudflare] Warning: invalid CF_ACCOUNT_ID format; skipping Cloudflare fallback.")
+        state.cloudflare_disabled = True
+        return ""
+
+    # Auto-discover account ID from token when CF_ACCOUNT_ID secret was not explicitly provided
+    try:
+        resp = http_client.get(
+            "https://api.cloudflare.com/client/v4/accounts",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=timeout,
+        )
+        if int(getattr(resp, "status_code", 0) or 0) == 200:
+            payload = resp.json() or {}
+            accounts = payload.get("result") or []
+            if isinstance(accounts, list):
+                for item in accounts:
+                    cand = str((item or {}).get("id") or "").strip()
+                    if CLOUDFLARE_ACCOUNT_ID_RE.match(cand):
+                        state.cloudflare_account_id = cand
+                        state.log(f"  [cloudflare] Auto-discovered CF account ID ({cand[:6]}...{cand[-4:]}).")
+                        return cand
+    except Exception as exc:
+        state.log(
+            f"  [cloudflare] Warning: could not auto-discover CF_ACCOUNT_ID ({_sanitize_error_snippet(str(exc), token)})."
+        )
+
+    state.log("  [cloudflare] Warning: set CF_ACCOUNT_ID in GitHub Secrets alongside CF_API_TOKEN to enable B-roll generation.")
+    state.cloudflare_disabled = True
+    return ""
+
+
 def fetch_cloudflare_image(
     prompt: str,
     aspect_ratio: str,
@@ -456,7 +519,7 @@ def fetch_cloudflare_image(
     timeout: tuple[int, int] = DEFAULT_REQUEST_TIMEOUT,
     session: requests.Session | Any | None = None,
 ) -> dict[str, Any] | None:
-    """Generate an image via Cloudflare Workers AI (FLUX) using env vars CF_ACCOUNT_ID + CF_API_TOKEN."""
+    """Generate a B-roll image via Cloudflare Workers AI using CF_API_TOKEN (and CF_ACCOUNT_ID or auto-discovery)."""
     norm_ar = normalize_aspect_ratio(aspect_ratio)
     cache_key = prompt_cache_key(prompt, norm_ar)
     cached = state.find_cached("cloudflare", cache_key)
@@ -464,27 +527,21 @@ def fetch_cloudflare_image(
         state.log(f"  [cloudflare] Cache hit -> {cached.name}")
         return _make_ai_asset_dict("cloudflare", cached, prompt, norm_ar, cached=True)
 
-    acct = (
-        account_id
-        if account_id is not None
-        else (os.getenv("CF_ACCOUNT_ID") or os.getenv("CLOUDFLARE_ACCOUNT_ID") or "")
-    ).strip()
     token = (
         api_token
         if api_token is not None
         else (os.getenv("CF_API_TOKEN") or os.getenv("CLOUDFLARE_API_TOKEN") or "")
     ).strip()
-    if not acct or not token or state.cloudflare_disabled:
-        return None
-    if not CLOUDFLARE_ACCOUNT_ID_RE.match(acct):
-        state.log("  [cloudflare] Warning: invalid CF_ACCOUNT_ID format; skipping Cloudflare fallback.")
-        state.cloudflare_disabled = True
+    if not token or state.cloudflare_disabled:
         return None
 
-    width, height = ASPECT_DIMENSIONS[norm_ar]
-    cf_w = min(1280, max(512, (width // 32) * 32))
-    cf_h = min(1280, max(512, (height // 32) * 32))
     http_client = session if session is not None else requests
+    acct = _resolve_cloudflare_account_id(token, account_id, state, http_client, timeout)
+    if not acct:
+        return None
+
+    # Exact aspect dimensions for models supporting width/height (multiples of 32)
+    cf_w, cf_h = (576, 1024) if norm_ar == "9:16" else (1024, 576)
 
     for model_id in CLOUDFLARE_MODELS:
         endpoint = f"https://api.cloudflare.com/client/v4/accounts/{acct}/ai/run/{model_id}"
@@ -499,6 +556,13 @@ def fetch_cloudflare_image(
                         "height": (None, str(cf_h)),
                         "steps": (None, "16"),
                     },
+                    timeout=timeout,
+                )
+            elif "stable-diffusion-xl" in model_id:
+                resp = http_client.post(
+                    endpoint,
+                    headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                    json={"prompt": prompt, "width": cf_w, "height": cf_h, "num_steps": 20},
                     timeout=timeout,
                 )
             else:

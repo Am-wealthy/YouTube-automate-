@@ -110,7 +110,7 @@ def main() -> int:
             topic = DEFAULT_LONG_NICHE
 
     voice = resolve_voice(str(state.get("voice") or config.get("voice") or ""))
-    privacy = str(state.get("privacy_status") or config.get("privacyStatus") or "private").strip().lower()
+    privacy = str(os.getenv("YOUTUBE_PRIVACY_STATUS") or state.get("privacy_status") or config.get("privacyStatus") or "private").strip().lower()
     if privacy not in ("private", "unlisted", "public"):
         privacy = "private"
 

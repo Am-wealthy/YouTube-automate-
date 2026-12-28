@@ -2,8 +2,11 @@ name: Long Video (16:9 Documentary)
 
 on:
   schedule:
-    # Starts daily at 04:30 UTC (05:30 AM WAT / Nigeria time)
-    - cron: "30 4 * * *"
+    # Long videos upload PRIVATE with YouTube native publishAt (WAT / UTC+1):
+    # 05:00 AM WAT (04:00 UTC) -> publishAt 06:00 AM WAT (PUBLISH_HOUR=06)
+    # 01:00 PM WAT (12:00 UTC) -> publishAt 02:00 PM WAT (PUBLISH_HOUR=14)
+    - cron: "0 4 * * *"
+    - cron: "0 12 * * *"
   workflow_dispatch:
     inputs:
       format:
@@ -91,6 +94,9 @@ jobs:
           NOTIFY_SUBSCRIBERS_OVERRIDE: ${{ inputs.notify_subscribers }}
           TEST_RENDER: ${{ inputs.test_render }}
           DRY_RUN: ${{ inputs.dry_run }}
+          VIDEO_TYPE: long
+          PUBLISH_HOUR: ${{ github.event.schedule == '0 4 * * *' && '06' || github.event.schedule == '0 12 * * *' && '14' || '' }}
+          YOUTUBE_PRIVACY_STATUS: ${{ github.event_name == 'schedule' && 'private' || '' }}
           BGM_VOLUME: "0.28"
           XFADE_DURATION: "0.45"
         run: python3 -u main.py
@@ -100,7 +106,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for f in history.json dashboard_state.json data/published_titles.json data/used_music.json; do
+          for f in history.json dashboard_state.json data/published_titles.json data/used_music.json data/recent_styles.json; do
             if [ -f "$f" ]; then
               git add "$f"
             fi
@@ -141,6 +147,8 @@ jobs:
               upload = data.get("upload") or {}
               if upload.get("watchUrl"):
                   print(f"- **YouTube URL:** {upload['watchUrl']} (`{upload.get('privacyStatus', '')}`)")
+                  if upload.get("publishAt"):
+                      print(f"- **Scheduled Publish (WAT):** `{upload['publishAt']}`")
                   if upload.get("thumbnailUploaded"):
                       print("- **Custom YouTube Thumbnail:** Uploaded successfully")
                   else:

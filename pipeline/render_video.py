@@ -61,6 +61,8 @@ from media_fetcher import (  # noqa: E402
     FLUXNOTE_MAX_PER_VIDEO,
     MediaFallbackState,
     build_scene_visual_prompt,
+    fetch_cloudflare_image,
+    has_cloudflare_configured,
     normalize_aspect_ratio,
     resolve_ai_fallback,
     tag_stock_asset,
@@ -70,6 +72,7 @@ from thumbnail_builder import (  # noqa: E402
     generate_cosmic_thumbnail,
     upload_thumbnail_safe,
 )
+from style_variants import pick_long_style  # noqa: E402
 from music_picker import build_long_music_bed  # noqa: E402
 
 ALLOWED_MOTIONS = ("zoom_in", "zoom_out", "pan_left", "pan_right", "drift_tl", "drift_tr")
@@ -1794,6 +1797,41 @@ def fetch_scene_media(
             for c in ranked:
                 counts[c["source"]] = counts.get(c["source"], 0) + 1
             count_summary = ", ".join(f"{src}({cnt})" for src, cnt in sorted(counts.items()))
+
+            has_stock_video = any(c["media_kind"] == "video" for c in ranked)
+            top_score = float(ranked[0]["final_score"]) if ranked else 0.0
+            # When Pixabay / stock video APIs have NO matching video (and it's not a diagram/archive photo),
+            # prefer generating custom Cloudflare Workers AI B-roll instead of settling for a weak/generic still photo.
+            if (
+                not is_diagram_or_archive
+                and not has_stock_video
+                and top_score < 6.0
+                and has_cloudflare_configured()
+            ):
+                ai_state_cf = fallback_state or MediaFallbackState(
+                    cache_dir=assets_dir / "ai_cache",
+                    fluxnote_max=FLUXNOTE_MAX_PER_VIDEO,
+                    _log_fn=log,
+                )
+                resolved_ar_cf = normalize_aspect_ratio(aspect_ratio, width=target_width, height=target_height)
+                resolved_prompt_cf = (visual_prompt or "").strip() or build_scene_visual_prompt(
+                    exact_query=exact_query,
+                    narration=narration,
+                    proper_name=proper_name,
+                    country_or_region=country_or_region,
+                )
+                cf_hit = fetch_cloudflare_image(
+                    prompt=resolved_prompt_cf,
+                    aspect_ratio=resolved_ar_cf,
+                    state=ai_state_cf,
+                )
+                if cf_hit is not None:
+                    log(
+                        f"  [cloudflare b-roll] No stock video matched '{exact_query[:44]}' "
+                        f"(top photo score={top_score:.1f}); using Cloudflare Workers AI image."
+                    )
+                    return cf_hit
+
             for winner in ranked[:12]:
                 hit = winner["materialize"]()
                 if hit:
@@ -1805,7 +1843,7 @@ def fetch_scene_media(
                     )
                     return tag_stock_asset(hit)
 
-    # Tiers 2 & 3: FluxNote API (max 5/video, silent fallback) -> Pollinations.ai (46s rate limit)
+    # Tiers 2 & 3: Cloudflare Workers AI -> FluxNote API (max 5/video) -> Pollinations.ai
     ai_state = fallback_state or MediaFallbackState(
         cache_dir=assets_dir / "ai_cache",
         fluxnote_max=FLUXNOTE_MAX_PER_VIDEO,
@@ -3271,8 +3309,11 @@ def _build_timed_lower_third_drawtext(
     display_sec: float,
     font_path: str | None,
     height: int = 1080,
+    accent_hex: str = "0xD4AF37",
+    panel_bg_hex: str = "0x080D18",
+    align: str = "bottom_left",
 ) -> str:
-    """Return a refined two-tier documentary lower-third with gold accent bar, chapter eyebrow, and translucent slate card."""
+    """Return a refined two-tier documentary lower-third with rotating accent bar, color, and position."""
     clean = str(title_text or "").strip()
     if not clean or display_sec <= 0.4:
         return ""
@@ -3297,7 +3338,6 @@ def _build_timed_lower_third_drawtext(
     )
     enable_expr = f"between(t\\,{st:.2f}\\,{end:.2f})"
 
-    x_bar = max(44, int(round(height * 0.056)))
     bar_w = max(4, int(round(height * 0.0055)))
     eyebrow_fs = max(14, int(round(height * 0.0175)))
     title_fs = max(24, int(round(height * 0.032)))
@@ -3305,28 +3345,38 @@ def _build_timed_lower_third_drawtext(
     pad_y = max(10, int(round(height * 0.013)))
     panel_w = max(320, min(int(round(height * 0.92)), int(round(len(headline) * title_fs * 0.64 + pad_x * 2 + 24))))
     panel_h = eyebrow_fs + title_fs + pad_y * 2 + 8
-    y_top = height - max(196, int(round(height * 0.255)))
+
+    if align == "top_left":
+        x_bar = max(44, int(round(height * 0.056)))
+        y_top = max(42, int(round(height * 0.068)))
+    elif align == "bottom_center":
+        width_est = int(round(height * 16 / 9))
+        x_bar = max(44, (width_est - panel_w) // 2)
+        y_top = height - max(196, int(round(height * 0.255)))
+    else:
+        x_bar = max(44, int(round(height * 0.056)))
+        y_top = height - max(196, int(round(height * 0.255)))
 
     esc_eye = escape_drawtext(eyebrow)
     esc_head = escape_drawtext(headline)
 
     bg_box = (
         f"drawbox=x={x_bar}:y={y_top}:w={panel_w}:h={panel_h}:"
-        f"color=0x080D18@0.80:t=fill:enable='{enable_expr}'"
+        f"color={panel_bg_hex}@0.80:t=fill:enable='{enable_expr}'"
     )
-    gold_bar = (
+    accent_bar = (
         f"drawbox=x={x_bar}:y={y_top}:w={bar_w}:h={panel_h}:"
-        f"color=0xD4AF37@0.95:t=fill:enable='{enable_expr}'"
+        f"color={accent_hex}@0.95:t=fill:enable='{enable_expr}'"
     )
     eye_txt = (
-        f"drawtext={font_arg}text='{esc_eye}':fontsize={eyebrow_fs}:fontcolor=0xD4AF37:"
+        f"drawtext={font_arg}text='{esc_eye}':fontsize={eyebrow_fs}:fontcolor={accent_hex}:"
         f"x={x_bar + bar_w + pad_x}:y={y_top + pad_y}:alpha='{alpha_expr}':enable='{enable_expr}'"
     )
     head_txt = (
         f"drawtext={font_arg}text='{esc_head}':fontsize={title_fs}:fontcolor=0xF4F6FA:"
         f"x={x_bar + bar_w + pad_x}:y={y_top + pad_y + eyebrow_fs + 6}:alpha='{alpha_expr}':enable='{enable_expr}'"
     )
-    return f"{bg_box},{gold_bar},{eye_txt},{head_txt}"
+    return f"{bg_box},{accent_bar},{eye_txt},{head_txt}"
 
 
 def build_chapter_card_filter(
@@ -3357,6 +3407,9 @@ def build_chapter_lower_thirds_chain(
     lower_thirds: list[dict[str, Any]] | None,
     font_path: str | None,
     height: int = 1080,
+    accent_hex: str = "0xD4AF37",
+    panel_bg_hex: str = "0x080D18",
+    align: str = "bottom_left",
 ) -> str:
     """Build chained drawtext filters for every chapter start timestamp on the final master timeline."""
     if not lower_thirds:
@@ -3368,7 +3421,10 @@ def build_chapter_lower_thirds_chain(
             continue
         start_s = max(0.0, float(item.get("start_sec") or 0.0))
         disp_s = max(1.0, min(CHAPTER_LOWER_THIRD_SEC, float(item.get("duration_sec") or CHAPTER_LOWER_THIRD_SEC)))
-        flt = _build_timed_lower_third_drawtext(text, start_s, disp_s, font_path, height=height)
+        flt = _build_timed_lower_third_drawtext(
+            text, start_s, disp_s, font_path, height=height,
+            accent_hex=accent_hex, panel_bg_hex=panel_bg_hex, align=align,
+        )
         if flt:
             parts.append(flt)
     return ",".join(parts)
@@ -3971,6 +4027,10 @@ def finalize_with_subtitles_and_ducked_bgm(
     opening_eyebrow: str = "DOCUMENTARY",
     enable_halation: bool = True,
     enable_progress_bar: bool = True,
+    color_grade_filter: str | None = None,
+    accent_hex: str = "0xD4AF37",
+    panel_bg_hex: str = "0x080D18",
+    lower_third_align: str = "bottom_left",
 ) -> None:
     """Apply cinema 35mm color grade + optical halation + organic grain, velvety bottom scrim,
     animated ASS opening title & two-tier serif chapter lower-thirds, burned-in captions,
@@ -4052,13 +4112,14 @@ def finalize_with_subtitles_and_ducked_bgm(
         if use_bar:
             bar_h = max(2, int(round(height * 0.0028)))
             bar_idx = next_input_idx
-            cmd.extend(["-f", "lavfi", "-i", f"color=c=0xD4AF37@0.78:s={width}x{bar_h}:r={FPS}:d=0.1,format=yuva420p"])
+            cmd.extend(["-f", "lavfi", "-i", f"color=c={accent_hex}@0.82:s={width}x{bar_h}:r={FPS}:d=0.1,format=yuva420p"])
             next_input_idx += 1
 
         # Build cinema video filtergraph
         v_parts: list[str] = []
         if apply_color_grade:
-            v_parts.append(f"[0:v]{DOC_COLOR_GRADE_FILTER}[v_graded]")
+            active_grade = color_grade_filter or DOC_COLOR_GRADE_FILTER
+            v_parts.append(f"[0:v]{active_grade}[v_graded]")
             if enable_halation:
                 # Ultra-fast 1/6-res optical highlight halation: silky cinema bloom with minimal CPU overhead
                 hw = max(2, (width // 6) - ((width // 6) % 2))
@@ -4096,7 +4157,14 @@ def finalize_with_subtitles_and_ducked_bgm(
         if use_gfx_ass:
             overlay_text_filters.append(f"ass='{escape_subtitles_path(gfx_ass)}'")
         elif chapter_lower_thirds:
-            lt_fallback = build_chapter_lower_thirds_chain(chapter_lower_thirds, font_path=font_path, height=height)
+            lt_fallback = build_chapter_lower_thirds_chain(
+                chapter_lower_thirds,
+                font_path=font_path,
+                height=height,
+                accent_hex=accent_hex,
+                panel_bg_hex=panel_bg_hex,
+                align=lower_third_align,
+            )
             if lt_fallback:
                 overlay_text_filters.append(lt_fallback)
         sub_filter = build_subtitle_filter(srt_path)
@@ -4383,47 +4451,20 @@ def upload_to_youtube_private(
     notify_subscribers: bool = False,
     thumbnail_path: Path | None = None,
 ) -> dict[str, Any]:
-    from googleapiclient.discovery import build
-    from googleapiclient.http import MediaFileUpload
+    from youtube_uploader import upload_video_to_youtube
 
-    allowed_privacy = {"private", "unlisted", "public"}
-    privacy = privacy_status if privacy_status in allowed_privacy else "private"
-    credentials = _load_youtube_credentials()
-
-    youtube = build("youtube", "v3", credentials=credentials)
-    body = {
-        "snippet": {
-            "title": title[:100],
-            "description": description[:5000],
-            "tags": tags[:20],
-            "categoryId": category_id,
-        },
-        "status": {
-            "privacyStatus": privacy,
-            "selfDeclaredMadeForKids": False,
-        },
-    }
-    media = MediaFileUpload(str(video_path), mimetype="video/mp4", resumable=True, chunksize=8 * 1024 * 1024)
-    request = youtube.videos().insert(
-        part="snippet,status",
-        body=body,
-        media_body=media,
-        notifySubscribers=bool(notify_subscribers),
+    return upload_video_to_youtube(
+        video_path=video_path,
+        title=title,
+        description=description,
+        tags=tags,
+        category_id=category_id,
+        video_type="long",
+        privacy_status=privacy_status,
+        publish_hour=os.getenv("PUBLISH_HOUR", ""),
+        notify_subscribers=bool(notify_subscribers),
+        thumbnail_path=thumbnail_path,
     )
-    response = None
-    while response is None:
-        _, response = request.next_chunk()
-    vid_id = response.get("id")
-    thumb_uploaded = False
-    if vid_id and thumbnail_path is not None and thumbnail_path.is_file():
-        thumb_uploaded = upload_thumbnail_safe(youtube, vid_id, thumbnail_path)
-        log(f"Custom thumbnail upload for {vid_id}: {'OK' if thumb_uploaded else 'skipped/restricted'}")
-    return {
-        "videoId": vid_id,
-        "privacyStatus": response.get("status", {}).get("privacyStatus", privacy),
-        "watchUrl": f"https://www.youtube.com/watch?v={vid_id}" if vid_id else None,
-        "thumbnailUploaded": thumb_uploaded,
-    }
 
 
 def parse_resolution(res_str: str) -> tuple[int, int]:
@@ -4560,6 +4601,24 @@ def main() -> int:
 
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
         raise RuntimeError("ffmpeg and ffprobe must be installed on PATH.")
+
+    style_bundle = pick_long_style(title, persist=not bool(args.dry_run))
+    long_vis = style_bundle["visual"]
+    if not os.getenv("EDGE_TTS_VOICE", "").strip():
+        args.voice = style_bundle["voice"]["name"]
+    if not os.getenv("EDGE_TTS_RATE", "").strip():
+        args.rate = style_bundle["voice"]["rate"]
+    if not os.getenv("EDGE_TTS_PITCH", "").strip():
+        args.pitch = style_bundle["voice"]["pitch"]
+    active_intra_xfade = str(long_vis.get("intraXfade") or INTRA_CHAPTER_XFADE)
+    active_chapter_xfade = str(long_vis.get("chapterXfade") or CHAPTER_XFADE)
+    active_xfade_sec = float(long_vis.get("intraXfadeSec") or args.xfade)
+    active_ch_xfade_sec = float(long_vis.get("chapterXfadeSec") or args.chapter_xfade)
+    log(
+        f"Long style variant: theme={long_vis['id']}, thumb={style_bundle['thumbnail']['id']} "
+        f"({style_bundle['thumbnail']['kicker']}), transitions={active_intra_xfade}/{active_chapter_xfade}, "
+        f"voice={args.voice} ({args.rate}/{args.pitch})"
+    )
 
     cache = ApiCache(assets_dir / "api_cache.json")
     fluxnote_api_key = os.getenv("FLUXNOTE_API_KEY", "").strip()
@@ -4783,15 +4842,15 @@ def main() -> int:
                 and int(scenes[idx].get("chapter_number") or 1) >= 1
             )
             next_trans = (
-                CHAPTER_XFADE
+                active_chapter_xfade
                 if next_is_new_chapter
-                else (str(scenes[idx].get("transition") or INTRA_CHAPTER_XFADE).lower() if idx < total else "cut")
+                else (str(scenes[idx].get("transition") or active_intra_xfade).lower() if idx < total else "cut")
             )
             silence_pad = 0.35 if pattern_interrupt == "brief_silence_before_reveal" else 0.0
             tail_pad = (
                 0.0
                 if next_trans == "cut"
-                else (args.chapter_xfade if next_is_new_chapter else args.xfade)
+                else (active_ch_xfade_sec if next_is_new_chapter else active_xfade_sec)
             ) + silence_pad
             motion = (
                 "zoom_in"
@@ -4819,21 +4878,19 @@ def main() -> int:
             )
             rendered_files.append(seg_path)
             if is_new_chapter and ch_num >= 1 and len(rendered_files) > 1:
-                seg_trans = CHAPTER_XFADE
-                seg_fade_dur = args.chapter_xfade
+                seg_trans = active_chapter_xfade
+                seg_fade_dur = active_ch_xfade_sec
             elif pattern_interrupt in ("cut_to_close_up", "hard_cut", "brief_silence_before_reveal"):
                 seg_trans = "cut"
                 seg_fade_dur = 0.0
             else:
-                raw_t = str(sc.get("transition") or INTRA_CHAPTER_XFADE).lower()
-                if raw_t == "wipeleft":
-                    raw_t = "dissolve"
+                raw_t = str(sc.get("transition") or active_intra_xfade).lower()
                 seg_trans = (
-                    INTRA_CHAPTER_XFADE
-                    if raw_t not in ("cut", "fade", "fadeblack", "fadegrays", "dissolve", "smoothleft", "smoothup")
+                    active_intra_xfade
+                    if raw_t not in ("cut", "fade", "fadeblack", "fadegrays", "dissolve", "smoothleft", "smoothup", "wipeleft")
                     else raw_t
                 )
-                seg_fade_dur = 0.0 if seg_trans == "cut" else args.xfade
+                seg_fade_dur = 0.0 if seg_trans == "cut" else active_xfade_sec
             rendered_transitions.append(seg_trans)
             rendered_transition_durs.append(seg_fade_dur)
             actual_seg_dur = probe_duration(seg_path)
@@ -4990,9 +5047,13 @@ def main() -> int:
             font_path=font_path,
             apply_color_grade=True,
             doc_title=title,
-            opening_eyebrow="DOCUMENTARY",
-            enable_halation=True,
-            enable_progress_bar=True,
+            opening_eyebrow=style_bundle["thumbnail"]["kicker"],
+            enable_halation=bool(long_vis.get("enableHalation", True)),
+            enable_progress_bar=bool(long_vis.get("enableProgressBar", True)),
+            color_grade_filter=str(long_vis.get("colorGradeFilter") or DOC_COLOR_GRADE_FILTER),
+            accent_hex=str(long_vis.get("accentHex") or "0xD4AF37"),
+            panel_bg_hex=str(long_vis.get("panelBgHex") or "0x080D18"),
+            lower_third_align=str(long_vis.get("lowerThirdAlign") or "bottom_left"),
         )
 
         final_duration_sec = probe_duration(final_video)
@@ -5029,7 +5090,7 @@ def main() -> int:
         if not args.keep_temp:
             cleanup_temp_files(work_dir, assets_dir)
 
-    # Generate high-CTR cosmic/Earth/planet thumbnail (1280x720 JPEG <= 2 MB)
+    # Generate distinct high-CTR thumbnail (1280x720 JPEG <= 2 MB)
     thumbnail_path: Path | None = None
     try:
         thumbnail_path = ensure_confined(out_dir / "thumbnail.jpg", out_dir)
@@ -5038,21 +5099,23 @@ def main() -> int:
             out_path=thumbnail_path,
             width=1280,
             height=720,
-            kicker="EARTH & COSMOS",
+            kicker=style_bundle["thumbnail"]["kicker"],
             allow_network=True,
+            style_variant=style_bundle["thumbnail"],
         )
-        log(f"Generated cosmic thumbnail -> {thumbnail_path} ({thumbnail_path.stat().st_size} bytes)")
+        log(f"Generated thumbnail ({style_bundle['thumbnail']['id']}) -> {thumbnail_path} ({thumbnail_path.stat().st_size} bytes)")
     except Exception as exc:
         log(f"Warning: thumbnail generation failed ({exc}).")
         thumbnail_path = None
 
-    # Build engaging, curiosity-driven YouTube description with chapters, CTA & attributions
+    # Build varied, curiosity-driven YouTube description with chapters, CTA & attributions
     full_description = build_engaging_long_description(
         title=title,
         hook=str(script.get("youtube_description") or hook).strip(),
         chapter_timestamps=chapter_timestamps,
         asset_credits=asset_credits,
         tags=list(script.get("tags") or []),
+        desc_seed=style_bundle["descVariantIndex"],
     )
     (out_dir / "description.txt").write_text(full_description + "\n", encoding="utf-8")
 

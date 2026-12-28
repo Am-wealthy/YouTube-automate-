@@ -1,6 +1,14 @@
 name: YouTube Short (9:16)
 
 on:
+  schedule:
+    # Shorts upload PRIVATE with YouTube native publishAt (WAT / UTC+1):
+    # 06:00 AM WAT (05:00 UTC) -> publishAt 07:00 AM WAT (PUBLISH_HOUR=07)
+    # 11:00 AM WAT (10:00 UTC) -> publishAt 12:00 PM WAT (PUBLISH_HOUR=12)
+    # 02:00 PM WAT (13:00 UTC) -> publishAt 03:00 PM WAT (PUBLISH_HOUR=15)
+    - cron: "0 5 * * *"
+    - cron: "0 10 * * *"
+    - cron: "0 13 * * *"
   workflow_dispatch:
     inputs:
       topic_override:
@@ -124,7 +132,7 @@ jobs:
           retention-days: 14
 
       - name: Notice when YouTube upload is skipped
-        if: success() && inputs.upload_to_youtube != true && github.event.inputs.upload_to_youtube != 'true'
+        if: success() && github.event_name != 'schedule' && inputs.upload_to_youtube != true && github.event.inputs.upload_to_youtube != 'true'
         run: |
           MSG="YouTube upload was SKIPPED because 'upload_to_youtube' was unchecked (false). Your rendered Short is saved as the 'blokwise-short-${{ github.run_id }}' artifact. Re-run the workflow with 'upload_to_youtube' checked to upload to YouTube."
           echo "::notice::$MSG"
@@ -132,9 +140,11 @@ jobs:
           echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Short to YouTube
-        if: success() && (inputs.upload_to_youtube == true || github.event.inputs.upload_to_youtube == 'true')
+        if: success() && (github.event_name == 'schedule' || inputs.upload_to_youtube == true || github.event.inputs.upload_to_youtube == 'true')
         env:
           PYTHONUNBUFFERED: "1"
+          VIDEO_TYPE: short
+          PUBLISH_HOUR: ${{ github.event.schedule == '0 5 * * *' && '07' || github.event.schedule == '0 10 * * *' && '12' || github.event.schedule == '0 13 * * *' && '15' || '' }}
           YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
@@ -148,4 +158,4 @@ jobs:
             --upload \
             --out-dir remotion \
             --video-path remotion/out/short.mp4 \
-            --privacy "${{ inputs.privacy_status || 'unlisted' }}"
+            --privacy "${{ github.event_name == 'schedule' && 'private' || inputs.privacy_status || 'unlisted' }}"

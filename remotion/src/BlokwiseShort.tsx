@@ -14,10 +14,30 @@ import {
   BlokwiseBeat,
   BlokwiseShortManifest,
   CalloutCircle,
+  ShortVisualStyle,
   WordTiming,
   getBeatDurationInFrames,
   resolvePublicAsset,
 } from './types';
+
+const DEFAULT_STYLE: Required<ShortVisualStyle> = {
+  id: 'amber_pulse',
+  accentColor: '#facc15',
+  accentTextColor: '#0f172a',
+  surfaceColor: 'rgba(15, 23, 42, 0.88)',
+  bgColor: '#0b1220',
+  hudLayout: 'dual_pill',
+  progressStyle: 'segmented',
+  captionStyle: 'karaoke_pop',
+  captionBottom: 360,
+  captionFontSize: 66,
+  captionUppercase: true,
+  stampAngleDeg: -9,
+  stampSide: 'right',
+  scrimTint: '0, 0, 0',
+  calloutColor: '#ef4444',
+  motionMode: 'zoom_alt',
+};
 
 const VOICE_VOLUME = 1.0;
 const MUSIC_BASE_VOLUME = 0.14;
@@ -124,16 +144,17 @@ const BeatMedia: React.FC<{
   beat: BlokwiseBeat;
   durationInFrames: number;
   beatIndex: number;
-}> = ({beat, durationInFrames, beatIndex}) => {
+  style: Required<ShortVisualStyle>;
+}> = ({beat, durationInFrames, beatIndex, style}) => {
   const frame = useCurrentFrame();
   const src = resolvePublicAsset(beat.mediaUrl);
   if (!src) {
-    return <AbsoluteFill style={{backgroundColor: '#0b1220'}} />;
+    return <AbsoluteFill style={{backgroundColor: style.bgColor}} />;
   }
 
   if (beat.mediaType === 'video') {
     return (
-      <AbsoluteFill style={{overflow: 'hidden', backgroundColor: '#0b1220'}}>
+      <AbsoluteFill style={{overflow: 'hidden', backgroundColor: style.bgColor}}>
         <OffthreadVideo
           src={src}
           muted
@@ -148,15 +169,17 @@ const BeatMedia: React.FC<{
   }
 
   const maxF = Math.max(1, durationInFrames - 1);
-  const zoomIn = beatIndex % 2 === 0;
-  const kenBurnsScale = interpolate(
-    frame,
-    [0, maxF],
-    zoomIn ? [1.02, 1.12] : [1.12, 1.02],
-    {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'},
-  );
+  const mode = style.motionMode;
+  const zoomIn = mode === 'zoom_push' ? true : beatIndex % 2 === 0;
+  const scaleRange: [number, number] =
+    mode === 'pan_drift' ? [1.08, 1.11] : zoomIn ? [1.02, 1.13] : [1.13, 1.02];
+  const kenBurnsScale = interpolate(frame, [0, maxF], scaleRange, {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const panAmp = mode === 'pan_drift' ? 28 : 16;
   const panDir = beatIndex % 3 === 0 ? 1 : beatIndex % 3 === 1 ? -1 : 0;
-  const tx = interpolate(frame, [0, maxF], [-18 * panDir, 18 * panDir], {
+  const tx = interpolate(frame, [0, maxF], [-panAmp * panDir, panAmp * panDir], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -166,7 +189,7 @@ const BeatMedia: React.FC<{
   });
 
   return (
-    <AbsoluteFill style={{overflow: 'hidden', backgroundColor: '#0b1220'}}>
+    <AbsoluteFill style={{overflow: 'hidden', backgroundColor: style.bgColor}}>
       <Img
         src={src}
         style={{
@@ -187,22 +210,38 @@ const TopHud: React.FC<{
   totalBeats: number;
   activeIndex: number;
   localProgress: number;
-}> = ({badgeLabel, stageTitle, totalBeats, activeIndex, localProgress}) => {
+  style: Required<ShortVisualStyle>;
+}> = ({badgeLabel, stageTitle, totalBeats, activeIndex, localProgress, style}) => {
   const segments = Math.max(1, totalBeats);
-  return (
-    <div
-      style={{
-        position: 'absolute',
-        top: 96,
-        left: 44,
-        right: 44,
-        display: 'flex',
-        flexDirection: 'column',
-        gap: 18,
-        pointerEvents: 'none',
-      }}
-    >
-      {/* N-segment progress bar */}
+  const overallPct = Math.max(2, ((activeIndex + localProgress) / segments) * 100);
+  const accent = style.accentColor;
+  const accentText = style.accentTextColor;
+  const surface = style.surfaceColor;
+
+  const progressBar =
+    style.progressStyle === 'thin_line' ? (
+      <div style={{width: '100%', height: 6, backgroundColor: 'rgba(255,255,255,0.22)', borderRadius: 4, overflow: 'hidden'}}>
+        <div style={{width: `${overallPct.toFixed(2)}%`, height: '100%', backgroundColor: accent, borderRadius: 4}} />
+      </div>
+    ) : style.progressStyle === 'dots' ? (
+      <div style={{display: 'flex', gap: 12, justifyContent: 'center', width: '100%'}}>
+        {Array.from({length: segments}).map((_, idx) => {
+          const isCur = idx === activeIndex;
+          const isDone = idx < activeIndex;
+          return (
+            <div
+              key={idx}
+              style={{
+                width: isCur ? 38 : 12,
+                height: 12,
+                borderRadius: 999,
+                backgroundColor: isCur || isDone ? accent : 'rgba(255,255,255,0.28)',
+              }}
+            />
+          );
+        })}
+      </div>
+    ) : (
       <div style={{display: 'flex', gap: 8, width: '100%'}}>
         {Array.from({length: segments}).map((_, idx) => {
           const fillPct = idx < activeIndex ? 100 : idx === activeIndex ? Math.max(4, localProgress * 100) : 0;
@@ -222,21 +261,64 @@ const TopHud: React.FC<{
                   height: '100%',
                   width: `${fillPct.toFixed(2)}%`,
                   borderRadius: 999,
-                  backgroundColor: ACCENT_YELLOW,
+                  backgroundColor: accent,
                 }}
               />
             </div>
           );
         })}
       </div>
+    );
 
-      {/* Dual pill: dynamic badge label (#facc15) + STAGE_TITLE (dark) */}
+  const fontStack = "'Inter', 'Noto Sans', Arial, sans-serif";
+  let headerContent: React.ReactNode;
+  if (style.hudLayout === 'editorial_bar') {
+    headerContent = (
+      <div style={{display: 'inline-flex', alignItems: 'stretch', alignSelf: 'flex-start', backgroundColor: surface, borderLeft: `8px solid ${accent}`, boxShadow: '0 10px 26px rgba(0,0,0,0.42)'}}>
+        <div style={{padding: '12px 24px', display: 'flex', flexDirection: 'column', gap: 2}}>
+          <span style={{color: accent, fontFamily: fontStack, fontWeight: 900, fontSize: 22, letterSpacing: '0.12em', textTransform: 'uppercase'}}>{badgeLabel}</span>
+          <span style={{color: '#f8fafc', fontFamily: fontStack, fontWeight: 800, fontSize: 30, letterSpacing: '0.02em', textTransform: 'uppercase', maxWidth: 740, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>{stageTitle}</span>
+        </div>
+      </div>
+    );
+  } else if (style.hudLayout === 'underline_header') {
+    headerContent = (
+      <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', alignSelf: 'center', gap: 8}}>
+        <span style={{color: accent, fontFamily: fontStack, fontWeight: 900, fontSize: 24, letterSpacing: '0.16em', textTransform: 'uppercase', textShadow: '0 2px 12px rgba(0,0,0,0.9)'}}>{badgeLabel}</span>
+        <span style={{color: '#ffffff', fontFamily: fontStack, fontWeight: 900, fontSize: 34, letterSpacing: '0.03em', textTransform: 'uppercase', textShadow: '0 3px 16px rgba(0,0,0,0.92)', paddingBottom: 8, borderBottom: `4px solid ${accent}`}}>{stageTitle}</span>
+      </div>
+    );
+  } else if (style.hudLayout === 'minimal_tag') {
+    headerContent = (
+      <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%'}}>
+        <span style={{color: accentText, backgroundColor: accent, fontFamily: fontStack, fontWeight: 900, fontSize: 24, letterSpacing: '0.08em', textTransform: 'uppercase', padding: '8px 18px', borderRadius: 6}}>{badgeLabel}</span>
+        <span style={{color: '#f8fafc', fontFamily: fontStack, fontWeight: 800, fontSize: 25, letterSpacing: '0.05em', textTransform: 'uppercase', textShadow: '0 3px 14px rgba(0,0,0,0.95)', maxWidth: 620, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>{stageTitle}</span>
+      </div>
+    );
+  } else if (style.hudLayout === 'corner_badge') {
+    headerContent = (
+      <div style={{display: 'inline-flex', alignItems: 'center', gap: 14, alignSelf: 'flex-start', backgroundColor: surface, padding: '10px 22px', borderRadius: 12, border: `2px solid ${accent}`, boxShadow: '0 10px 24px rgba(0,0,0,0.45)'}}>
+        <div style={{width: 12, height: 12, borderRadius: 999, backgroundColor: accent}} />
+        <span style={{color: accent, fontFamily: fontStack, fontWeight: 900, fontSize: 24, letterSpacing: '0.08em', textTransform: 'uppercase'}}>{badgeLabel}</span>
+        <span style={{color: 'rgba(255,255,255,0.35)', fontSize: 24}}>|</span>
+        <span style={{color: '#f8fafc', fontFamily: fontStack, fontWeight: 800, fontSize: 25, textTransform: 'uppercase', maxWidth: 580, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>{stageTitle}</span>
+      </div>
+    );
+  } else if (style.hudLayout === 'bracket_header') {
+    headerContent = (
+      <div style={{display: 'inline-flex', alignItems: 'center', gap: 14, alignSelf: 'flex-start', padding: '10px 22px', backgroundColor: surface, borderTop: `3px solid ${accent}`, borderBottom: `3px solid ${accent}`}}>
+        <span style={{color: accent, fontFamily: fontStack, fontWeight: 900, fontSize: 25, letterSpacing: '0.1em', textTransform: 'uppercase'}}>[{badgeLabel}]</span>
+        <span style={{color: '#ffffff', fontFamily: fontStack, fontWeight: 800, fontSize: 27, letterSpacing: '0.04em', textTransform: 'uppercase', maxWidth: 640, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'}}>{stageTitle}</span>
+      </div>
+    );
+  } else {
+    headerContent = (
       <div style={{display: 'inline-flex', alignItems: 'center', alignSelf: 'flex-start', borderRadius: 999, overflow: 'hidden', boxShadow: '0 10px 28px rgba(0, 0, 0, 0.45)'}}>
         <div
           style={{
-            backgroundColor: ACCENT_YELLOW,
-            color: '#0f172a',
-            fontFamily: "'Inter', 'Noto Sans', Arial, sans-serif",
+            backgroundColor: accent,
+            color: accentText,
+            fontFamily: fontStack,
             fontWeight: 900,
             fontSize: 28,
             letterSpacing: '0.06em',
@@ -249,9 +331,9 @@ const TopHud: React.FC<{
         </div>
         <div
           style={{
-            backgroundColor: 'rgba(15, 23, 42, 0.88)',
+            backgroundColor: surface,
             color: '#f8fafc',
-            fontFamily: "'Inter', 'Noto Sans', Arial, sans-serif",
+            fontFamily: fontStack,
             fontWeight: 800,
             fontSize: 26,
             letterSpacing: '0.04em',
@@ -271,6 +353,24 @@ const TopHud: React.FC<{
           {stageTitle}
         </div>
       </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        top: 96,
+        left: 44,
+        right: 44,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 18,
+        pointerEvents: 'none',
+      }}
+    >
+      {progressBar}
+      {headerContent}
     </div>
   );
 };
@@ -278,7 +378,8 @@ const TopHud: React.FC<{
 const CalloutOverlay: React.FC<{
   callouts: CalloutCircle[];
   durationInFrames: number;
-}> = ({callouts, durationInFrames}) => {
+  color?: string;
+}> = ({callouts, durationInFrames, color = CALLOUT_RED}) => {
   const frame = useCurrentFrame();
   const {fps, width, height} = useVideoConfig();
 
@@ -310,22 +411,8 @@ const CalloutOverlay: React.FC<{
         const r = baseR * enter * pulse;
         return (
           <g key={idx}>
-            <circle
-              cx={cx}
-              cy={cy}
-              r={r + 8}
-              fill="none"
-              stroke="rgba(239, 68, 68, 0.35)"
-              strokeWidth={14}
-            />
-            <circle
-              cx={cx}
-              cy={cy}
-              r={r}
-              fill="rgba(239, 68, 68, 0.08)"
-              stroke={CALLOUT_RED}
-              strokeWidth={8}
-            />
+            <circle cx={cx} cy={cy} r={r + 8} fill="none" stroke={color} strokeOpacity={0.35} strokeWidth={14} />
+            <circle cx={cx} cy={cy} r={r} fill="none" stroke={color} strokeWidth={8} />
           </g>
         );
       })}
@@ -336,7 +423,8 @@ const CalloutOverlay: React.FC<{
 const StatusStamp: React.FC<{
   label: string;
   durationInFrames: number;
-}> = ({label, durationInFrames}) => {
+  style: Required<ShortVisualStyle>;
+}> = ({label, durationInFrames, style}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
 
@@ -354,15 +442,16 @@ const StatusStamp: React.FC<{
   const scale = interpolate(punch, [0, 1], [1.65, 1.0]);
   const opacity = interpolate(frame, [10, 14], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * exitOpacity;
   const tone = getStampTone(label);
+  const posStyle = style.stampSide === 'left' ? {left: 56} : {right: 124};
 
   return (
     <div
       style={{
         position: 'absolute',
         top: 290,
-        right: 124,
+        ...posStyle,
         opacity,
-        transform: `rotate(-9deg) scale(${scale.toFixed(4)})`,
+        transform: `rotate(${style.stampAngleDeg}deg) scale(${scale.toFixed(4)})`,
         pointerEvents: 'none',
       }}
     >
@@ -391,7 +480,8 @@ const OutlinedCaption: React.FC<{
   narration: string;
   wordTimings?: WordTiming[];
   durationInFrames: number;
-}> = ({narration, wordTimings, durationInFrames}) => {
+  style: Required<ShortVisualStyle>;
+}> = ({narration, wordTimings, durationInFrames, style}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
 
@@ -446,13 +536,19 @@ const OutlinedCaption: React.FC<{
   );
   const opacity = interpolate(frame, [0, 2], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * exit;
 
+  const accent = style.accentColor;
+  const accentText = style.accentTextColor;
+  const isBoxed = style.captionStyle === 'boxed_active';
+  const isPill = style.captionStyle === 'pill_highlight';
+  const isCleanGlow = style.captionStyle === 'clean_glow';
+
   return (
     <div
       style={{
         position: 'absolute',
         left: 52,
         right: 92,
-        bottom: 360,
+        bottom: style.captionBottom,
         display: 'flex',
         justifyContent: 'center',
         pointerEvents: 'none',
@@ -463,9 +559,9 @@ const OutlinedCaption: React.FC<{
           display: 'flex',
           flexWrap: 'wrap',
           justifyContent: 'center',
-          alignItems: 'baseline',
-          columnGap: 20,
-          rowGap: 10,
+          alignItems: 'center',
+          columnGap: 18,
+          rowGap: 12,
           opacity,
           transform: `translate3d(0, ${interpolate(chunkPop, [0, 1], [14, 0]).toFixed(2)}px, 0) scale(${interpolate(chunkPop, [0, 1], [0.92, 1]).toFixed(4)})`,
         }}
@@ -473,7 +569,16 @@ const OutlinedCaption: React.FC<{
         {activeChunk.map((w, i) => {
           const isActive = i === activeWordIdxInChunk;
           const isSpoken = i < activeWordIdxInChunk;
-          const scale = isActive ? interpolate(wordPop, [0, 1], [0.96, 1.12]) : 1.0;
+          const scale = isActive ? interpolate(wordPop, [0, 1], [0.96, isBoxed ? 1.06 : 1.12]) : 1.0;
+          const highlightBg = isActive && (isBoxed || isPill) ? accent : 'transparent';
+          const textColor =
+            isActive && (isBoxed || isPill)
+              ? accentText
+              : isActive
+                ? accent
+                : isSpoken
+                  ? 'rgba(255, 255, 255, 0.90)'
+                  : '#FFFFFF';
           return (
             <span
               key={`${activeChunkIdx}-${i}-${w.text}`}
@@ -481,19 +586,28 @@ const OutlinedCaption: React.FC<{
                 display: 'inline-block',
                 fontFamily: "'Inter', 'Noto Sans', 'Helvetica Neue', Arial, sans-serif",
                 fontWeight: 900,
-                fontSize: 68,
+                fontSize: style.captionFontSize,
                 lineHeight: 1.1,
                 textAlign: 'center',
                 letterSpacing: '-0.015em',
-                textTransform: 'uppercase',
-                color: isActive ? ACCENT_YELLOW : isSpoken ? 'rgba(255, 255, 255, 0.92)' : '#FFFFFF',
+                textTransform: style.captionUppercase ? 'uppercase' : 'none',
+                color: textColor,
+                backgroundColor: highlightBg,
+                borderRadius: isPill ? 999 : isBoxed ? 12 : 0,
+                padding: isActive && (isBoxed || isPill) ? '4px 16px' : '0px',
                 transform: `scale(${scale.toFixed(4)})`,
                 transformOrigin: 'center center',
-                WebkitTextStroke: '4px rgba(0, 0, 0, 0.94)',
+                WebkitTextStroke: isActive && (isBoxed || isPill) ? '0px transparent' : '4px rgba(0, 0, 0, 0.94)',
                 paintOrder: 'stroke fill',
-                textShadow: isActive
-                  ? '0 6px 0 rgba(0,0,0,0.95), 0 0 26px rgba(250,204,21,0.50), 0 12px 26px rgba(0,0,0,0.88)'
-                  : '0 5px 0 rgba(0,0,0,0.94), 0 10px 22px rgba(0,0,0,0.85)',
+                boxShadow: isActive && (isBoxed || isPill) ? '0 8px 22px rgba(0,0,0,0.48)' : 'none',
+                textShadow:
+                  isActive && (isBoxed || isPill)
+                    ? 'none'
+                    : isActive && isCleanGlow
+                      ? `0 4px 18px ${accent}, 0 6px 14px rgba(0,0,0,0.9)`
+                      : isActive
+                        ? '0 6px 0 rgba(0,0,0,0.95), 0 12px 26px rgba(0,0,0,0.88)'
+                        : '0 5px 0 rgba(0,0,0,0.94), 0 10px 22px rgba(0,0,0,0.85)',
               }}
             >
               {w.text}
@@ -515,10 +629,15 @@ interface SequencedBeat {
 export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
   voiceUrl,
   musicUrl,
+  visualStyle,
   beats = [],
 }) => {
   const frame = useCurrentFrame();
   const {fps, durationInFrames, width, height} = useVideoConfig();
+  const style: Required<ShortVisualStyle> = useMemo(
+    () => ({...DEFAULT_STYLE, ...(visualStyle || {})}),
+    [visualStyle],
+  );
 
   const sequencedBeats: SequencedBeat[] = useMemo(() => {
     let cursor = 0;
@@ -552,7 +671,7 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
   const resolvedMusic = resolvePublicAsset(musicUrl);
 
   return (
-    <AbsoluteFill style={{backgroundColor: '#0b1220', width, height}}>
+    <AbsoluteFill style={{backgroundColor: style.bgColor, width, height}}>
       {sequencedBeats.map(({beat, from, durationFrames, index}) => {
         const sfxSrc = resolvePublicAsset(beat.sfxUrl);
         return (
@@ -562,29 +681,29 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
             durationInFrames={durationFrames}
             name={`Beat ${beat.id}: ${beat.stageTitle}`}
           >
-            <BeatMedia beat={beat} durationInFrames={durationFrames} beatIndex={index} />
+            <BeatMedia beat={beat} durationInFrames={durationFrames} beatIndex={index} style={style} />
 
             {/* Light edge-only readability scrims (zero blur over subject) */}
             <AbsoluteFill
               style={{
                 pointerEvents: 'none',
-                background:
-                  'linear-gradient(to bottom, rgba(0,0,0,0.52) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 62%, rgba(0,0,0,0.68) 100%)',
+                background: `linear-gradient(to bottom, rgba(${style.scrimTint},0.52) 0%, rgba(${style.scrimTint},0) 20%, rgba(${style.scrimTint},0) 62%, rgba(${style.scrimTint},0.68) 100%)`,
               }}
             />
 
             {Array.isArray(beat.callouts) && beat.callouts.length > 0 ? (
-              <CalloutOverlay callouts={beat.callouts} durationInFrames={durationFrames} />
+              <CalloutOverlay callouts={beat.callouts} durationInFrames={durationFrames} color={style.calloutColor} />
             ) : null}
 
             {beat.statusStamp ? (
-              <StatusStamp label={beat.statusStamp} durationInFrames={durationFrames} />
+              <StatusStamp label={beat.statusStamp} durationInFrames={durationFrames} style={style} />
             ) : null}
 
             <OutlinedCaption
               narration={beat.narration}
               wordTimings={beat.words}
               durationInFrames={durationFrames}
+              style={style}
             />
 
             {sfxSrc ? <Audio src={sfxSrc} volume={SFX_VOLUME} /> : null}
@@ -592,7 +711,7 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
         );
       })}
 
-      {/* Persistent top HUD: N-segment progress bar + dual pill */}
+      {/* Persistent top HUD with per-video distinct layout & accent */}
       {activeBeat ? (
         <TopHud
           badgeLabel={activeBeat.badgeLabel || `FACT ${activeBeat.attemptNumber || activeIdx + 1}`}
@@ -600,6 +719,7 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
           totalBeats={sequencedBeats.length}
           activeIndex={activeIdx}
           localProgress={localProgress}
+          style={style}
         />
       ) : null}
 

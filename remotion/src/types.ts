@@ -30,10 +30,30 @@ export interface BlokwiseBeat {
   sfxUrl?: string;
 }
 
+export interface ShortVisualStyle {
+  id?: string;
+  accentColor?: string;
+  accentTextColor?: string;
+  surfaceColor?: string;
+  bgColor?: string;
+  hudLayout?: 'dual_pill' | 'editorial_bar' | 'underline_header' | 'minimal_tag' | 'corner_badge' | 'bracket_header';
+  progressStyle?: 'segmented' | 'thin_line' | 'dots';
+  captionStyle?: 'karaoke_pop' | 'boxed_active' | 'clean_glow' | 'pill_highlight';
+  captionBottom?: number;
+  captionFontSize?: number;
+  captionUppercase?: boolean;
+  stampAngleDeg?: number;
+  stampSide?: 'left' | 'right';
+  scrimTint?: string;
+  calloutColor?: string;
+  motionMode?: 'zoom_alt' | 'pan_drift' | 'zoom_push';
+}
+
 export type BlokwiseShortManifest = {
   title: string;
   voiceUrl: string;
   musicUrl: string;
+  visualStyle?: ShortVisualStyle;
   beats: BlokwiseBeat[];
 };
 
