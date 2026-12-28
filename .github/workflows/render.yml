@@ -9,10 +9,10 @@ on:
         type: string
         default: ""
       upload_to_youtube:
-        description: "CHECK THIS to upload the Short to YouTube (otherwise only saves artifact)"
+        description: "Upload rendered Short to YouTube (uncheck to save artifact only)"
         required: false
         type: boolean
-        default: false
+        default: true
       privacy_status:
         description: "YouTube privacy status when uploading"
         required: false
@@ -106,15 +106,15 @@ jobs:
           retention-days: 14
 
       - name: Notice when YouTube upload is skipped
-        if: success() && inputs.upload_to_youtube != true
+        if: success() && inputs.upload_to_youtube != true && github.event.inputs.upload_to_youtube != 'true'
         run: |
-          MSG="YouTube upload was SKIPPED because 'upload_to_youtube' was unchecked (false). Your rendered Short is saved as the 'blokwise-short-${{ github.run_id }}' artifact. Re-run the workflow and check 'upload_to_youtube' to upload to YouTube."
+          MSG="YouTube upload was SKIPPED because 'upload_to_youtube' was unchecked (false). Your rendered Short is saved as the 'blokwise-short-${{ github.run_id }}' artifact. Re-run the workflow with 'upload_to_youtube' checked to upload to YouTube."
           echo "::notice::$MSG"
           echo "### YouTube Upload Skipped" >> "$GITHUB_STEP_SUMMARY"
           echo "$MSG" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Short to YouTube
-        if: success() && inputs.upload_to_youtube == true
+        if: success() && (inputs.upload_to_youtube == true || github.event.inputs.upload_to_youtube == 'true')
         env:
           PYTHONUNBUFFERED: "1"
           YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
