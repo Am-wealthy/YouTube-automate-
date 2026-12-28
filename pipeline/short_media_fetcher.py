@@ -1,0 +1,680 @@
+#!/usr/bin/env python3
+"""
+High-precision multi-source media resolver for vertical YouTube Shorts (1080x1920, 9:16).
+
+Resolution order per beat (strictly deduplicated across the Short):
+  - Respects beat["mediaPreference"] ("video" | "image" | "ai") while always prioritizing
+    sharp, topic-matched visuals over generic fillers:
+      * Video sources: Coverr (vertical first), Pexels Videos (portrait first), Pixabay Videos
+      * Real photo sources: Wikimedia Commons (free), NASA Images API (free),
+                            Pexels Photos, Pixabay Photos
+      * AI image generation: Cloudflare Workers AI (FLUX 9:16), FluxNote, Pollinations.ai
+                             (via pipeline/media_fetcher.py)
+
+Every downloaded video is normalized to H.264 yuv420p 1080x1920 @ 30fps (muted, faststart)
+so Remotion <OffthreadVideo> renders crisply with zero codec errors. Every still image is
+center-cropped cleanly to 1080x1920 for smooth Ken Burns pan/zoom motion.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import requests
+
+from media_fetcher import MediaFallbackState, resolve_ai_fallback
+
+SHORT_W = 1080
+SHORT_H = 1920
+SHORT_FPS = 30
+MIN_VIDEO_BYTES = 25_000
+MIN_IMAGE_BYTES = 12_000
+REQUEST_TIMEOUT = (10, 35)
+
+STOP_WORDS = {
+    "a", "an", "the", "of", "in", "on", "at", "to", "for", "and", "or", "by", "with",
+    "from", "into", "is", "are", "was", "were", "that", "this", "these", "those", "how",
+    "why", "what", "when", "where", "who", "its", "it", "their", "they", "them", "you",
+    "your", "one", "two", "very", "just", "most", "more", "than", "then", "also", "over",
+    "under", "about", "after", "before", "through", "during", "even", "still", "only",
+    "shot", "view", "video", "photo", "image", "scene", "clip", "footage", "vertical",
+    "cinematic", "hd", "4k", "close", "closeup", "slow", "motion", "real",
+}
+
+BAD_TITLE_WORDS = (
+    "logo", "icon", "flag", "map", "chart", "diagram", "graph", "coat of arms",
+    "seal of", "stamp", "signature", "cartoon", "vector", "infographic", "poster",
+    "screenshot", "plaque", "signpost", "watermark", "greenscreen", "green screen",
+    "template", "subscribe", "background loop", "abstract grid",
+)
+
+HEADERS_UA = {
+    "User-Agent": "YouTubeAutomateShortsMedia/2.0 (https://github.com/Am-weal/YouTube-automate-)"
+}
+
+
+def _tokenize(text: str) -> set[str]:
+    words = re.findall(r"[a-z0-9]{3,}", str(text or "").lower())
+    return {w for w in words if w not in STOP_WORDS}
+
+
+def _has_bad_metadata(text: str) -> bool:
+    low = str(text or "").lower()
+    return any(bad in low for bad in BAD_TITLE_WORDS)
+
+
+def _relevance_score(
+    query: str,
+    narration: str,
+    candidate_text: str,
+    width: int = 0,
+    height: int = 0,
+    is_video: bool = False,
+) -> float:
+    """Compute a strict relevance score so off-topic stock hits are rejected."""
+    if _has_bad_metadata(candidate_text):
+        return -10.0
+
+    q_toks = _tokenize(query)
+    n_toks = _tokenize(narration)
+    c_toks = _tokenize(candidate_text)
+    if not c_toks:
+        return 0.0
+
+    q_hits = len(q_toks & c_toks)
+    n_hits = len(n_toks & c_toks)
+    q_ratio = q_hits / max(1, len(q_toks))
+
+    # Require at least one concrete query word match when query has >= 2 words
+    if len(q_toks) >= 2 and q_hits == 0:
+        return -1.0
+
+    score = (q_ratio * 4.2) + (min(n_hits, 4) * 0.45)
+
+    # Prefer portrait / 9:16 assets so vertical Shorts avoid heavy side cropping
+    if width > 0 and height > 0:
+        if height > width:
+            score += 0.85
+        elif width == height:
+            score += 0.25
+        else:
+            ratio = width / max(1, height)
+            if ratio > 2.2:
+                score -= 0.6
+
+    if is_video:
+        score += 0.4
+
+    return score
+
+
+def _probe_video_valid(path: Path) -> bool:
+    if not path.is_file() or path.stat().st_size < MIN_VIDEO_BYTES:
+        return False
+    res = subprocess.run(
+        [
+            "ffprobe", "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=width,height,codec_name",
+            "-of", "csv=p=0", str(path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return res.returncode == 0 and bool((res.stdout or "").strip())
+
+
+def _normalize_video_for_short(raw_mp4: Path, out_mp4: Path, max_dur_sec: float = 12.0) -> bool:
+    """Normalize any stock clip cleanly to muted 1080x1920 H.264 yuv420p @ 30fps."""
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp_out = out_mp4.with_suffix(".norm.mp4")
+    vf = (
+        f"scale={SHORT_W}:{SHORT_H}:force_original_aspect_ratio=increase,"
+        f"crop={SHORT_W}:{SHORT_H},setsar=1,fps={SHORT_FPS},"
+        "eq=contrast=1.06:saturation=1.08"
+    )
+    res = subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(raw_mp4),
+            "-t", f"{max(3.5, min(14.0, max_dur_sec)):.2f}",
+            "-vf", vf,
+            "-an",
+            "-c:v", "libx264", "-preset", "fast", "-crf", "21",
+            "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            str(tmp_out),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0 or not _probe_video_valid(tmp_out):
+        tmp_out.unlink(missing_ok=True)
+        return False
+    tmp_out.replace(out_mp4)
+    return True
+
+
+def _normalize_image_for_short(raw_bytes: bytes, out_jpg: Path) -> bool:
+    """Center-crop and enhance still images cleanly to 1080x1920 JPEG for crisp Ken Burns."""
+    out_jpg.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        from io import BytesIO
+        from PIL import Image, ImageEnhance, ImageOps
+
+        img = Image.open(BytesIO(raw_bytes)).convert("RGB")
+        if img.width < 320 or img.height < 320:
+            return False
+        fitted = ImageOps.fit(img, (SHORT_W, SHORT_H), method=Image.Resampling.LANCZOS, centering=(0.5, 0.45))
+        fitted = ImageEnhance.Contrast(fitted).enhance(1.06)
+        fitted = ImageEnhance.Color(fitted).enhance(1.08)
+        fitted = ImageEnhance.Sharpness(fitted).enhance(1.10)
+        fitted.save(str(out_jpg), format="JPEG", quality=92, optimize=True)
+        return out_jpg.is_file() and out_jpg.stat().st_size >= MIN_IMAGE_BYTES
+    except ImportError:
+        pass
+    except Exception:
+        return False
+
+    # Pure FFmpeg fallback if Pillow is unavailable
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "in_img"
+        src.write_bytes(raw_bytes)
+        res = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(src),
+                "-vf", f"scale={SHORT_W}:{SHORT_H}:force_original_aspect_ratio=increase,crop={SHORT_W}:{SHORT_H},setsar=1",
+                "-frames:v", "1", "-q:v", "2", str(out_jpg),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        return res.returncode == 0 and out_jpg.is_file() and out_jpg.stat().st_size >= MIN_IMAGE_BYTES
+
+
+def _download_binary(url: str, max_bytes: int = 45_000_000, timeout: tuple[int, int] = REQUEST_TIMEOUT) -> bytes | None:
+    if not url or not url.startswith(("https://", "http://")):
+        return None
+    try:
+        with requests.get(url, headers=HEADERS_UA, timeout=timeout, stream=True) as resp:
+            if resp.status_code != 200:
+                return None
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=128 * 1024):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > max_bytes:
+                    return None
+                chunks.append(chunk)
+            return b"".join(chunks) if chunks else None
+    except Exception:
+        return None
+
+
+@dataclass
+class ShortMediaContext:
+    media_dir: Path
+    cache_dir: Path
+    used_keys: set[str] = field(default_factory=set)
+    ai_state: MediaFallbackState = field(init=False)
+    coverr_key: str = field(default_factory=lambda: os.getenv("COVERR_API_KEY", "").strip())
+    pexels_key: str = field(default_factory=lambda: os.getenv("PEXELS_API_KEY", "").strip())
+    pixabay_key: str = field(default_factory=lambda: os.getenv("PIXABAY_API_KEY", "").strip())
+    coverr_disabled: bool = False
+    pexels_disabled: bool = False
+    pixabay_disabled: bool = False
+    log_fn: Callable[[str], None] = field(default=lambda msg: print(msg, flush=True))
+
+    def __post_init__(self) -> None:
+        self.media_dir = Path(self.media_dir)
+        self.cache_dir = Path(self.cache_dir)
+        self.media_dir.mkdir(parents=True, exist_ok=True)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.ai_state = MediaFallbackState(cache_dir=self.cache_dir, _log_fn=self.log_fn)
+
+    def log(self, msg: str) -> None:
+        self.log_fn(msg)
+
+
+def _search_coverr_videos(ctx: ShortMediaContext, query: str) -> list[dict[str, Any]]:
+    if not ctx.coverr_key or ctx.coverr_disabled:
+        return []
+    out: list[dict[str, Any]] = []
+    for orient_filter in ("is_vertical:true", "-is_vertical:true"):
+        try:
+            resp = requests.get(
+                "https://api.coverr.co/videos",
+                params={"query": query, "page_size": 10, "urls": "true", "filter": orient_filter},
+                headers={"x-api-key": ctx.coverr_key, **HEADERS_UA},
+                timeout=REQUEST_TIMEOUT,
+            )
+            if resp.status_code in (401, 403):
+                ctx.log(f"  [coverr] HTTP {resp.status_code}; disabling Coverr for this run.")
+                ctx.coverr_disabled = True
+                return out
+            if resp.status_code != 200:
+                continue
+            hits = (resp.json() or {}).get("hits") or []
+            for h in hits:
+                if not isinstance(h, dict):
+                    continue
+                vid_id = str(h.get("id") or "").strip()
+                if not vid_id:
+                    continue
+                urls = h.get("urls") if isinstance(h.get("urls"), dict) else {}
+                mp4_url = str(urls.get("mp4") or urls.get("mp4_download") or urls.get("mp4_preview") or "").strip()
+                if not mp4_url.startswith("http"):
+                    continue
+                is_vert = orient_filter == "is_vertical:true" or bool(h.get("is_vertical"))
+                tags = h.get("tags") if isinstance(h.get("tags"), list) else []
+                text = f"{h.get('title', '')} {h.get('description', '')} {' '.join(str(t) for t in tags)}"
+                out.append({
+                    "key": f"coverr_v:{vid_id}",
+                    "provider": "coverr",
+                    "type": "video",
+                    "url": mp4_url,
+                    "text": text,
+                    "width": 1080 if is_vert else 1920,
+                    "height": 1920 if is_vert else 1080,
+                })
+        except Exception:
+            continue
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _search_pexels_videos(ctx: ShortMediaContext, query: str) -> list[dict[str, Any]]:
+    if not ctx.pexels_key or ctx.pexels_disabled:
+        return []
+    out: list[dict[str, Any]] = []
+    for orient in ("portrait", "landscape"):
+        try:
+            resp = requests.get(
+                "https://api.pexels.com/videos/search",
+                params={"query": query, "orientation": orient, "per_page": 10},
+                headers={"Authorization": ctx.pexels_key, **HEADERS_UA},
+                timeout=REQUEST_TIMEOUT,
+            )
+            if resp.status_code in (401, 403):
+                ctx.log(f"  [pexels] HTTP {resp.status_code}; disabling Pexels for this run.")
+                ctx.pexels_disabled = True
+                return out
+            if resp.status_code != 200:
+                continue
+            videos = (resp.json() or {}).get("videos") or []
+            for v in videos:
+                if not isinstance(v, dict):
+                    continue
+                vid_id = str(v.get("id") or "").strip()
+                files = [f for f in (v.get("video_files") or []) if isinstance(f, dict) and f.get("file_type") == "video/mp4"]
+                if not vid_id or not files:
+                    continue
+                # Pick crisp HD file around 720p-1080p (not giant 4K files that waste time/RAM)
+                def _file_rank(f: dict[str, Any]) -> tuple[int, int]:
+                    w = int(f.get("width") or 0)
+                    h = int(f.get("height") or 0)
+                    mx = max(w, h)
+                    good_res = 0 if 720 <= mx <= 1920 else 1
+                    return (good_res, abs(mx - 1280))
+                files.sort(key=_file_rank)
+                best = files[0]
+                link = str(best.get("link") or "").strip()
+                if not link.startswith("http"):
+                    continue
+                slug_txt = str(v.get("url") or "").replace("-", " ").replace("/", " ")
+                tags_txt = f"{v.get('title', '')} {slug_txt}"
+                out.append({
+                    "key": f"pexels_v:{vid_id}",
+                    "provider": "pexels",
+                    "type": "video",
+                    "url": link,
+                    "text": tags_txt,
+                    "width": int(best.get("width") or v.get("width") or 0),
+                    "height": int(best.get("height") or v.get("height") or 0),
+                })
+        except Exception:
+            continue
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _search_pixabay_videos(ctx: ShortMediaContext, query: str) -> list[dict[str, Any]]:
+    if not ctx.pixabay_key or ctx.pixabay_disabled:
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        resp = requests.get(
+            "https://pixabay.com/api/videos/",
+            params={"key": ctx.pixabay_key, "q": query, "per_page": 10, "safesearch": "true"},
+            headers=HEADERS_UA,
+            timeout=REQUEST_TIMEOUT,
+        )
+        if resp.status_code in (401, 403):
+            ctx.log(f"  [pixabay] HTTP {resp.status_code}; disabling Pixabay for this run.")
+            ctx.pixabay_disabled = True
+            return []
+        if resp.status_code != 200:
+            return []
+        for h in ((resp.json() or {}).get("hits") or []):
+            if not isinstance(h, dict):
+                continue
+            vid_id = str(h.get("id") or "").strip()
+            vids = h.get("videos") if isinstance(h.get("videos"), dict) else {}
+            chosen = vids.get("medium") or vids.get("large") or vids.get("small") or {}
+            url = str(chosen.get("url") or "").strip()
+            if not vid_id or not url.startswith("http"):
+                continue
+            out.append({
+                "key": f"pixabay_v:{vid_id}",
+                "provider": "pixabay",
+                "type": "video",
+                "url": url,
+                "text": str(h.get("tags") or ""),
+                "width": int(chosen.get("width") or 0),
+                "height": int(chosen.get("height") or 0),
+            })
+    except Exception:
+        return []
+    return out
+
+
+def _search_wikimedia_images(query: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    try:
+        resp = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "format": "json",
+                "generator": "search",
+                "gsrnamespace": 6,
+                "gsrlimit": 12,
+                "gsrsearch": f"{query} filetype:bitmap",
+                "prop": "imageinfo",
+                "iiprop": "url|size|mime|extmetadata",
+                "iiurlwidth": 1440,
+            },
+            headers=HEADERS_UA,
+            timeout=REQUEST_TIMEOUT,
+        )
+        if resp.status_code != 200:
+            return []
+        pages = ((resp.json() or {}).get("query") or {}).get("pages") or {}
+        for pg in pages.values():
+            title = str(pg.get("title") or "").replace("File:", "")
+            info = (pg.get("imageinfo") or [{}])[0]
+            mime = str(info.get("mime") or "").lower()
+            w = int(info.get("width") or 0)
+            h = int(info.get("height") or 0)
+            if ("jpeg" not in mime and "png" not in mime and "webp" not in mime) or w < 640 or h < 480:
+                continue
+            ext = info.get("extmetadata") or {}
+            desc = re.sub(r"<[^>]+>", " ", str((ext.get("ImageDescription") or {}).get("value") or ""))
+            url = str(info.get("thumburl") or info.get("url") or "").strip()
+            if not url.startswith("http"):
+                continue
+            out.append({
+                "key": f"wikimedia_i:{hashlib.sha1(url.encode()).hexdigest()[:14]}",
+                "provider": "wikimedia",
+                "type": "image",
+                "url": url,
+                "text": f"{title} {desc[:200]}",
+                "width": w,
+                "height": h,
+            })
+    except Exception:
+        return []
+    return out
+
+
+def _search_nasa_images(query: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    try:
+        resp = requests.get(
+            "https://images-api.nasa.gov/search",
+            params={"q": query, "media_type": "image", "page_size": 10},
+            headers=HEADERS_UA,
+            timeout=REQUEST_TIMEOUT,
+        )
+        if resp.status_code != 200:
+            return []
+        items = ((resp.json() or {}).get("collection") or {}).get("items") or []
+        for it in items:
+            meta = (it.get("data") or [{}])[0]
+            nasa_id = str(meta.get("nasa_id") or "").strip()
+            title = str(meta.get("title") or "")
+            desc = str(meta.get("description") or "")[:240]
+            img_url = ""
+            for lk in (it.get("links") or []):
+                if lk.get("render") == "image" and str(lk.get("href") or "").startswith("http"):
+                    img_url = str(lk["href"])
+                    break
+            if not nasa_id or not img_url:
+                continue
+            out.append({
+                "key": f"nasa_i:{nasa_id}",
+                "provider": "nasa",
+                "type": "image",
+                "url": img_url,
+                "text": f"{title} {desc}",
+                "width": 1280,
+                "height": 720,
+            })
+    except Exception:
+        return []
+    return out
+
+
+def _search_pexels_images(ctx: ShortMediaContext, query: str) -> list[dict[str, Any]]:
+    if not ctx.pexels_key or ctx.pexels_disabled:
+        return []
+    out: list[dict[str, Any]] = []
+    for orient in ("portrait", "landscape"):
+        try:
+            resp = requests.get(
+                "https://api.pexels.com/v1/search",
+                params={"query": query, "orientation": orient, "per_page": 10},
+                headers={"Authorization": ctx.pexels_key, **HEADERS_UA},
+                timeout=REQUEST_TIMEOUT,
+            )
+            if resp.status_code != 200:
+                continue
+            for p in ((resp.json() or {}).get("photos") or []):
+                pid = str(p.get("id") or "").strip()
+                src = p.get("src") or {}
+                url = str(src.get("large2x") or src.get("large") or src.get("original") or "").strip()
+                if not pid or not url.startswith("http"):
+                    continue
+                out.append({
+                    "key": f"pexels_i:{pid}",
+                    "provider": "pexels",
+                    "type": "image",
+                    "url": url,
+                    "text": str(p.get("alt") or ""),
+                    "width": int(p.get("width") or 0),
+                    "height": int(p.get("height") or 0),
+                })
+        except Exception:
+            continue
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _search_pixabay_images(ctx: ShortMediaContext, query: str) -> list[dict[str, Any]]:
+    if not ctx.pixabay_key or ctx.pixabay_disabled:
+        return []
+    out: list[dict[str, Any]] = []
+    try:
+        resp = requests.get(
+            "https://pixabay.com/api/",
+            params={"key": ctx.pixabay_key, "q": query, "image_type": "photo", "safesearch": "true", "per_page": 10},
+            headers=HEADERS_UA,
+            timeout=REQUEST_TIMEOUT,
+        )
+        if resp.status_code != 200:
+            return []
+        for h in ((resp.json() or {}).get("hits") or []):
+            hid = str(h.get("id") or "").strip()
+            url = str(h.get("largeImageURL") or h.get("webformatURL") or "").strip()
+            if not hid or not url.startswith("http"):
+                continue
+            out.append({
+                "key": f"pixabay_i:{hid}",
+                "provider": "pixabay",
+                "type": "image",
+                "url": url,
+                "text": str(h.get("tags") or ""),
+                "width": int(h.get("imageWidth") or 0),
+                "height": int(h.get("imageHeight") or 0),
+            })
+    except Exception:
+        return []
+    return out
+
+
+def _materialize_candidate(ctx: ShortMediaContext, cand: dict[str, Any], beat_idx: int, duration_sec: float) -> tuple[str, str, str] | None:
+    """Download, verify, and normalize a chosen video or image candidate into remotion/public/media/."""
+    data = _download_binary(cand["url"])
+    if not data:
+        return None
+    if cand["type"] == "video":
+        if len(data) < MIN_VIDEO_BYTES:
+            return None
+        dest = ctx.media_dir / f"auto_beat_{beat_idx:02d}_{cand['provider']}.mp4"
+        with tempfile.TemporaryDirectory() as td:
+            raw_mp4 = Path(td) / "raw.mp4"
+            raw_mp4.write_bytes(data)
+            if not _normalize_video_for_short(raw_mp4, dest, max_dur_sec=duration_sec + 1.0):
+                return None
+        return "video", f"public/media/{dest.name}", cand["provider"]
+
+    if len(data) < MIN_IMAGE_BYTES:
+        return None
+    dest = ctx.media_dir / f"auto_beat_{beat_idx:02d}_{cand['provider']}.jpg"
+    if not _normalize_image_for_short(data, dest):
+        return None
+    return "image", f"public/media/{dest.name}", cand["provider"]
+
+
+def _try_ai_image(ctx: ShortMediaContext, prompt: str, beat_idx: int) -> tuple[str, str, str] | None:
+    """Generate a tailored vertical 9:16 image via Cloudflare Workers AI -> FluxNote -> Pollinations."""
+    full_prompt = (
+        f"Vertical 9:16 ultra-sharp photorealistic documentary photography: {prompt.strip()}. "
+        "Dramatic natural lighting, rich depth of field, crystal-clear single subject, "
+        "zero text, zero watermarks, zero logos."
+    )
+    hit = resolve_ai_fallback(prompt=full_prompt, aspect_ratio="9:16", state=ctx.ai_state)
+    if not hit:
+        return None
+    src_path = Path(hit["path"])
+    if not src_path.is_file():
+        return None
+    dest = ctx.media_dir / f"auto_beat_{beat_idx:02d}_{hit['source']}.jpg"
+    if not _normalize_image_for_short(src_path.read_bytes(), dest):
+        return None
+    return "image", f"public/media/{dest.name}", str(hit["source"])
+
+
+def _pick_best_from_candidates(
+    ctx: ShortMediaContext,
+    candidates: list[dict[str, Any]],
+    query: str,
+    narration: str,
+    beat_idx: int,
+    duration_sec: float,
+    min_score: float = 1.6,
+) -> tuple[str, str, str] | None:
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for c in candidates:
+        if c["key"] in ctx.used_keys:
+            continue
+        sc = _relevance_score(
+            query=query,
+            narration=narration,
+            candidate_text=c["text"],
+            width=int(c.get("width") or 0),
+            height=int(c.get("height") or 0),
+            is_video=c["type"] == "video",
+        )
+        if sc >= min_score:
+            scored.append((sc, c))
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    for sc, cand in scored[:4]:
+        res = _materialize_candidate(ctx, cand, beat_idx, duration_sec)
+        if res is not None:
+            ctx.used_keys.add(cand["key"])
+            ctx.log(f"  [Beat {beat_idx}] Matched {cand['provider']} {cand['type']} (score={sc:.2f}) -> {res[1]}")
+            return res
+    return None
+
+
+def resolve_beat_media(
+    ctx: ShortMediaContext,
+    beat: dict[str, Any],
+    beat_idx: int,
+    topic: str = "",
+) -> tuple[str, str, str] | None:
+    """Resolve the sharpest matching video/image/AI visual for a single Short beat."""
+    query = str(beat.get("searchQuery") or "").strip() or str(beat.get("stageTitle") or topic).strip()
+    fallback_query = str(beat.get("fallbackQuery") or "").strip()
+    narration = str(beat.get("narration") or "").strip()
+    ai_prompt = str(beat.get("aiPrompt") or beat.get("flowPrompt") or narration or query).strip()
+    pref = str(beat.get("mediaPreference") or "video").strip().lower()
+    duration_sec = float(beat.get("durationSec") or 6.0)
+
+    queries = [q for q in (query, fallback_query) if q]
+
+    # When beat explicitly asks for AI (e.g. ancient history reconstruction / mysterious unseen world),
+    # try Cloudflare Workers AI first so the scene looks stunning & exact.
+    if pref == "ai":
+        ai_hit = _try_ai_image(ctx, ai_prompt, beat_idx)
+        if ai_hit is not None:
+            ctx.log(f"  [Beat {beat_idx}] Generated {ai_hit[2]} AI image -> {ai_hit[1]}")
+            return ai_hit
+
+    # 1. Try real HD video sources (Coverr, Pexels Videos, Pixabay Videos)
+    for q in queries:
+        v_cands: list[dict[str, Any]] = []
+        v_cands.extend(_search_coverr_videos(ctx, q))
+        v_cands.extend(_search_pexels_videos(ctx, q))
+        v_cands.extend(_search_pixabay_videos(ctx, q))
+        hit = _pick_best_from_candidates(ctx, v_cands, q, narration, beat_idx, duration_sec, min_score=1.7)
+        if hit is not None:
+            return hit
+
+    # 2. Try curated high-res photo sources (Wikimedia Commons, NASA Images, Pexels, Pixabay)
+    for q in queries:
+        i_cands: list[dict[str, Any]] = []
+        i_cands.extend(_search_wikimedia_images(q))
+        i_cands.extend(_search_nasa_images(q))
+        i_cands.extend(_search_pexels_images(ctx, q))
+        i_cands.extend(_search_pixabay_images(ctx, q))
+        hit = _pick_best_from_candidates(ctx, i_cands, q, narration, beat_idx, duration_sec, min_score=1.6)
+        if hit is not None:
+            return hit
+
+    # 3. Custom AI image tailored to this exact beat (Cloudflare Workers AI -> FluxNote -> Pollinations)
+    ai_hit = _try_ai_image(ctx, ai_prompt, beat_idx)
+    if ai_hit is not None:
+        ctx.log(f"  [Beat {beat_idx}] Generated {ai_hit[2]} AI image -> {ai_hit[1]}")
+        return ai_hit
+
+    # 4. Relaxed stock retry across all providers before giving up
+    for q in queries:
+        relaxed = _search_wikimedia_images(q) + _search_nasa_images(q) + _search_pexels_images(ctx, q) + _search_pixabay_images(ctx, q)
+        hit = _pick_best_from_candidates(ctx, relaxed, q, narration, beat_idx, duration_sec, min_score=0.5)
+        if hit is not None:
+            return hit
+
+    return None

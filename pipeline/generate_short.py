@@ -92,14 +92,18 @@ POLICY_SAFE_REPLACEMENTS = (
 )
 
 DEFAULT_TOPICS = (
-    "How Engineers Stopped A River From Eroding A Concrete Dam",
-    "Why Early Skyscrapers Swayed Until One Hidden Weight Fixed Them",
-    "How One Steel Arch Solved The Longest Canyon Crossing",
-    "Why Venice Buildings Stay Standing On Wooden Piles Under Water",
-    "How Scientists Kept High-Speed Trains Quiet Inside Tunnels",
-    "Why Desert Cities Catch Drinking Water Straight From Morning Fog",
-    "How Ancient Aqueducts Moved Water Miles With Zero Pumps",
-    "Why Modern Lighthouse Towers Survive Massive Ocean Swells",
+    "Why Octopuses Have Three Hearts And Can Disappear In One Second",
+    "The Hidden Creature That Can Technically Live Forever In The Ocean",
+    "How One Lost Roman Recipe Outlasts Modern Concrete Underwater",
+    "Why Pompeii Froze An Entire City In A Single Afternoon",
+    "How Army Ants Build Living Bridges Across Jungle Gaps",
+    "What Scientists Actually Found At The Bottom Of The Mariana Trench",
+    "Why Tardigrades Can Survive The Vacuum Of Outer Space",
+    "How Whales Send Songs Thousands Of Miles Under The Ocean",
+    "The Unsolved Mystery Of The Deepest Hole Ever Drilled On Earth",
+    "Why Some Beaches Suddenly Glow Electric Blue At Night",
+    "How Migrating Birds Read Earths Invisible Magnetic Field",
+    "How Ancient Builders Moved Massive Stone Blocks Without Cranes",
 )
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -260,9 +264,13 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
         except (TypeError, ValueError):
             attempt_num = idx
 
-        stage_title = clean_spoken_text(b.get("stageTitle") or f"STEP {idx}").upper()[:30]
+        stage_title = clean_spoken_text(b.get("stageTitle") or f"MOMENT {idx}").upper()[:30]
         if not stage_title:
-            stage_title = f"STEP {idx}"
+            stage_title = f"MOMENT {idx}"
+
+        badge_label = clean_spoken_text(b.get("badgeLabel") or b.get("badge_label") or "").upper()[:18]
+        if not badge_label:
+            badge_label = f"FACT {attempt_num}"
 
         stamp = clean_spoken_text(b.get("statusStamp") or "").upper()[:14]
         sfx_raw = str(b.get("sfx") or b.get("sfxTag") or "whoosh").strip().lower()
@@ -281,20 +289,34 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
 
         if idx in clip_map:
             media_type, media_url = clip_map[idx]
+            media_source = "manual"
         else:
             media_type, media_url = "image", FALLBACK_MEDIA_REL
+            media_source = "pending"
 
-        flow_prompt = sanitize_flow_prompt(str(b.get("flowPrompt") or ""), stage_title)
+        flow_prompt = sanitize_flow_prompt(str(b.get("flowPrompt") or b.get("aiPrompt") or ""), stage_title)
+        search_query = clean_spoken_text(b.get("searchQuery") or b.get("search_query") or "")[:90]
+        fallback_query = clean_spoken_text(b.get("fallbackQuery") or b.get("fallback_query") or "")[:70]
+        ai_prompt = clean_spoken_text(b.get("aiPrompt") or b.get("ai_prompt") or b.get("flowPrompt") or "")[:240]
+        media_pref = str(b.get("mediaPreference") or b.get("media_preference") or "video").strip().lower()
+        if media_pref not in ("video", "image", "ai"):
+            media_pref = "video"
 
         entry: dict[str, Any] = {
             "id": idx,
             "durationSec": round(_clamp_float(b.get("durationSec"), 3.2, 10.5, 6.0), 2),
             "attemptNumber": attempt_num,
+            "badgeLabel": badge_label,
             "stageTitle": stage_title,
             "anchorPhrase": anchor,
             "narration": narration,
             "mediaType": media_type,
             "mediaUrl": media_url,
+            "mediaSource": media_source,
+            "searchQuery": search_query,
+            "fallbackQuery": fallback_query,
+            "aiPrompt": ai_prompt,
+            "mediaPreference": media_pref,
             "flowPrompt": flow_prompt,
             "sfxUrl": f"public/sfx/{sfx_tag}.wav",
         }
@@ -343,37 +365,46 @@ def generate_script_with_gemini(topic: str, media_dir: Path) -> dict[str, Any]:
         if m not in models:
             models.append(m)
 
-    prompt = f"""You are a viral Blokwise-style YouTube Shorts scriptwriter covering engineering attempts, people, history, science, or geography.
-Write ONE ultra-tight, high-retention vertical Short about:
+    prompt = f"""You are a viral YouTube Shorts documentary writer covering fascinating real-world stories: animals, nature, life, history, mysteries, science, space, and engineering.
+Write ONE ultra-gripping, high-retention vertical Short about:
 "{topic}"
 
 STRICT RULES:
 1. Return ONLY valid JSON (no markdown fences, no commentary).
-2. Produce EXACTLY 6 fast-paced, progressive beats (attempt 1..6 leading from early problem to final working solution/insight).
-3. Total spoken duration MUST be between 34 and 50 seconds (~95 to 125 spoken words total; 14-21 words per beat).
-4. Beat 1 MUST hook immediately with the problem or surprising attempt.
-5. Final beat MUST deliver the clear working fix or payoff.
+2. Produce EXACTLY 6 fast-paced beats that build curiosity and keep viewers watching until the final twist/payoff.
+3. Total spoken duration MUST be between 34 and 50 seconds (~95 to 128 spoken words total; 15-22 words per beat).
+4. Beat 1 MUST open with an irresistible hook that makes scrolling impossible.
+5. Beat 6 MUST deliver a satisfying mind-blowing reveal or payoff (and loop nicely back into Beat 1 if natural).
 6. "anchorPhrase" MUST be an exact 2-4 word substring copied from that beat's narration.
-7. "stageTitle" MUST be 2-4 uppercase words (e.g. "FLAT CONCRETE SLAB").
-8. "statusStamp" (optional, include on most beats): 1 short uppercase word like "LEAKS", "CRACKS", "TILTS", "SHIFTS", or "HOLDS".
-9. "callouts" (optional, include on 1-3 beats): array with 1 object {{"x": 0.5, "y": 0.48, "radius": 0.085}} (normalized 0..1 coordinates).
-10. "flowPrompt": 1 short, policy-safe visual prompt describing ONE calm physical action (never use words like crash, explode, slam, smash, destroy, collapse, violent, fire, burn, kill, blood).
-11. "sfx" MUST be one of: "whoosh", "impact", "pop", "tick", "chime".
+7. "badgeLabel" MUST be a short natural label matching the story type (e.g. "FACT 1", "CLUE 2", "SECRET 3", "STAGE 4", or "ATTEMPT 1" only for engineering attempts).
+8. "stageTitle" MUST be 2-4 punchy uppercase words (e.g. "THREE BEATING HEARTS", "BURIED IN ASH").
+9. "searchQuery" MUST be a literal, concrete 2-5 word stock-video search query naming the exact physical subject shown on screen (e.g. "octopus underwater swimming", "mount vesuvius volcano ruins", "lion chasing savanna"). Never use abstract words.
+10. "fallbackQuery" MUST be a simpler 2-3 word backup query (e.g. "octopus ocean", "ancient ruins").
+11. "mediaPreference" MUST be "video" for real-world animals/nature/places/science, "image" for specific historical photos/artifacts/NASA space shots, or "ai" ONLY for impossible/unseen scenes (ancient cities alive, deep-sea mysteries, microscopic views).
+12. "aiPrompt" MUST describe ONE ultra-vivid, literal vertical 9:16 documentary scene matching that exact narration line (zero text/watermarks).
+13. "flowPrompt": 1 short, policy-safe single-action visual prompt (never use crash, explode, slam, smash, destroy, collapse, violent, fire, burn, kill, blood).
+14. "statusStamp" (optional, use on 2-4 beats): 1 short uppercase word (e.g. "SHOCKING", "RARE", "REAL", "HIDDEN", "PROVEN", "SOLVED", "CRACKS", "HOLDS").
+15. "callouts" (optional, include on 0-2 beats): array with 1 object {{"x": 0.5, "y": 0.48, "radius": 0.085}} (normalized 0..1 coordinates).
+16. "sfx" MUST be one of: "whoosh", "impact", "pop", "tick", "chime".
 
 EXACT JSON SCHEMA:
 {{
-  "title": "Punchy curiosity title under 70 chars #shorts",
+  "title": "Curiosity-gap title under 70 chars #shorts",
   "beats": [
     {{
       "id": 1,
       "durationSec": 6.0,
       "attemptNumber": 1,
-      "stageTitle": "FLAT CONCRETE SLAB",
+      "badgeLabel": "FACT 1",
+      "stageTitle": "THREE BEATING HEARTS",
       "anchorPhrase": "exact 2-4 words",
       "narration": "Short punchy spoken line.",
-      "statusStamp": "CRACKS",
-      "callouts": [{{ "x": 0.5, "y": 0.48, "radius": 0.085 }}],
-      "flowPrompt": "Close-up of a concrete beam bending slightly under a steel weight on a clean test bench.",
+      "searchQuery": "octopus swimming coral reef",
+      "fallbackQuery": "octopus underwater",
+      "mediaPreference": "video",
+      "aiPrompt": "Close-up vertical shot of a glowing giant Pacific octopus drifting over a sunlit coral reef, crisp water detail.",
+      "statusStamp": "HIDDEN",
+      "flowPrompt": "A Pacific octopus gliding calmly across a sunlit coral reef in clear blue ocean water.",
       "sfx": "impact"
     }}
   ]
@@ -875,6 +906,7 @@ def main() -> int:
     parser.add_argument("--voice", default=os.getenv("EDGE_TTS_VOICE", DEFAULT_VOICE))
     parser.add_argument("--sample", action="store_true", help="Use deterministic sample plan instead of Gemini API.")
     parser.add_argument("--skip-tts", action="store_true", help="Use silent voice.mp3 stub for offline checks.")
+    parser.add_argument("--no-auto-media", action="store_true", help="Skip fetching videos/images/AI visuals automatically.")
     parser.add_argument("--validate-only", action="store_true", help="Validate and repair manifest.json media paths without regenerating.")
     parser.add_argument("--upload", action="store_true", help="Upload rendered out/short.mp4 to YouTube.")
     parser.add_argument("--video-path", default="", help="Path to rendered MP4 when using --upload.")
@@ -932,6 +964,35 @@ def main() -> int:
         voice=args.voice,
         skip_tts=args.skip_tts,
     )
+
+    if not args.sample and not args.no_auto_media:
+        from short_media_fetcher import ShortMediaContext, resolve_beat_media
+
+        # Remove stale auto-fetched files from earlier runs so new topics never reuse old visuals
+        for old in media_dir.glob("auto_beat_*"):
+            old.unlink(missing_ok=True)
+        log("Fetching precision-matched videos & images (Coverr, Pexels, Pixabay, Wikimedia, NASA, Cloudflare AI)...")
+        media_ctx = ShortMediaContext(
+            media_dir=media_dir,
+            cache_dir=out_dir / ".media_cache",
+            log_fn=log,
+        )
+        matched_count = 0
+        for b in beats:
+            if b.get("mediaSource") == "manual":
+                log(f"  [Beat {b['id']}] Using manual clip -> {b['mediaUrl']}")
+                matched_count += 1
+                continue
+            hit = resolve_beat_media(media_ctx, b, int(b["id"]), topic=plan["title"])
+            if hit is not None:
+                m_type, m_url, m_prov = hit
+                b["mediaType"] = m_type
+                b["mediaUrl"] = m_url
+                b["mediaSource"] = m_prov
+                matched_count += 1
+            else:
+                log(f"  [Beat {b['id']}] No matching online asset found; keeping fallback image.")
+        log(f"Auto-media complete: {matched_count}/{len(beats)} beats matched with real visuals/AI.")
 
     manifest = {
         "title": plan["title"],

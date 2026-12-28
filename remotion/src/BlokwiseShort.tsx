@@ -77,7 +77,8 @@ function getStampTone(stamp: string): {bg: string; border: string; text: string}
 const BeatMedia: React.FC<{
   beat: BlokwiseBeat;
   durationInFrames: number;
-}> = ({beat, durationInFrames}) => {
+  beatIndex: number;
+}> = ({beat, durationInFrames, beatIndex}) => {
   const frame = useCurrentFrame();
   const src = resolvePublicAsset(beat.mediaUrl);
   if (!src) {
@@ -100,12 +101,23 @@ const BeatMedia: React.FC<{
     );
   }
 
+  const maxF = Math.max(1, durationInFrames - 1);
+  const zoomIn = beatIndex % 2 === 0;
   const kenBurnsScale = interpolate(
     frame,
-    [0, Math.max(1, durationInFrames - 1)],
-    [1.0, 1.08],
+    [0, maxF],
+    zoomIn ? [1.02, 1.12] : [1.12, 1.02],
     {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'},
   );
+  const panDir = beatIndex % 3 === 0 ? 1 : beatIndex % 3 === 1 ? -1 : 0;
+  const tx = interpolate(frame, [0, maxF], [-18 * panDir, 18 * panDir], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+  const ty = interpolate(frame, [0, maxF], zoomIn ? [10, -14] : [-12, 12], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
 
   return (
     <AbsoluteFill style={{overflow: 'hidden', backgroundColor: '#0b1220'}}>
@@ -115,7 +127,7 @@ const BeatMedia: React.FC<{
           width: '100%',
           height: '100%',
           objectFit: 'cover',
-          transform: `scale(${kenBurnsScale.toFixed(4)})`,
+          transform: `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${kenBurnsScale.toFixed(4)})`,
           transformOrigin: 'center center',
         }}
       />
@@ -124,12 +136,12 @@ const BeatMedia: React.FC<{
 };
 
 const TopHud: React.FC<{
-  attemptNumber: number;
+  badgeLabel: string;
   stageTitle: string;
   totalBeats: number;
   activeIndex: number;
   localProgress: number;
-}> = ({attemptNumber, stageTitle, totalBeats, activeIndex, localProgress}) => {
+}> = ({badgeLabel, stageTitle, totalBeats, activeIndex, localProgress}) => {
   const segments = Math.max(1, totalBeats);
   return (
     <div
@@ -172,7 +184,7 @@ const TopHud: React.FC<{
         })}
       </div>
 
-      {/* Dual pill: ATTEMPT N (#facc15) + STAGE_TITLE (dark) */}
+      {/* Dual pill: dynamic badge label (#facc15) + STAGE_TITLE (dark) */}
       <div style={{display: 'inline-flex', alignItems: 'center', alignSelf: 'flex-start', borderRadius: 999, overflow: 'hidden', boxShadow: '0 10px 28px rgba(0, 0, 0, 0.45)'}}>
         <div
           style={{
@@ -187,7 +199,7 @@ const TopHud: React.FC<{
             whiteSpace: 'nowrap',
           }}
         >
-          ATTEMPT {attemptNumber}
+          {badgeLabel}
         </div>
         <div
           style={{
@@ -457,7 +469,7 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
             durationInFrames={durationFrames}
             name={`Beat ${beat.id}: ${beat.stageTitle}`}
           >
-            <BeatMedia beat={beat} durationInFrames={durationFrames} />
+            <BeatMedia beat={beat} durationInFrames={durationFrames} beatIndex={index} />
 
             {/* Light edge-only readability scrims (zero blur over subject) */}
             <AbsoluteFill
@@ -490,8 +502,8 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
       {/* Persistent top HUD: N-segment progress bar + dual pill */}
       {activeBeat ? (
         <TopHud
-          attemptNumber={activeBeat.attemptNumber || activeIdx + 1}
-          stageTitle={activeBeat.stageTitle || 'STEP'}
+          badgeLabel={activeBeat.badgeLabel || `FACT ${activeBeat.attemptNumber || activeIdx + 1}`}
+          stageTitle={activeBeat.stageTitle || 'MOMENT'}
           totalBeats={sequencedBeats.length}
           activeIndex={activeIdx}
           localProgress={localProgress}

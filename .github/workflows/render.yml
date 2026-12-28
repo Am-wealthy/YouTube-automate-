@@ -61,7 +61,7 @@ jobs:
           python3 -m pip install --upgrade pip
           pip install -r pipeline/requirements.txt
 
-      - name: Generate manifest.json, flow_prompts.txt, voiceover, music, and SFX
+      - name: Generate manifest.json, fetch matched videos/images/AI visuals, voiceover, music, and SFX
         env:
           PYTHONUNBUFFERED: "1"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -69,6 +69,10 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+          COVERR_API_KEY: ${{ secrets.COVERR_API_KEY }}
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          FLUXNOTE_API_KEY: ${{ secrets.FLUXNOTE_API_KEY }}
           TOPIC_OVERRIDE: ${{ inputs.topic_override }}
         run: |
           python3 -u pipeline/generate_short.py --out-dir remotion

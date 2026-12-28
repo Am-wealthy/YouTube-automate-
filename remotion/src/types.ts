@@ -10,11 +10,13 @@ export interface BlokwiseBeat {
   id: number;
   durationSec: number;
   attemptNumber: number;
+  badgeLabel?: string;
   stageTitle: string;
   anchorPhrase: string;
   narration: string;
   mediaType: 'video' | 'image';
   mediaUrl: string;
+  mediaSource?: string;
   flowPrompt?: string;
   statusStamp?: string;
   callouts?: CalloutCircle[];
