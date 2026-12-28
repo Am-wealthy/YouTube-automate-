@@ -25,24 +25,26 @@ MAX_HISTORY = 6
 WAT_TZ = timezone(timedelta(hours=1), name="WAT")
 
 # ---------------------------------------------------------------------------
-# Voice rotation pools (natural Edge-TTS documentary/storytelling voices)
+# Voice rotation pools (Edge-TTS multilingual storytelling & fast-fact voices)
 # ---------------------------------------------------------------------------
+DEFAULT_TTS_RATE = "+12%"
+
 SHORT_VOICES: tuple[tuple[str, str, str], ...] = (
-    ("en-US-ChristopherNeural", "+9%", "-2Hz"),
-    ("en-GB-RyanNeural", "+10%", "-1Hz"),
-    ("en-US-AndrewNeural", "+8%", "0Hz"),
-    ("en-US-BrianNeural", "+9%", "-1Hz"),
-    ("en-AU-WilliamNeural", "+11%", "-1Hz"),
-    ("en-US-GuyNeural", "+8%", "-2Hz"),
+    ("en-US-AndrewMultilingualNeural", "+12%", "0Hz"),
+    ("en-US-BrianMultilingualNeural", "+12%", "-1Hz"),
+    ("en-US-ChristopherNeural", "+12%", "-2Hz"),
+    ("en-GB-RyanNeural", "+12%", "-1Hz"),
+    ("en-US-AndrewNeural", "+12%", "0Hz"),
+    ("en-US-BrianNeural", "+12%", "-1Hz"),
 )
 
 LONG_VOICES: tuple[tuple[str, str, str], ...] = (
-    ("en-US-ChristopherNeural", "+6%", "-4Hz"),
-    ("en-GB-RyanNeural", "+5%", "-3Hz"),
-    ("en-US-AndrewNeural", "+7%", "-2Hz"),
-    ("en-US-BrianNeural", "+6%", "-3Hz"),
-    ("en-US-EricNeural", "+5%", "-4Hz"),
-    ("en-AU-WilliamNeural", "+7%", "-2Hz"),
+    ("en-US-AndrewMultilingualNeural", "+12%", "-1Hz"),
+    ("en-US-BrianMultilingualNeural", "+12%", "-2Hz"),
+    ("en-US-ChristopherNeural", "+12%", "-3Hz"),
+    ("en-GB-RyanNeural", "+12%", "-2Hz"),
+    ("en-US-AndrewNeural", "+12%", "-1Hz"),
+    ("en-US-BrianNeural", "+12%", "-2Hz"),
 )
 
 # ---------------------------------------------------------------------------

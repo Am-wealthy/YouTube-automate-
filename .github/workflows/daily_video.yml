@@ -97,7 +97,7 @@ jobs:
           VIDEO_TYPE: long
           PUBLISH_HOUR: ${{ github.event.schedule == '0 4 * * *' && '06' || github.event.schedule == '0 12 * * *' && '14' || '' }}
           YOUTUBE_PRIVACY_STATUS: ${{ github.event_name == 'schedule' && 'private' || '' }}
-          BGM_VOLUME: "0.28"
+          BGM_VOLUME: "0.12"
           XFADE_DURATION: "0.45"
         run: python3 -u main.py
 

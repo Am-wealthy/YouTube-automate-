@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""
+Expert YouTube Scriptwriter & Automated Video Pipeline Director for Edge-TTS + FFmpeg.
+
+Takes any topic and generates strictly valid JSON optimized for energetic, human-sounding
+Edge-TTS voice generation (+12% rate, short 6-12 word sentences, dramatic "..." pauses)
+and automated FFmpeg/Remotion assembly (camera_motion, atmospheric overlay, and SFX cues).
+
+Output Schema:
+{
+  "recommended_voice": "en-US-AndrewMultilingualNeural" | "en-US-BrianMultilingualNeural",
+  "tts_rate": "+12%",
+  "scenes": [
+    {
+      "scene_id": 1,
+      "narration": "Short punchy line... with natural pauses.",
+      "image_prompt": "Dynamic mid-action cinematic shot, camera angle, lighting, no text.",
+      "camera_motion": "zoom_in_slow" | "zoom_out_slow" | "pan_left" | "pan_right" | "shake_intense",
+      "overlay": "embers_fire" | "fog_mist" | "dust_particles" | "rain_storm" | "light_rays" | "none",
+      "sfx": "whoosh" | "boom_impact" | "roar_growl" | "wind_ambience" | "none"
+    }
+  ]
+}
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+RECOMMENDED_VOICES: tuple[str, ...] = (
+    "en-US-AndrewMultilingualNeural",
+    "en-US-BrianMultilingualNeural",
+)
+DEFAULT_TTS_RATE = "+12%"
+
+DIRECTOR_CAMERA_MOTIONS: tuple[str, ...] = (
+    "zoom_in_slow",
+    "zoom_out_slow",
+    "pan_left",
+    "pan_right",
+    "shake_intense",
+)
+DIRECTOR_OVERLAYS: tuple[str, ...] = (
+    "embers_fire",
+    "fog_mist",
+    "dust_particles",
+    "rain_storm",
+    "light_rays",
+    "none",
+)
+DIRECTOR_SFX: tuple[str, ...] = (
+    "whoosh",
+    "boom_impact",
+    "roar_growl",
+    "wind_ambience",
+    "none",
+)
+
+HUMAN_PACING_RULES = """### VOICE & PACING RULES (CRITICAL FOR HUMAN SOUND):
+1. Default Voice: Recommend "en-US-AndrewMultilingualNeural" (warm, engaging storytelling) or "en-US-BrianMultilingualNeural" (deeper, fast-paced facts).
+2. Speech Rate: Always set Edge-TTS rate to "+12%" so the delivery sounds energetic and never sluggish.
+3. Human Timing Tricks:
+   - Write in short, punchy sentences (6 to 12 words max per sentence).
+   - Never use long, complex sentences with multiple commas.
+   - Use ellipses ("...") to force natural dramatic pauses before a big reveal (e.g., "In nineteen seventy-three... something went horribly wrong.").
+   - Use periods instead of commas to force crisp breath breaks between ideas.
+   - Spell out numbers and symbols phonetically when helpful so Edge-TTS reads them smoothly (e.g., "nineteen seventy-three", "three hundred feet")."""
+
+
+def choose_recommended_voice(topic: str) -> str:
+    """Pick BrianMultilingualNeural for punchy facts/science/engineering, AndrewMultilingualNeural for storytelling/history/mystery."""
+    lower = str(topic or "").lower()
+    fact_keywords = (
+        "fact", "science", "physics", "engineering", "dam", "bridge", "space", "planet",
+        "asteroid", "speed", "deepest", "tallest", "number", "trench", "volcano", "shark", "animal",
+    )
+    if any(kw in lower for kw in fact_keywords):
+        return "en-US-BrianMultilingualNeural"
+    return "en-US-AndrewMultilingualNeural"
+
+
+def format_human_tts_narration(text: str, max_words_per_sentence: int = 12) -> str:
+    """Clean and lightly enforce crisp breath breaks & human pacing without mangling ellipses."""
+    s = re.sub(r"\[[^\]]*\]|\([^)]*\)|<[^>]*>", " ", str(text or ""))
+    s = re.sub(r"[*_`#]+", "", s)
+    s = re.sub(r"\.{4,}", "...", s)
+    s = re.sub(r"\s+\.\.\.", "...", s)
+    s = re.sub(r"\.\.\.\s*", "... ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+
+    # Split overly long multi-comma sentences into crisp period-separated beats
+    parts: list[str] = []
+    for raw_sent in re.split(r"(?<=[.!?])\s+", s):
+        sent = raw_sent.strip()
+        if not sent:
+            continue
+        # Preserve intentional dramatic ellipses
+        if "..." in sent:
+            parts.append(sent)
+            continue
+        words = sent.split()
+        if len(words) > max_words_per_sentence and "," in sent:
+            clauses = [c.strip().rstrip(",") for c in sent.split(",") if c.strip()]
+            rebuilt: list[str] = []
+            for idx, cl in enumerate(clauses):
+                if not cl:
+                    continue
+                if idx == len(clauses) - 1 and not cl.endswith((".", "!", "?")):
+                    cl = cl + "."
+                elif idx < len(clauses) - 1 and not cl.endswith((".", "!", "?")):
+                    cl = cl + "."
+                    cl = cl[0].upper() + cl[1:] if len(cl) > 1 else cl.upper()
+                if idx > 0 and cl:
+                    cl = cl[0].upper() + cl[1:]
+                rebuilt.append(cl)
+            parts.append(" ".join(rebuilt))
+        else:
+            parts.append(sent)
+    return re.sub(r"\s+", " ", " ".join(parts)).strip()
+
+
+def _strip_fences(raw: str) -> str:
+    txt = str(raw or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\s*```$", "", txt)
+    return txt.strip()
+
+
+def normalize_director_plan(raw_data: dict[str, Any], topic: str) -> dict[str, Any]:
+    """Validate and enforce exact director JSON schema for Edge-TTS + FFmpeg assembly."""
+    voice = str(raw_data.get("recommended_voice") or "").strip()
+    if voice not in RECOMMENDED_VOICES:
+        voice = choose_recommended_voice(topic)
+
+    raw_scenes = raw_data.get("scenes") or []
+    if not isinstance(raw_scenes, list) or not raw_scenes:
+        raise ValueError("Director script JSON contained no scenes.")
+
+    scenes: list[dict[str, Any]] = []
+    for idx, sc in enumerate(raw_scenes, start=1):
+        if not isinstance(sc, dict):
+            continue
+        narration = format_human_tts_narration(str(sc.get("narration") or ""))
+        if not narration:
+            continue
+        img_prompt = str(sc.get("image_prompt") or "").strip()
+        if not img_prompt:
+            img_prompt = f"Dynamic cinematic shot capturing '{topic}', dramatic lighting, mid-action motion, zero text."
+        elif "no text" not in img_prompt.lower() and "zero text" not in img_prompt.lower():
+            img_prompt = img_prompt.rstrip(".") + ", zero text, no watermarks."
+
+        motion = str(sc.get("camera_motion") or "").strip().lower()
+        if motion not in DIRECTOR_CAMERA_MOTIONS:
+            motion = DIRECTOR_CAMERA_MOTIONS[(idx - 1) % 4]
+
+        overlay = str(sc.get("overlay") or "none").strip().lower()
+        if overlay not in DIRECTOR_OVERLAYS:
+            overlay = "none"
+
+        sfx = str(sc.get("sfx") or "none").strip().lower()
+        if sfx not in DIRECTOR_SFX:
+            sfx = "whoosh" if idx == 1 else "none"
+
+        try:
+            scene_id = int(sc.get("scene_id") or idx)
+        except (TypeError, ValueError):
+            scene_id = idx
+
+        scenes.append({
+            "scene_id": scene_id,
+            "narration": narration,
+            "image_prompt": img_prompt,
+            "camera_motion": motion,
+            "overlay": overlay,
+            "sfx": sfx,
+        })
+
+    if not scenes:
+        raise ValueError("All scenes were empty after normalization.")
+
+    return {
+        "recommended_voice": voice,
+        "tts_rate": DEFAULT_TTS_RATE,
+        "scenes": scenes,
+    }
+
+
+def build_director_prompt(topic: str, scene_count: int = 8) -> str:
+    return f"""You are an expert YouTube scriptwriter and automated video pipeline director.
+Take the topic below and generate a high-retention script formatted specifically for Edge-TTS voice generation and FFmpeg video assembly.
+
+TOPIC: "{topic}"
+
+{HUMAN_PACING_RULES}
+
+### OUTPUT FORMAT:
+Return ONLY a valid JSON object (no markdown fences, no commentary) with:
+- "recommended_voice": "en-US-AndrewMultilingualNeural" or "en-US-BrianMultilingualNeural"
+- "tts_rate": "+12%"
+- "scenes": Array of {scene_count} scenes (4 to 6 seconds spoken each), where each object has:
+  - "scene_id": integer starting at 1
+  - "narration": Exact spoken text formatted with the human pacing rules above.
+  - "image_prompt": Dynamic, action-oriented prompt describing camera angle, lighting, and mid-action motion, no text.
+  - "camera_motion": One of ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"].
+  - "overlay": One of ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"].
+  - "sfx": One of ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "none"]."""
+
+
+def generate_director_script(topic: str, scene_count: int = 8) -> dict[str, Any]:
+    """Generate a director JSON script via Gemini (with Groq fallback)."""
+    prompt = build_director_prompt(topic, scene_count=scene_count)
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    last_err: Exception | None = None
+
+    if api_key:
+        from google import genai
+        from google.genai import types
+
+        client = genai.Client(api_key=api_key)
+        models: list[str] = []
+        env_model = os.getenv("GEMINI_MODEL", "").strip()
+        if env_model and not env_model.startswith(("gemini-1.5", "gemini-2.0", "gemini-pro")):
+            models.append(env_model)
+        for m in ("gemini-helium", "gemini-3.5-flash-lite"):
+            if m not in models:
+                models.append(m)
+
+        for model_name in models:
+            try:
+                cfg: dict[str, Any] = {"response_mime_type": "application/json"}
+                if not model_name.startswith(("gemini-helium", "gemini-4-")):
+                    cfg["temperature"] = 0.7
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(**cfg),
+                )
+                parsed = json.loads(_strip_fences(getattr(resp, "text", "") or ""))
+                return normalize_director_plan(parsed, topic)
+            except Exception as exc:
+                last_err = exc
+
+    groq_key = os.getenv("GROQ_API_KEY", "").strip()
+    if groq_key:
+        import urllib.request
+
+        groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
+        body = json.dumps({
+            "model": groq_model,
+            "messages": [
+                {"role": "system", "content": "Return strictly valid JSON ONLY."},
+                {"role": "user", "content": prompt},
+            ],
+            "response_format": {"type": "json_object"},
+            "temperature": 0.65,
+            "max_tokens": 3072,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.groq.com/openai/v1/chat/completions",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {groq_key}",
+                "Content-Type": "application/json",
+                "User-Agent": "YouTubeAutomateDirector/1.0",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=90) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        raw = _strip_fences((((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or "")
+        return normalize_director_plan(json.loads(raw), topic)
+
+    raise RuntimeError(f"GEMINI_API_KEY (or GROQ_API_KEY) is required to generate director script. Last error: {last_err}")
+
+
+def build_ffmpeg_overlay_filter(overlay: str, width: int = 1920, height: int = 1080) -> str:
+    """
+    Return a fast, subtle FFmpeg atmospheric video filter matching the director `overlay` cue.
+    Safe across FFmpeg 4.4+ without requiring external stock overlay files.
+    """
+    ov = str(overlay or "none").strip().lower()
+    if ov == "embers_fire":
+        return "colorbalance=rs=0.14:gs=0.02:bs=-0.10:rm=0.08:bm=-0.06,eq=contrast=1.06:saturation=1.16"
+    if ov == "fog_mist":
+        return "eq=contrast=0.92:brightness=0.04:saturation=0.78,vignette=angle=PI/3.6"
+    if ov == "dust_particles":
+        return "noise=alls=6:allf=t+u,eq=contrast=1.04:saturation=0.92"
+    if ov == "rain_storm":
+        return "colorbalance=bs=0.12:rs=-0.06:bm=0.08,eq=contrast=1.08:brightness=-0.04:saturation=0.82"
+    if ov == "light_rays":
+        return "eq=contrast=1.05:brightness=0.03:saturation=1.06,unsharp=5:5:0.35"
+    return ""
+
+
+def synthesize_director_sfx_pack(sfx_dir: Path) -> dict[str, Path]:
+    """Synthesize deterministic WAV SFX files for all director cues (`whoosh`, `boom_impact`, `roar_growl`, `wind_ambience`)."""
+    sfx_dir.mkdir(parents=True, exist_ok=True)
+    specs = {
+        "whoosh": (
+            "anoisesrc=color=pink:duration=0.45:amplitude=0.55",
+            "bandpass=f=650:width_type=h:w=900,afade=t=in:st=0:d=0.14,afade=t=out:st=0.22:d=0.23,volume=0.85",
+        ),
+        "boom_impact": (
+            "sine=frequency=58:duration=0.85",
+            "lowpass=f=150,afade=t=in:st=0:d=0.006,afade=t=out:st=0.10:d=0.75,volume=0.95",
+        ),
+        "roar_growl": (
+            "anoisesrc=color=brown:duration=1.15:amplitude=0.65",
+            "bandpass=f=180:width_type=h:w=220,tremolo=f=14:d=0.65,afade=t=in:st=0:d=0.12,afade=t=out:st=0.60:d=0.55,volume=0.88",
+        ),
+        "wind_ambience": (
+            "anoisesrc=color=pink:duration=2.40:amplitude=0.35",
+            "bandpass=f=420:width_type=h:w=320,tremolo=f=0.7:d=0.55,afade=t=in:st=0:d=0.45,afade=t=out:st=1.70:d=0.70,volume=0.62",
+        ),
+    }
+    paths: dict[str, Path] = {}
+    for name, (src, af) in specs.items():
+        real_match = next(
+            (
+                sfx_dir / f"{name}{ext}"
+                for ext in (".mp3", ".wav", ".ogg", ".m4a")
+                if (sfx_dir / f"{name}{ext}").is_file() and (sfx_dir / f"{name}{ext}").stat().st_size > 1024
+            ),
+            None,
+        )
+        if real_match is not None:
+            paths[name] = real_match
+            continue
+        dest = sfx_dir / f"{name}.wav"
+        paths[name] = dest
+        res = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "lavfi", "-i", src,
+                "-af", f"{af},aresample=48000,aformat=sample_fmts=s16:sample_rates=48000:channel_layouts=stereo",
+                str(dest),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if res.returncode != 0:
+            raise RuntimeError(f"Failed to synthesize SFX '{name}': {(res.stderr or '')[-400:]}")
+    return paths
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Generate Edge-TTS + FFmpeg optimized YouTube director script JSON.")
+    parser.add_argument("--topic", required=True, help="Video topic.")
+    parser.add_argument("--scenes", type=int, default=8, help="Target number of 4-6s scenes (default: 8).")
+    parser.add_argument("--out", default="", help="Optional output JSON path.")
+    parser.add_argument("--synth-sfx", default="", help="Optional directory to synthesize director SFX WAV files.")
+    args = parser.parse_args()
+
+    if args.synth_sfx:
+        synthesize_director_sfx_pack(Path(args.synth_sfx))
+
+    plan = generate_director_script(args.topic, scene_count=max(4, min(20, args.scenes)))
+    formatted = json.dumps(plan, indent=2, ensure_ascii=False)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(formatted + "\n", encoding="utf-8")
+        print(f"Wrote director script ({len(plan['scenes'])} scenes, voice={plan['recommended_voice']}, rate={plan['tts_rate']}) -> {out_path}")
+    else:
+        print(formatted)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -27,6 +27,8 @@ export interface BlokwiseBeat {
   flowPrompt?: string;
   statusStamp?: string;
   callouts?: CalloutCircle[];
+  cameraMotion?: 'zoom_in_slow' | 'zoom_out_slow' | 'pan_left' | 'pan_right' | 'shake_intense';
+  overlay?: 'embers_fire' | 'fog_mist' | 'dust_particles' | 'rain_storm' | 'light_rays' | 'none';
   sfxUrl?: string;
 }
 

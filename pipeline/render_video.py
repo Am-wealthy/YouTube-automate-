@@ -74,8 +74,15 @@ from thumbnail_builder import (  # noqa: E402
 )
 from style_variants import pick_long_style  # noqa: E402
 from music_picker import build_long_music_bed  # noqa: E402
+from edge_tts_director import (  # noqa: E402
+    build_ffmpeg_overlay_filter,
+    synthesize_director_sfx_pack,
+)
 
-ALLOWED_MOTIONS = ("zoom_in", "zoom_out", "pan_left", "pan_right", "drift_tl", "drift_tr")
+ALLOWED_MOTIONS = (
+    "zoom_in", "zoom_out", "pan_left", "pan_right", "drift_tl", "drift_tr",
+    "zoom_in_slow", "zoom_out_slow", "shake_intense",
+)
 ALLOWED_TRANSITIONS = ("fade", "fadeblack", "fadegrays", "dissolve", "smoothleft", "smoothup", "cut")
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".webm"}
@@ -84,8 +91,8 @@ WIKIMEDIA_USER_AGENT = "AutoDocVideoPipeline/1.0 (educational-youtube-automation
 HTTP_TIMEOUT: tuple[int, int] = (10, 30)
 FPS = 30
 XFADE_BATCH_SIZE = 6
-SFX_VOLUME = 0.07
-TRANSITION_SFX_VOLUME = 0.18
+SFX_VOLUME = 0.35
+TRANSITION_SFX_VOLUME = 0.35
 INTRA_CHAPTER_XFADE = "fade"
 INTRA_CHAPTER_XFADE_SEC = 0.50
 CHAPTER_XFADE = "fadeblack"
@@ -109,15 +116,15 @@ BT709_COLOR_TAGS: tuple[str, ...] = (
     "-color_trc", "bt709",
 )
 TARGET_LOUDNORM_FILTER = "loudnorm=I=-15:TP=-1.5:LRA=8"
-BGM_DEFAULT_VOLUME = 0.28
+BGM_DEFAULT_VOLUME = 0.12
 BGM_HISTORY_FILE = Path(__file__).resolve().parent.parent / "data" / "used_music.json"
 BGM_HISTORY_MAX = 25
 
-# Solemn / mysterious documentary voice & audio mastering defaults
-DEFAULT_DOC_VOICE = "en-US-ChristopherNeural"
-DOC_VOICE_OPTIONS: tuple[str, ...] = ("en-US-ChristopherNeural", "en-GB-RyanNeural")
-EDGE_TTS_RATE = "+6%"
-EDGE_TTS_PITCH = "-4Hz"
+# Energetic human-paced documentary voice & audio mastering defaults
+DEFAULT_DOC_VOICE = "en-US-AndrewMultilingualNeural"
+DOC_VOICE_OPTIONS: tuple[str, ...] = ("en-US-AndrewMultilingualNeural", "en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-GB-RyanNeural")
+EDGE_TTS_RATE = "+12%"
+EDGE_TTS_PITCH = "-1Hz"
 SENTENCE_PAUSE_SEC = 0.24
 CHAPTER_PAUSE_SEC = 0.70
 BGM_FADE_IN_SEC = 2.5
@@ -3229,9 +3236,10 @@ def build_photo_zoompan_filter(motion: str, duration_sec: float, width: int, hei
     # Smooth cosine ease-in-out for organic motorized-slider feel: 0.5 - 0.5*cos(PI*on/denom)
     ease = f"(0.5-0.5*cos(PI*on/{denom}))"
 
-    if motion == "zoom_out":
+    if motion in ("zoom_out", "zoom_out_slow"):
+        zd = zoom_delta * (0.72 if motion == "zoom_out_slow" else 1.0)
         zp = (
-            f"zoompan=z='{KEN_BURNS_MAX_ZOOM:.3f}-{zoom_delta:.3f}*{ease}':"
+            f"zoompan=z='{KEN_BURNS_MAX_ZOOM:.3f}-{zd:.3f}*{ease}':"
             "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
@@ -3247,6 +3255,13 @@ def build_photo_zoompan_filter(motion: str, duration_sec: float, width: int, hei
             f"x='(iw-iw/zoom)*{ease}':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
+    elif motion == "shake_intense":
+        zp = (
+            f"zoompan=z='1.08+0.025*abs(sin(on/2.4))':"
+            "x='iw/2-(iw/zoom/2)+18*sin(on*1.9)':"
+            "y='ih/2-(ih/zoom/2)+12*cos(on*2.3)':"
+            f"d={frames}:s={width}x{height}:fps={FPS}"
+        )
     elif motion == "drift_tl":
         zp = (
             f"zoompan=z='1.02+{(zoom_delta - 0.02):.3f}*{ease}':"
@@ -3257,6 +3272,12 @@ def build_photo_zoompan_filter(motion: str, duration_sec: float, width: int, hei
         zp = (
             f"zoompan=z='1.02+{(zoom_delta - 0.02):.3f}*{ease}':"
             f"x='(iw-iw/zoom)*(0.18+0.55*{ease})':y='(ih-ih/zoom)*(0.72-0.42*{ease})':"
+            f"d={frames}:s={width}x{height}:fps={FPS}"
+        )
+    elif motion == "zoom_in_slow":
+        zp = (
+            f"zoompan=z='1.0+{(zoom_delta * 0.72):.3f}*{ease}':"
+            "x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS}"
         )
     else:  # zoom_in (smooth documentary push)
@@ -3550,6 +3571,7 @@ def render_scene_segment(
     sfx_path: Path | None = None,
     chapter_number: int = 0,
     country_or_region: str = "",
+    overlay: str = "none",
 ) -> None:
     """Normalize every scene to exact H.264/yuv420p/30fps/widthxheight + 48kHz stereo AAC before stitching."""
     total_dur = max(0.8, duration_sec + tail_pad_sec)
@@ -3564,12 +3586,15 @@ def render_scene_segment(
         height=height,
     )
 
+    ov_vf = build_ffmpeg_overlay_filter(overlay, width=width, height=height)
     is_archival_frame = False
     if media_type == "video":
         base_vf = (
             f"scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
             f"crop={width}:{height},fps={FPS},setsar=1,format=yuv420p"
         )
+        if ov_vf:
+            base_vf = f"{base_vf},{ov_vf},format=yuv420p"
         input_args = ["-stream_loop", "-1", "-i", str(media_path)]
     elif _needs_archival_pillarbox(media_path, width, height):
         # Museum documentary framing: blurred dark backdrop + delicate bordered full-height archival photo + gentle push
@@ -3590,8 +3615,12 @@ def render_scene_segment(
             f"zoompan=z='1.0+0.065*{ease}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
             f"d={frames}:s={width}x{height}:fps={FPS},fps={FPS},setsar=1,format=yuv420p"
         )
+        if ov_vf:
+            base_vf = f"{base_vf},{ov_vf},format=yuv420p"
     else:
         base_vf = build_photo_zoompan_filter(motion, total_dur, width, height)
+        if ov_vf:
+            base_vf = f"{base_vf},{ov_vf},format=yuv420p"
         input_args = ["-loop", "1", "-framerate", str(FPS), "-i", str(media_path)]
 
     a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
@@ -4188,7 +4217,7 @@ def finalize_with_subtitles_and_ducked_bgm(
         mix_labels: list[str] = []
 
         if use_bgm and bgm_idx is not None:
-            # 1) Pre-level narration cleanly to -15 LUFS with warm vocal clarity EQ + compression so voice ALWAYS dominates
+            # 1) Pre-level narration cleanly to -15 LUFS at explicit volume=1.0 so Edge-TTS voice is loud and clear
             vo_chain = (
                 f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
                 "highpass=f=80,lowpass=f=12000,"
@@ -4197,12 +4226,11 @@ def finalize_with_subtitles_and_ducked_bgm(
                 "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
                 "loudnorm=I=-15:TP=-1.5:LRA=6,"
                 "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                "volume=1.0,"
                 "asplit=2[vo_main][vo_sc]"
             )
-            # 2) Pre-level ANY fetched/synthesized solemn BGM to -16 LUFS, gently carve a vocal pocket (-4dB @ 2.2kHz),
-            #    then apply bgm_volume (default 0.28 -> ~-29 dB in pauses, ~-37 dB under speech vs -17 dB voice)
-            #    so the solemn score is clearly audible yet ALWAYS stays softly behind the speaker
-            safe_bgm_vol = max(0.16, min(0.36, float(bgm_volume)))
+            # 2) Loop background music softly underneath at volume=0.12 (exact cut at voice end via amix duration=first)
+            safe_bgm_vol = max(0.0, min(0.50, float(bgm_volume)))
             bgm_chain = (
                 f"[{bgm_idx}:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
                 "loudnorm=I=-16:TP=-2.0:LRA=8,"
@@ -4213,7 +4241,7 @@ def finalize_with_subtitles_and_ducked_bgm(
                 f"volume={safe_bgm_vol:.3f},"
                 f"afade=t=in:st=0:d={BGM_FADE_IN_SEC:.1f},afade=t=out:st={fade_out_start:.2f}:d={BGM_FADE_OUT_SEC:.1f}[bgm]"
             )
-            # 3) Smooth, musical sidechain ducking keyed off the pre-leveled narrator (~19-20 dB below voice while speaking, ~12 dB in pauses)
+            # 3) Smooth, musical sidechain ducking keyed off the pre-leveled narrator
             duck_chain = (
                 "[bgm][vo_sc]sidechaincompress=threshold=0.04:ratio=2.2:attack=35:release=600:knee=4:makeup=1[bgm_duck]"
             )
@@ -4225,7 +4253,8 @@ def finalize_with_subtitles_and_ducked_bgm(
                 "highpass=f=80,lowpass=f=12000,"
                 "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
                 "loudnorm=I=-15:TP=-1.5:LRA=6,"
-                "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[vo_main]"
+                "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                "volume=1.0[vo_main]"
             )
             mix_labels.append("[vo_main]")
 
@@ -4277,7 +4306,7 @@ def finalize_with_subtitles_and_ducked_bgm(
             f"(duration={total_dur:.1f}s, grade={apply_color_grade}, halation={enable_halation}, "
             f"scrim={use_scrim}, gfx_ass={use_gfx_ass}, progress_bar={use_bar}, "
             f"bgm={bgm_path.name if (use_bgm and bgm_path is not None) else 'none'}, "
-            f"bgm_vol={max(0.16, min(0.36, float(bgm_volume))):.3f}, "
+            f"bgm_vol={max(0.0, min(0.50, float(bgm_volume))):.3f}, "
             f"lower_thirds={len(chapter_lower_thirds or [])}, trans_sfx={len(valid_trans_times) if use_sfx else 0}, "
             f"loudnorm=-15 LUFS, BT.709)."
         )
@@ -4526,6 +4555,11 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     assets_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        sfx_dir.mkdir(parents=True, exist_ok=True)
+        synthesize_director_sfx_pack(sfx_dir)
+    except Exception as exc:
+        print(f"WARN: director SFX synthesis skipped: {exc}", flush=True)
 
     script = json.loads(Path(args.script).resolve().read_text(encoding="utf-8"))
     title = str(script.get("title") or script.get("video_title") or "Documentary").strip()
@@ -4875,6 +4909,7 @@ def main() -> int:
                 sfx_path=sfx_path,
                 chapter_number=ch_num,
                 country_or_region=country_or_region,
+                overlay=str(sc.get("overlay") or "none"),
             )
             rendered_files.append(seg_path)
             if is_new_chapter and ch_num >= 1 and len(rendered_files) > 1:
@@ -5039,7 +5074,7 @@ def main() -> int:
             stitched_mp4=stitched_path,
             srt_path=sub_to_burn,
             bgm_path=bgm_path,
-            bgm_volume=max(0.16, min(0.36, args.bgm_volume)),
+            bgm_volume=max(0.0, min(0.50, args.bgm_volume)),
             out_mp4=final_video,
             chapter_lower_thirds=chapter_lower_thirds,
             chapter_transition_times=chapter_transition_times,

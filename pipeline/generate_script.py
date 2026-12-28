@@ -53,12 +53,15 @@ FALLBACK_MODELS: tuple[str, ...] = (
     "gemini-4-hydrogen",
     "gemini-4-neon",
 )
-ALLOWED_MOTIONS = ["zoom_in", "zoom_out", "pan_left", "pan_right", "drift_tl", "drift_tr"]
+ALLOWED_MOTIONS = [
+    "zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense",
+    "zoom_in", "zoom_out", "drift_tl", "drift_tr",
+]
 ALLOWED_TRANSITIONS = ["fade", "dissolve", "fadegrays", "smoothup"]
 BEAT_MIN_SEC = 2.0
 BEAT_MAX_SEC = 4.5
-TTS_WORDS_PER_SEC = 2.25  # edge-tts en-US-ChristopherNeural at -10% rate (~5-10 words per 2-4.5s beat)
-BEAT_MAX_WORDS = 11
+TTS_WORDS_PER_SEC = 2.65  # edge-tts en-US-AndrewMultilingualNeural / BrianMultilingualNeural at +12% rate (~6-12 words per 2-4.5s beat)
+BEAT_MAX_WORDS = 12
 DIAGRAM_ARCHIVE_KEYWORDS: tuple[str, ...] = (
     "map", "diagram", "chart", "graph", "blueprint", "cross-section", "cross section",
     "timeline", "archive", "archival", "document", "manuscript", "painting", "portrait",
@@ -89,6 +92,9 @@ ALLOWED_SFX_TAGS = {
     "chapter_boom",
     "whoosh",
     "boom",
+    "boom_impact",
+    "roar_growl",
+    "wind_ambience",
     "heartbeat",
     "riser",
     "ambient_wind",
@@ -96,6 +102,14 @@ ALLOWED_SFX_TAGS = {
     "thunder",
     "stat_ping",
     "camera_click",
+}
+ALLOWED_OVERLAYS = {
+    "embers_fire",
+    "fog_mist",
+    "dust_particles",
+    "rain_storm",
+    "light_rays",
+    "none",
 }
 ALLOWED_MOODS: tuple[str, ...] = ("mysterious", "solemn", "eerie_arctic", "tense_disaster")
 MAX_AI_SCENES_PER_VIDEO = 6
@@ -553,14 +567,20 @@ def normalize_sfx_tag(raw_sfx: Any) -> str:
         return tag
     if "chapter" in tag and "boom" in tag:
         return "chapter_boom"
+    if "roar" in tag or "growl" in tag or "beast" in tag or "predator" in tag:
+        return "roar_growl"
+    if "boom_impact" in tag or ("impact" in tag and "boom" in tag):
+        return "boom_impact"
+    if "wind_ambience" in tag:
+        return "wind_ambience"
     if "wind" in tag:
-        return "ambient_wind"
+        return "wind_ambience"
     if "click" in tag or "shutter" in tag:
         return "camera_click"
     if "stat" in tag or "ping" in tag or "chime" in tag:
         return "stat_ping"
     if "boom" in tag or "hit" in tag or "impact" in tag:
-        return "boom"
+        return "boom_impact"
     if "whoosh" in tag or "swoosh" in tag:
         return "whoosh"
     return "none"
@@ -731,9 +751,17 @@ def _normalize_single_beat(
         str(raw_beat.get("visual_alignment_note") or f"Visual directly matches spoken subject: {exact_q}.")
     )[:180]
     interrupt = normalize_pattern_interrupt(raw_beat.get("pattern_interrupt"))
-    sfx_tag = normalize_sfx_tag(raw_beat.get("sfx_event") or raw_beat.get("sfx_tag"))
+    sfx_tag = normalize_sfx_tag(raw_beat.get("sfx") or raw_beat.get("sfx_event") or raw_beat.get("sfx_tag"))
 
-    camera_motion = "zoom_in" if interrupt == "cut_to_close_up" else ALLOWED_MOTIONS[(idx - 1) % len(ALLOWED_MOTIONS)]
+    raw_motion = str(raw_beat.get("camera_motion") or "").strip().lower()
+    if raw_motion in ALLOWED_MOTIONS:
+        camera_motion = raw_motion
+    elif interrupt == "cut_to_close_up":
+        camera_motion = "zoom_in_slow"
+    else:
+        camera_motion = ALLOWED_MOTIONS[(idx - 1) % len(ALLOWED_MOTIONS)]
+    raw_overlay = str(raw_beat.get("overlay") or "none").strip().lower()
+    overlay = raw_overlay if raw_overlay in ALLOWED_OVERLAYS else "none"
     transition = (
         "cut"
         if interrupt in ("cut_to_close_up", "hard_cut", "brief_silence_before_reveal")
@@ -824,8 +852,10 @@ def _normalize_single_beat(
         "pattern_interrupt": interrupt,
         "sfx_tag": sfx_tag,
         "sfx_event": sfx_tag,
+        "sfx": sfx_tag,
         "mood": scene_mood,
         "camera_motion": camera_motion,
+        "overlay": overlay,
         "transition": transition,
     }
 
@@ -1300,14 +1330,22 @@ def generate_outline(
     raise ValueError(f"Failed to produce a valid entity-locked outline after 3 attempts: {last_errors}")
 
 
-CHAPTER_SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor and Head Scriptwriter writing ONE compact chapter JSON object (solemn late-night BBC/NatGeo mystery tone).
-Break every narration paragraph into short visual beats lasting 2 to 4.5 seconds (5-10 spoken words each). Tie every beat's visual query directly to its spoken `anchor_phrase`. Prefer `"media_type": "video"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places; use `"media_type": "image"` (Wikimedia Commons) for exact diagrams, maps, charts, or historical objects. Clean Edge-TTS sentences only (no brackets or stage cues).
+CHAPTER_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director writing ONE compact chapter JSON object for Edge-TTS + FFmpeg documentary assembly (solemn late-night BBC/NatGeo mystery tone).
+VOICE & PACING RULES (CRITICAL FOR HUMAN SOUND):
+- Default voice: "en-US-AndrewMultilingualNeural" (warm storytelling) or "en-US-BrianMultilingualNeural" (deeper, fast-paced facts) at "+12%" rate.
+- Write in short, punchy sentences (6 to 12 words max per sentence).
+- Never use long, complex sentences with multiple commas.
+- Use ellipses ("...") to force natural dramatic pauses before a big reveal (e.g., "In nineteen seventy-three... something went horribly wrong.").
+- Use periods instead of commas for crisp breath breaks between ideas.
+- Spell out numbers and symbols phonetically when helpful so Edge-TTS reads them smoothly.
+- Break every paragraph into short visual beats lasting 2 to 4.5 seconds (or 4-6s dramatic scenes). Tie every beat's visual query directly to its spoken `anchor_phrase`. Prefer `"media_type": "video"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places; use `"media_type": "image"` (Wikimedia Commons) for exact diagrams, maps, charts, or historical objects. Clean Edge-TTS sentences only (no brackets or stage cues).
+- For every beat include `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], and `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "chapter_boom", "none"].
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
   "open_loop_bridge": "Short teasing transition line to the next chapter.",
   "beats": [
     {
-      "narration": "In nineteen eleven, Griffith Taylor mapped Blood Falls.",
+      "narration": "In nineteen eleven... Griffith Taylor mapped Blood Falls.",
       "anchor_phrase": "mapped Blood Falls",
       "media_type": "image",
       "visual_source": "stock",
@@ -1315,6 +1353,9 @@ Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no comm
       "must_include_any": ["glacier", "map", "antarctica"],
       "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
       "ai_prompt": "",
+      "camera_motion": "zoom_in_slow",
+      "overlay": "fog_mist",
+      "sfx": "chapter_boom",
       "sfx_event": "chapter_boom",
       "sfx_tag": "chapter_boom",
       "mood": "solemn"
@@ -1322,18 +1363,20 @@ Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no comm
   ]
 }"""
 
-META_SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor and Head Scriptwriter for a solemn mystery documentary channel.
-Write punchy 2-4.5s cold-open hook beats (5-10 spoken words each) with `anchor_phrase`, `"media_type": "video"` (preferred for action/scenes/places) or `"image"` (diagrams/maps/history), clean Edge-TTS narration (no brackets/stage cues), and ONE consistent `"music_mood"`.
+META_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director for a solemn mystery documentary channel (Edge-TTS at "+12%" using "en-US-AndrewMultilingualNeural" or "en-US-BrianMultilingualNeural").
+Write punchy cold-open hook beats (6 to 12 words max per sentence, NO long multi-comma sentences, use ellipses "..." before big reveals, periods instead of commas for crisp breath breaks, spell out tricky numbers). Include `anchor_phrase`, `"media_type": "video"` (preferred for action/scenes/places) or `"image"` (diagrams/maps/history), `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "none"], and ONE consistent `"music_mood"`.
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
   "title": "Calm curiosity-driven documentary title (max 65 chars)",
+  "recommended_voice": "en-US-AndrewMultilingualNeural",
+  "tts_rate": "+12%",
   "music_mood": "solemn",
   "mood": "solemn",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
   "tags": ["documentary", "mystery", "history"],
   "hook_beats": [
     {
-      "narration": "Dark waves battered the cliffs before midnight.",
+      "narration": "Dark waves battered the cliffs... just before midnight.",
       "anchor_phrase": "Dark waves battered",
       "media_type": "video",
       "visual_source": "stock",
@@ -1341,8 +1384,11 @@ Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no comm
       "must_include_any": ["ocean", "waves", "coast", "fog"],
       "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
       "ai_prompt": "",
-      "sfx_event": "none",
-      "sfx_tag": "none",
+      "camera_motion": "zoom_in_slow",
+      "overlay": "rain_storm",
+      "sfx": "wind_ambience",
+      "sfx_event": "wind_ambience",
+      "sfx_tag": "wind_ambience",
       "mood": "solemn"
     }
   ]

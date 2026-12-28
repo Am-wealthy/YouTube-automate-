@@ -24,6 +24,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 from datetime import datetime, timezone
@@ -42,6 +43,13 @@ from thumbnail_builder import (  # noqa: E402
 )
 from music_picker import build_short_music_bed  # noqa: E402
 from style_variants import pick_short_style  # noqa: E402
+from edge_tts_director import (  # noqa: E402
+    DIRECTOR_CAMERA_MOTIONS,
+    DIRECTOR_OVERLAYS,
+    HUMAN_PACING_RULES,
+    format_human_tts_narration,
+    synthesize_director_sfx_pack,
+)
 
 try:
     from dotenv import load_dotenv
@@ -53,9 +61,9 @@ MIN_TOTAL_SEC = 30.0
 MAX_TOTAL_SEC = 58.0
 MIN_BEATS = 5
 MAX_BEATS = 8
-DEFAULT_VOICE = "en-US-ChristopherNeural"
-BACKUP_VOICES = ("en-GB-RyanNeural", "en-US-AndrewNeural", "en-US-BrianNeural")
-ALLOWED_SFX_TAGS = ("whoosh", "impact", "pop", "tick", "chime")
+DEFAULT_VOICE = "en-US-AndrewMultilingualNeural"
+BACKUP_VOICES = ("en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-GB-RyanNeural")
+ALLOWED_SFX_TAGS = ("whoosh", "boom_impact", "roar_growl", "wind_ambience", "impact", "pop", "tick", "chime", "none")
 VIDEO_EXTS = (".mp4", ".mov", ".webm")
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
 FALLBACK_MEDIA_REL = "public/media/fallback_bg.png"
@@ -255,7 +263,7 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
     for idx, b in enumerate(raw_beats[:MAX_BEATS], start=1):
         if not isinstance(b, dict):
             continue
-        narration = clean_spoken_text(b.get("narration") or "")
+        narration = format_human_tts_narration(clean_spoken_text(b.get("narration") or ""))
         if not narration:
             continue
 
@@ -279,7 +287,11 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
 
         stamp = clean_spoken_text(b.get("statusStamp") or "").upper()[:14]
         sfx_raw = str(b.get("sfx") or b.get("sfxTag") or "whoosh").strip().lower()
-        sfx_tag = sfx_raw if sfx_raw in ALLOWED_SFX_TAGS else ("impact" if idx == 1 else "whoosh")
+        sfx_tag = sfx_raw if sfx_raw in ALLOWED_SFX_TAGS else ("boom_impact" if idx == 1 else "whoosh")
+        cam_raw = str(b.get("cameraMotion") or b.get("camera_motion") or "").strip().lower()
+        camera_motion = cam_raw if cam_raw in DIRECTOR_CAMERA_MOTIONS else DIRECTOR_CAMERA_MOTIONS[(idx - 1) % 4]
+        ov_raw = str(b.get("overlay") or "none").strip().lower()
+        overlay = ov_raw if ov_raw in DIRECTOR_OVERLAYS else "none"
 
         callouts: list[dict[str, float]] = []
         raw_callouts = b.get("callouts")
@@ -299,10 +311,10 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
             media_type, media_url = "image", FALLBACK_MEDIA_REL
             media_source = "pending"
 
-        flow_prompt = sanitize_flow_prompt(str(b.get("flowPrompt") or b.get("aiPrompt") or ""), stage_title)
+        flow_prompt = sanitize_flow_prompt(str(b.get("flowPrompt") or b.get("aiPrompt") or b.get("image_prompt") or ""), stage_title)
         search_query = clean_spoken_text(b.get("searchQuery") or b.get("search_query") or "")[:90]
         fallback_query = clean_spoken_text(b.get("fallbackQuery") or b.get("fallback_query") or "")[:70]
-        ai_prompt = clean_spoken_text(b.get("aiPrompt") or b.get("ai_prompt") or b.get("flowPrompt") or "")[:240]
+        ai_prompt = clean_spoken_text(b.get("aiPrompt") or b.get("ai_prompt") or b.get("image_prompt") or b.get("flowPrompt") or "")[:240]
         media_pref = str(b.get("mediaPreference") or b.get("media_preference") or "video").strip().lower()
         if media_pref not in ("video", "image", "ai"):
             media_pref = "video"
@@ -323,7 +335,9 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
             "aiPrompt": ai_prompt,
             "mediaPreference": media_pref,
             "flowPrompt": flow_prompt,
-            "sfxUrl": f"public/sfx/{sfx_tag}.wav",
+            "cameraMotion": camera_motion,
+            "overlay": overlay,
+            "sfxUrl": "" if sfx_tag == "none" else _resolve_preferred_sfx_url(sfx_tag),
         }
         if stamp:
             entry["statusStamp"] = stamp
@@ -381,14 +395,16 @@ def generate_script_with_gemini(
             f"- {story_angle['instruction']}\n"
         )
 
-    prompt = f"""You are a viral YouTube Shorts documentary writer covering fascinating real-world stories: animals, nature, life, history, mysteries, science, space, and engineering.
+    prompt = f"""You are an expert YouTube Shorts scriptwriter and automated video pipeline director covering animals, nature, life, history, mysteries, science, space, and engineering.
 Write ONE ultra-gripping, high-retention vertical Short about:
 "{topic}"
 {angle_block}
+{HUMAN_PACING_RULES}
+
 STRICT RULES:
 1. Return ONLY valid JSON (no markdown fences, no commentary).
-2. Produce EXACTLY 6 fast-paced beats that build curiosity and keep viewers watching until the final twist/payoff.
-3. Total spoken duration MUST be between 34 and 50 seconds (~95 to 128 spoken words total; 15-22 words per beat).
+2. Produce EXACTLY 6 fast-paced beats (4 to 6 seconds each) that build curiosity until the final twist/payoff.
+3. Total spoken duration MUST be between 34 and 50 seconds (~95 to 128 spoken words total; 15-22 words per beat using short 6-12 word sentences and "..." pauses).
 4. Beat 1 MUST open with an irresistible hook that makes scrolling impossible (vary phrasing — never use repetitive cliches).
 5. Beat 6 MUST deliver a satisfying mind-blowing reveal or payoff (and loop nicely back into Beat 1 if natural).
 6. "anchorPhrase" MUST be an exact 2-4 word substring copied from that beat's narration.
@@ -397,11 +413,13 @@ STRICT RULES:
 9. "searchQuery" MUST be a literal, concrete 2-5 word stock-video search query naming the exact physical subject shown on screen (e.g. "octopus underwater swimming", "mount vesuvius volcano ruins", "lion chasing savanna"). Never use abstract words.
 10. "fallbackQuery" MUST be a simpler 2-3 word backup query (e.g. "octopus ocean", "ancient ruins").
 11. "mediaPreference" MUST be "video" for real-world animals/nature/places/science, "image" for specific historical photos/artifacts/NASA space shots, or "ai" ONLY for impossible/unseen scenes (ancient cities alive, deep-sea mysteries, microscopic views).
-12. "aiPrompt" MUST describe ONE ultra-vivid, literal vertical 9:16 documentary scene matching that exact narration line (zero text/watermarks).
-13. "flowPrompt": 1 short, policy-safe single-action visual prompt (never use crash, explode, slam, smash, destroy, collapse, violent, fire, burn, kill, blood).
-14. "statusStamp" (optional, use on 2-4 beats): 1 short uppercase word (e.g. "SHOCKING", "RARE", "REAL", "HIDDEN", "PROVEN", "SOLVED", "CRACKS", "HOLDS").
-15. "callouts" (optional, include on 0-2 beats): array with 1 object {{"x": 0.5, "y": 0.48, "radius": 0.085}} (normalized 0..1 coordinates).
-16. "sfx" MUST be one of: "whoosh", "impact", "pop", "tick", "chime".
+12. "aiPrompt" MUST describe ONE dynamic, action-oriented vertical 9:16 documentary scene (camera angle, lighting, mid-action motion, zero text).
+13. "cameraMotion" MUST be one of: "zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense".
+14. "overlay" MUST be one of: "embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none".
+15. "flowPrompt": 1 short, policy-safe single-action visual prompt (never use crash, explode, slam, smash, destroy, collapse, violent, fire, burn, kill, blood).
+16. "statusStamp" (optional, use on 2-4 beats): 1 short uppercase word (e.g. "SHOCKING", "RARE", "REAL", "HIDDEN", "PROVEN", "SOLVED", "CRACKS", "HOLDS").
+17. "callouts" (optional, include on 0-2 beats): array with 1 object {{"x": 0.5, "y": 0.48, "radius": 0.085}} (normalized 0..1 coordinates).
+18. "sfx" MUST be one of: "whoosh", "boom_impact", "roar_growl", "wind_ambience", "none".
 
 EXACT JSON SCHEMA:
 {{
@@ -567,9 +585,28 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
     )
 
 
+def _resolve_preferred_sfx_url(sfx_tag: str) -> str:
+    """Prefer real user-supplied SFX in assets/sfx/ (.mp3/.wav/.ogg/.m4a) over synthesized WAVs."""
+    user_sfx_dir = ROOT_DIR / "assets" / "sfx"
+    if user_sfx_dir.is_dir():
+        for ext in (".mp3", ".wav", ".ogg", ".m4a"):
+            cand = user_sfx_dir / f"{sfx_tag}{ext}"
+            if cand.is_file() and cand.stat().st_size > 1024:
+                return f"public/sfx/{sfx_tag}{ext}"
+    return f"public/sfx/{sfx_tag}.wav"
+
+
 def synthesize_sfx_pack(sfx_dir: Path) -> None:
-    """Create crisp transition SFX WAV files using FFmpeg (deterministic, free)."""
+    """Copy any real user SFX from assets/sfx/ first, then synthesize missing fallback WAVs via FFmpeg."""
     sfx_dir.mkdir(parents=True, exist_ok=True)
+    user_sfx_dir = ROOT_DIR / "assets" / "sfx"
+    if user_sfx_dir.is_dir():
+        for f in sorted(user_sfx_dir.iterdir()):
+            if f.is_file() and f.suffix.lower() in (".mp3", ".wav", ".ogg", ".m4a") and f.stat().st_size > 1024:
+                dst = sfx_dir / f.name
+                if not dst.is_file() or dst.stat().st_size != f.stat().st_size:
+                    shutil.copy2(f, dst)
+
     specs = {
         "whoosh": (
             "anoisesrc=color=pink:duration=0.45:amplitude=0.55",
@@ -593,9 +630,9 @@ def synthesize_sfx_pack(sfx_dir: Path) -> None:
         ),
     }
     for name, (src, af) in specs.items():
-        dest = sfx_dir / f"{name}.wav"
-        if dest.is_file() and dest.stat().st_size > 1024:
+        if any((sfx_dir / f"{name}{ext}").is_file() and (sfx_dir / f"{name}{ext}").stat().st_size > 1024 for ext in (".mp3", ".wav", ".ogg", ".m4a")):
             continue
+        dest = sfx_dir / f"{name}.wav"
         run_cmd(
             [
                 "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
@@ -605,6 +642,7 @@ def synthesize_sfx_pack(sfx_dir: Path) -> None:
             ],
             f"synthesize_sfx_{name}",
         )
+    synthesize_director_sfx_pack(sfx_dir)
 
 
 def synthesize_ambient_music(music_mp3: Path, duration_sec: float = 64.0, topic: str = "") -> dict[str, Any] | None:
@@ -644,8 +682,8 @@ async def _tts_edge(
     text: str,
     out_mp3: Path,
     voice: str,
-    rate: str = "+10%",
-    pitch: str = "-2Hz",
+    rate: str = "+12%",
+    pitch: str = "0Hz",
 ) -> list[dict[str, Any]]:
     import inspect
     import edge_tts

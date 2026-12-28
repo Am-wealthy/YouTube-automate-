@@ -40,7 +40,7 @@ const DEFAULT_STYLE: Required<ShortVisualStyle> = {
 };
 
 const VOICE_VOLUME = 1.0;
-const MUSIC_BASE_VOLUME = 0.14;
+const MUSIC_BASE_VOLUME = 0.12;
 const MUSIC_FADE_OUT_SEC = 2.0;
 const SFX_VOLUME = 0.35;
 const ACCENT_YELLOW = '#facc15';
@@ -169,24 +169,36 @@ const BeatMedia: React.FC<{
   }
 
   const maxF = Math.max(1, durationInFrames - 1);
+  const cm = beat.cameraMotion;
   const mode = style.motionMode;
-  const zoomIn = mode === 'zoom_push' ? true : beatIndex % 2 === 0;
-  const scaleRange: [number, number] =
-    mode === 'pan_drift' ? [1.08, 1.11] : zoomIn ? [1.02, 1.13] : [1.13, 1.02];
-  const kenBurnsScale = interpolate(frame, [0, maxF], scaleRange, {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-  const panAmp = mode === 'pan_drift' ? 28 : 16;
-  const panDir = beatIndex % 3 === 0 ? 1 : beatIndex % 3 === 1 ? -1 : 0;
-  const tx = interpolate(frame, [0, maxF], [-panAmp * panDir, panAmp * panDir], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
-  const ty = interpolate(frame, [0, maxF], zoomIn ? [10, -14] : [-12, 12], {
-    extrapolateLeft: 'clamp',
-    extrapolateRight: 'clamp',
-  });
+  let kenBurnsScale = 1.04;
+  let tx = 0;
+  let ty = 0;
+
+  if (cm === 'zoom_in_slow') {
+    kenBurnsScale = interpolate(frame, [0, maxF], [1.01, 1.09], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
+  } else if (cm === 'zoom_out_slow') {
+    kenBurnsScale = interpolate(frame, [0, maxF], [1.10, 1.01], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
+  } else if (cm === 'pan_left') {
+    kenBurnsScale = 1.12;
+    tx = interpolate(frame, [0, maxF], [34, -34], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
+  } else if (cm === 'pan_right') {
+    kenBurnsScale = 1.12;
+    tx = interpolate(frame, [0, maxF], [-34, 34], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
+  } else if (cm === 'shake_intense') {
+    kenBurnsScale = 1.10 + 0.02 * Math.abs(Math.sin(frame / 2.2));
+    tx = 14 * Math.sin(frame * 1.9);
+    ty = 10 * Math.cos(frame * 2.3);
+  } else {
+    const zoomIn = mode === 'zoom_push' ? true : beatIndex % 2 === 0;
+    const scaleRange: [number, number] =
+      mode === 'pan_drift' ? [1.08, 1.11] : zoomIn ? [1.02, 1.13] : [1.13, 1.02];
+    kenBurnsScale = interpolate(frame, [0, maxF], scaleRange, {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
+    const panAmp = mode === 'pan_drift' ? 28 : 16;
+    const panDir = beatIndex % 3 === 0 ? 1 : beatIndex % 3 === 1 ? -1 : 0;
+    tx = interpolate(frame, [0, maxF], [-panAmp * panDir, panAmp * panDir], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
+    ty = interpolate(frame, [0, maxF], zoomIn ? [10, -14] : [-12, 12], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'});
+  }
 
   return (
     <AbsoluteFill style={{overflow: 'hidden', backgroundColor: style.bgColor}}>
@@ -202,6 +214,75 @@ const BeatMedia: React.FC<{
       />
     </AbsoluteFill>
   );
+};
+
+const AtmosphericOverlay: React.FC<{overlay?: string}> = ({overlay}) => {
+  const frame = useCurrentFrame();
+  const ov = (overlay || 'none').toLowerCase();
+  if (ov === 'none') return null;
+  if (ov === 'embers_fire') {
+    const pulse = 0.20 + 0.06 * Math.sin(frame / 4);
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          background: `radial-gradient(circle at 50% 95%, rgba(255,115,29,${pulse.toFixed(3)}) 0%, rgba(220,38,38,0.08) 42%, rgba(0,0,0,0) 75%)`,
+          mixBlendMode: 'screen',
+        }}
+      />
+    );
+  }
+  if (ov === 'fog_mist') {
+    const drift = (frame * 0.6) % 40;
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          background: `linear-gradient(to top, rgba(226,232,240,0.22) 0%, rgba(203,213,225,0.08) ${32 + (drift % 12)}%, rgba(0,0,0,0) 68%)`,
+        }}
+      />
+    );
+  }
+  if (ov === 'rain_storm') {
+    const shift = (frame * 18) % 120;
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          backgroundColor: 'rgba(15, 23, 42, 0.14)',
+          backgroundImage: 'repeating-linear-gradient(108deg, rgba(186,230,253,0.16) 0px, rgba(186,230,253,0.16) 2px, transparent 2px, transparent 48px)',
+          backgroundPosition: `${shift}px ${shift * 2}px`,
+        }}
+      />
+    );
+  }
+  if (ov === 'light_rays') {
+    const sway = 0.16 + 0.05 * Math.sin(frame / 14);
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          background: `linear-gradient(132deg, rgba(254,240,138,${sway.toFixed(3)}) 0%, rgba(254,240,138,0.05) 38%, rgba(0,0,0,0) 65%)`,
+          mixBlendMode: 'screen',
+        }}
+      />
+    );
+  }
+  if (ov === 'dust_particles') {
+    const shift = (frame * 0.8) % 80;
+    return (
+      <AbsoluteFill
+        style={{
+          pointerEvents: 'none',
+          backgroundImage: 'radial-gradient(rgba(255,255,255,0.26) 2px, transparent 3px)',
+          backgroundSize: '120px 120px',
+          backgroundPosition: `${shift}px ${-shift * 0.6}px`,
+          opacity: 0.45,
+        }}
+      />
+    );
+  }
+  return null;
 };
 
 const TopHud: React.FC<{
@@ -682,6 +763,7 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
             name={`Beat ${beat.id}: ${beat.stageTitle}`}
           >
             <BeatMedia beat={beat} durationInFrames={durationFrames} beatIndex={index} style={style} />
+            <AtmosphericOverlay overlay={beat.overlay} />
 
             {/* Light edge-only readability scrims (zero blur over subject) */}
             <AbsoluteFill
