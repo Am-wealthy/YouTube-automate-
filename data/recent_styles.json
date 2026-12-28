@@ -1,14 +1,18 @@
 {
   "long_theme": [
-    "classic_cinema"
+    "classic_cinema",
+    "deep_cosmos"
   ],
   "long_voice": [
-    "en-AU-WilliamNeural"
+    "en-AU-WilliamNeural",
+    "en-US-AndrewMultilingualNeural"
   ],
   "long_angle": [
-    "signal_anomaly"
+    "signal_anomaly",
+    "deep_time"
   ],
   "long_thumb": [
-    "crimson_gold"
+    "crimson_gold",
+    "cyan_ice"
   ]
 }
