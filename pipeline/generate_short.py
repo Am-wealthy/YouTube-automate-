@@ -40,6 +40,7 @@ from thumbnail_builder import (  # noqa: E402
     generate_cosmic_thumbnail,
     upload_thumbnail_safe,
 )
+from music_picker import build_short_music_bed  # noqa: E402
 
 try:
     from dotenv import load_dotenv
@@ -591,24 +592,20 @@ def synthesize_sfx_pack(sfx_dir: Path) -> None:
         )
 
 
-def synthesize_ambient_music(music_mp3: Path, duration_sec: float = 64.0) -> None:
-    """Copy first track from assets/music/ if available, else synthesize a subtle ambient bed."""
+def synthesize_ambient_music(music_mp3: Path, duration_sec: float = 64.0, topic: str = "") -> dict[str, Any] | None:
+    """Build a topic-matched music bed randomly selecting or combining the 5 user tracks in assets/music/."""
     music_mp3.parent.mkdir(parents=True, exist_ok=True)
     local_dir = ROOT_DIR / "assets" / "music"
-    if local_dir.is_dir():
-        tracks = sorted(p for p in local_dir.iterdir() if p.is_file() and p.suffix.lower() in (".mp3", ".wav", ".ogg"))
-        if tracks:
-            run_cmd(
-                [
-                    "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-                    "-i", str(tracks[0]),
-                    "-af", "loudnorm=I=-16:TP=-2.0:LRA=9,aresample=48000",
-                    "-c:a", "libmp3lame", "-b:a", "128k", "-ac", "2", "-ar", "48000",
-                    str(music_mp3),
-                ],
-                "prepare_local_music",
-            )
-            return
+    mix = build_short_music_bed(
+        topic=topic or "curiosity science nature",
+        out_mp3=music_mp3,
+        duration_sec=duration_sec,
+        music_dir=local_dir,
+    )
+    if mix is not None:
+        mode = "crossfaded pair" if mix.get("combined") else "single track"
+        log(f"Selected Short music ({mode}, moods={','.join(mix['moods'])}): {' + '.join(mix['tracks'])}")
+        return mix
 
     d = max(32.0, duration_sec)
     expr = (
@@ -625,21 +622,51 @@ def synthesize_ambient_music(music_mp3: Path, duration_sec: float = 64.0) -> Non
         ],
         "synthesize_ambient_music",
     )
+    return None
 
 
-async def _tts_edge(text: str, out_mp3: Path, voice: str, rate: str = "+4%", pitch: str = "-3Hz") -> None:
+async def _tts_edge(
+    text: str,
+    out_mp3: Path,
+    voice: str,
+    rate: str = "+10%",
+    pitch: str = "-2Hz",
+) -> list[dict[str, Any]]:
+    import inspect
     import edge_tts
 
-    comm = edge_tts.Communicate(text=text, voice=voice, rate=rate, pitch=pitch)
+    kwargs: dict[str, Any] = {"text": text, "voice": voice, "rate": rate, "pitch": pitch}
+    try:
+        if "boundary" in inspect.signature(edge_tts.Communicate.__init__).parameters:
+            kwargs["boundary"] = "WordBoundary"
+    except Exception:
+        pass
+
+    comm = edge_tts.Communicate(**kwargs)
     tmp = out_mp3.with_suffix(".part.mp3")
+    words: list[dict[str, Any]] = []
     with tmp.open("wb") as fh:
         async for chunk in comm.stream():
-            if chunk.get("type") == "audio":
+            ctype = chunk.get("type")
+            if ctype == "audio":
                 fh.write(chunk["data"])
+            elif ctype == "WordBoundary":
+                w_text = str(chunk.get("text") or "").strip()
+                if not w_text:
+                    continue
+                # edge-tts offsets/durations are in 100-nanosecond ticks (1e7 per second)
+                start_sec = float(chunk.get("offset") or 0) / 10_000_000.0
+                dur_sec = float(chunk.get("duration") or 0) / 10_000_000.0
+                words.append({
+                    "text": w_text,
+                    "startSec": round(max(0.0, start_sec), 3),
+                    "endSec": round(max(start_sec + 0.05, start_sec + dur_sec), 3),
+                })
     if tmp.stat().st_size < 512:
         tmp.unlink(missing_ok=True)
         raise RuntimeError(f"Edge-TTS produced empty audio for voice '{voice}'.")
     tmp.replace(out_mp3)
+    return words
 
 
 def _tts_gtts(text: str, out_mp3: Path) -> bool:
@@ -684,18 +711,21 @@ def synthesize_beats_voiceover(
         tmp_dir = Path(td)
         part_files: list[Path] = []
         raw_durs: list[float] = []
+        beat_words: list[list[dict[str, Any]]] = []
         active_voice = voice
         bad_voices: set[str] = set()
+        inter_beat_pad = 0.08
 
         for b in beats:
             part_mp3 = tmp_dir / f"beat_{int(b['id']):02d}.mp3"
             synthesized = False
+            words_for_beat: list[dict[str, Any]] = []
             for cand_v in [active_voice, *BACKUP_VOICES]:
                 if cand_v in bad_voices:
                     continue
                 for attempt in range(1, 3):
                     try:
-                        asyncio.run(asyncio.wait_for(_tts_edge(b["narration"], part_mp3, cand_v), timeout=18))
+                        words_for_beat = asyncio.run(asyncio.wait_for(_tts_edge(b["narration"], part_mp3, cand_v), timeout=18))
                         active_voice = cand_v
                         synthesized = True
                         break
@@ -710,9 +740,10 @@ def synthesize_beats_voiceover(
             if not synthesized:
                 raise RuntimeError(f"All TTS engines failed on beat {b['id']}.")
 
-            dur = max(2.4, probe_duration(part_mp3) + 0.16)
+            dur = max(1.8, probe_duration(part_mp3) + inter_beat_pad)
             part_files.append(part_mp3)
             raw_durs.append(dur)
+            beat_words.append(words_for_beat)
 
         concat_inputs: list[str] = []
         filter_parts: list[str] = []
@@ -721,17 +752,18 @@ def synthesize_beats_voiceover(
             concat_inputs.extend(["-i", str(pf)])
             filter_parts.append(
                 f"[{idx}:a]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                f"apad=pad_dur=0.16,atrim=0:{d:.3f},asetpts=PTS-STARTPTS[a{idx}]"
+                f"apad=pad_dur={inter_beat_pad:.2f},atrim=0:{d:.3f},asetpts=PTS-STARTPTS[a{idx}]"
             )
             labels.append(f"[a{idx}]")
 
         total_dur = sum(raw_durs)
+        tempo_ratio = 1.0
         tempo_filter = ""
         if total_dur > MAX_TOTAL_SEC:
-            ratio = min(1.38, total_dur / (MAX_TOTAL_SEC - 0.4))
-            tempo_filter = f",atempo={ratio:.3f}"
-            raw_durs = [round(d / ratio, 3) for d in raw_durs]
-            log(f"Total narration {total_dur:.1f}s exceeded {MAX_TOTAL_SEC:.0f}s; gently speeding up by {ratio:.2f}x.")
+            tempo_ratio = min(1.38, total_dur / (MAX_TOTAL_SEC - 0.4))
+            tempo_filter = f",atempo={tempo_ratio:.3f}"
+            raw_durs = [round(d / tempo_ratio, 3) for d in raw_durs]
+            log(f"Total narration {total_dur:.1f}s exceeded {MAX_TOTAL_SEC:.0f}s; gently speeding up by {tempo_ratio:.2f}x.")
         elif total_dur < MIN_TOTAL_SEC:
             pad_extra = (MIN_TOTAL_SEC + 0.4 - total_dur) / max(1, len(raw_durs))
             raw_durs = [round(d + pad_extra, 3) for d in raw_durs]
@@ -751,8 +783,17 @@ def synthesize_beats_voiceover(
             "concat_voiceover",
         )
 
-        for b, d in zip(beats, raw_durs):
+        for b, d, wlist in zip(beats, raw_durs, beat_words):
             b["durationSec"] = round(d, 2)
+            if wlist:
+                b["words"] = [
+                    {
+                        "text": w["text"],
+                        "startSec": round(w["startSec"] / tempo_ratio, 3),
+                        "endSec": round(w["endSec"] / tempo_ratio, 3),
+                    }
+                    for w in wlist
+                ]
 
         final_sum = sum(b["durationSec"] for b in beats)
         if final_sum > MAX_TOTAL_SEC:
@@ -779,8 +820,8 @@ def validate_and_repair_manifest(out_dir: Path) -> dict[str, Any]:
     music_rel = str(manifest.get("musicUrl") or "public/audio/music.mp3").lstrip("./")
     music_file = out_dir / music_rel
     if not music_file.is_file() or music_file.stat().st_size < 1024:
-        log(f"[VALIDATE] Missing music asset '{music_rel}'; synthesizing ambient fallback.")
-        synthesize_ambient_music(music_file, duration_sec=64.0)
+        log(f"[VALIDATE] Missing music asset '{music_rel}'; building topic-matched music bed.")
+        synthesize_ambient_music(music_file, duration_sec=64.0, topic=str(manifest.get("title") or ""))
         manifest["musicUrl"] = music_rel
 
     voice_rel = str(manifest.get("voiceUrl") or "public/audio/voice.mp3").lstrip("./")
@@ -953,9 +994,9 @@ def main() -> int:
     topic = args.topic.strip() or _pick_default_topic()
     plan = build_sample_plan(topic, media_dir) if args.sample else generate_script_with_gemini(topic, media_dir)
 
-    log("Synthesizing SFX pack & ambient music bed...")
+    log("Synthesizing SFX pack & topic-matched music bed...")
     synthesize_sfx_pack(out_dir / "public" / "sfx")
-    synthesize_ambient_music(out_dir / "public" / "audio" / "music.mp3", duration_sec=64.0)
+    synthesize_ambient_music(out_dir / "public" / "audio" / "music.mp3", duration_sec=64.0, topic=plan["title"])
 
     log(f"Synthesizing voiceover ({len(plan['beats'])} beats, voice={args.voice})...")
     beats = synthesize_beats_voiceover(

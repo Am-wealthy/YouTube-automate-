@@ -244,6 +244,9 @@ def main() -> int:
         render_proc = subprocess.run(render_cmd)
         # Always mirror long-form inspection/manifest/credit artifacts to ./output/ even if QA fails
         for artifact_name in (
+            "thumbnail.jpg",
+            "description.txt",
+            "result.json",
             "credits.txt",
             "media_manifest.json",
             "contact_sheet.jpg",

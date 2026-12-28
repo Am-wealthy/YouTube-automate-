@@ -619,60 +619,98 @@ def _pick_best_from_candidates(
     return None
 
 
+def _simplify_video_query(query: str) -> str:
+    """Keep the 1-2 strongest concrete nouns for a relaxed video-only retry."""
+    tokens = [w for w in re.findall(r"[a-zA-Z0-9]{3,}", query) if w.lower() not in STOP_WORDS]
+    if not tokens:
+        return ""
+    return " ".join(tokens[:2])
+
+
 def resolve_beat_media(
     ctx: ShortMediaContext,
     beat: dict[str, Any],
     beat_idx: int,
     topic: str = "",
 ) -> tuple[str, str, str] | None:
-    """Resolve the sharpest matching video/image/AI visual for a single Short beat."""
+    """Resolve the sharpest matching VIDEO first, falling back to photo/AI only if no video exists."""
     query = str(beat.get("searchQuery") or "").strip() or str(beat.get("stageTitle") or topic).strip()
     fallback_query = str(beat.get("fallbackQuery") or "").strip()
+    simple_query = _simplify_video_query(fallback_query or query)
     narration = str(beat.get("narration") or "").strip()
     ai_prompt = str(beat.get("aiPrompt") or beat.get("flowPrompt") or narration or query).strip()
     pref = str(beat.get("mediaPreference") or "video").strip().lower()
     duration_sec = float(beat.get("durationSec") or 6.0)
 
-    queries = [q for q in (query, fallback_query) if q]
+    queries: list[str] = []
+    for q in (query, fallback_query, simple_query):
+        if q and q.lower() not in {x.lower() for x in queries}:
+            queries.append(q)
 
-    # When beat explicitly asks for AI (e.g. ancient history reconstruction / mysterious unseen world),
-    # try Cloudflare Workers AI first so the scene looks stunning & exact.
+    # 1. STRICT VIDEO-FIRST PASS (Coverr, Pexels Videos, Pixabay Videos)
+    video_cache: list[tuple[str, list[dict[str, Any]]]] = []
+    strict_video_min = 1.9 if pref == "ai" else 1.55
+    for q in queries[:2]:
+        v_cands: list[dict[str, Any]] = []
+        v_cands.extend(_search_coverr_videos(ctx, q))
+        v_cands.extend(_search_pexels_videos(ctx, q))
+        v_cands.extend(_search_pixabay_videos(ctx, q))
+        video_cache.append((q, v_cands))
+        hit = _pick_best_from_candidates(ctx, v_cands, q, narration, beat_idx, duration_sec, min_score=strict_video_min)
+        if hit is not None:
+            return hit
+
+    # 2. RELAXED VIDEO-ONLY RETRY (broad core noun query + lower threshold so beats stay mostly moving video)
+    if simple_query and simple_query.lower() not in {q.lower() for q, _ in video_cache}:
+        extra_v = (
+            _search_coverr_videos(ctx, simple_query)
+            + _search_pexels_videos(ctx, simple_query)
+            + _search_pixabay_videos(ctx, simple_query)
+        )
+        video_cache.append((simple_query, extra_v))
+    if pref != "ai":
+        for q, v_cands in video_cache:
+            hit = _pick_best_from_candidates(ctx, v_cands, q, narration, beat_idx, duration_sec, min_score=0.75)
+            if hit is not None:
+                return hit
+
+    # 3. If beat explicitly asks for AI (unseen historical/deep-sea/cosmic scene with no matching stock video),
+    # generate a crisp 9:16 Cloudflare Workers AI / FluxNote / Pollinations image.
     if pref == "ai":
         ai_hit = _try_ai_image(ctx, ai_prompt, beat_idx)
         if ai_hit is not None:
             ctx.log(f"  [Beat {beat_idx}] Generated {ai_hit[2]} AI image -> {ai_hit[1]}")
             return ai_hit
 
-    # 1. Try real HD video sources (Coverr, Pexels Videos, Pixabay Videos)
-    for q in queries:
-        v_cands: list[dict[str, Any]] = []
-        v_cands.extend(_search_coverr_videos(ctx, q))
-        v_cands.extend(_search_pexels_videos(ctx, q))
-        v_cands.extend(_search_pixabay_videos(ctx, q))
-        hit = _pick_best_from_candidates(ctx, v_cands, q, narration, beat_idx, duration_sec, min_score=1.7)
-        if hit is not None:
-            return hit
-
-    # 2. Try curated high-res photo sources (Wikimedia Commons, NASA Images, Pexels, Pixabay)
-    for q in queries:
+    # 4. Curated high-res photo sources (Wikimedia Commons, NASA Images, Pexels, Pixabay)
+    for q in queries[:2]:
         i_cands: list[dict[str, Any]] = []
         i_cands.extend(_search_wikimedia_images(q))
         i_cands.extend(_search_nasa_images(q))
         i_cands.extend(_search_pexels_images(ctx, q))
         i_cands.extend(_search_pixabay_images(ctx, q))
-        hit = _pick_best_from_candidates(ctx, i_cands, q, narration, beat_idx, duration_sec, min_score=1.6)
+        hit = _pick_best_from_candidates(ctx, i_cands, q, narration, beat_idx, duration_sec, min_score=1.5)
         if hit is not None:
             return hit
 
-    # 3. Custom AI image tailored to this exact beat (Cloudflare Workers AI -> FluxNote -> Pollinations)
+    # 5. Custom AI image tailored to this exact beat (Cloudflare Workers AI -> FluxNote -> Pollinations)
     ai_hit = _try_ai_image(ctx, ai_prompt, beat_idx)
     if ai_hit is not None:
         ctx.log(f"  [Beat {beat_idx}] Generated {ai_hit[2]} AI image -> {ai_hit[1]}")
         return ai_hit
 
-    # 4. Relaxed stock retry across all providers before giving up
-    for q in queries:
-        relaxed = _search_wikimedia_images(q) + _search_nasa_images(q) + _search_pexels_images(ctx, q) + _search_pixabay_images(ctx, q)
+    # 6. Final relaxed retry (videos first, then images)
+    for q, v_cands in video_cache:
+        hit = _pick_best_from_candidates(ctx, v_cands, q, narration, beat_idx, duration_sec, min_score=0.35)
+        if hit is not None:
+            return hit
+    for q in queries[:2]:
+        relaxed = (
+            _search_wikimedia_images(q)
+            + _search_nasa_images(q)
+            + _search_pexels_images(ctx, q)
+            + _search_pixabay_images(ctx, q)
+        )
         hit = _pick_best_from_candidates(ctx, relaxed, q, narration, beat_idx, duration_sec, min_score=0.5)
         if hit is not None:
             return hit

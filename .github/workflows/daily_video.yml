@@ -123,12 +123,44 @@ jobs:
             echo "No state changes to commit."
           fi
 
+      - name: Summarize long video and thumbnail status
+        if: always()
+        run: |
+          python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+
+          res_path = Path("output/result.json")
+          thumb_path = Path("output/thumbnail.jpg")
+          print("## Long Video Summary")
+          if res_path.is_file():
+              data = json.loads(res_path.read_text(encoding="utf-8"))
+              print(f"- **Title:** {data.get('title', 'N/A')}")
+              print(f"- **QA Passed:** {data.get('qaPassed', False)}")
+              print(f"- **Thumbnail generated:** {thumb_path.is_file()} ({thumb_path.stat().st_size if thumb_path.is_file() else 0} bytes)")
+              upload = data.get("upload") or {}
+              if upload.get("watchUrl"):
+                  print(f"- **YouTube URL:** {upload['watchUrl']} (`{upload.get('privacyStatus', '')}`)")
+                  if upload.get("thumbnailUploaded"):
+                      print("- **Custom YouTube Thumbnail:** Uploaded successfully")
+                  else:
+                      print("- **Custom YouTube Thumbnail:** NOT applied on YouTube (check job logs above — YouTube returns 403 if the channel is not phone-verified in YouTube Studio -> Settings -> Channel -> Feature eligibility)")
+              else:
+                  print("- **YouTube Upload:** Skipped (dry_run / test_render / QA failed)")
+          else:
+              print("- No `output/result.json` produced (check logs above for errors).")
+              print(f"- **Thumbnail file present:** {thumb_path.is_file()}")
+          PY
+
       - name: Archive credits, scripts, beats, captions, and rendered test artifacts
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: youtube-${{ inputs.format || 'long' }}-run-${{ github.run_id }}
           path: |
+            output/thumbnail.jpg
+            output/description.txt
+            output/result.json
             output/credits.txt
             output/beats.json
             output/media_manifest.json

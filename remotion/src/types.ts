@@ -6,6 +6,12 @@ export interface CalloutCircle {
   radius: number; // normalized fraction of frame width (e.g. 0.08)
 }
 
+export interface WordTiming {
+  text: string;
+  startSec: number;
+  endSec: number;
+}
+
 export interface BlokwiseBeat {
   id: number;
   durationSec: number;
@@ -14,6 +20,7 @@ export interface BlokwiseBeat {
   stageTitle: string;
   anchorPhrase: string;
   narration: string;
+  words?: WordTiming[];
   mediaType: 'video' | 'image';
   mediaUrl: string;
   mediaSource?: string;

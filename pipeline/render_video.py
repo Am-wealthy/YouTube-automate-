@@ -70,6 +70,7 @@ from thumbnail_builder import (  # noqa: E402
     generate_cosmic_thumbnail,
     upload_thumbnail_safe,
 )
+from music_picker import build_long_music_bed  # noqa: E402
 
 ALLOWED_MOTIONS = ("zoom_in", "zoom_out", "pan_left", "pan_right", "drift_tl", "drift_tr")
 ALLOWED_TRANSITIONS = ("fade", "fadeblack", "fadegrays", "dissolve", "smoothleft", "smoothup", "cut")
@@ -112,10 +113,10 @@ BGM_HISTORY_MAX = 25
 # Solemn / mysterious documentary voice & audio mastering defaults
 DEFAULT_DOC_VOICE = "en-US-ChristopherNeural"
 DOC_VOICE_OPTIONS: tuple[str, ...] = ("en-US-ChristopherNeural", "en-GB-RyanNeural")
-EDGE_TTS_RATE = "-10%"
-EDGE_TTS_PITCH = "-6Hz"
-SENTENCE_PAUSE_SEC = 0.42
-CHAPTER_PAUSE_SEC = 1.1
+EDGE_TTS_RATE = "+6%"
+EDGE_TTS_PITCH = "-4Hz"
+SENTENCE_PAUSE_SEC = 0.24
+CHAPTER_PAUSE_SEC = 0.70
 BGM_FADE_IN_SEC = 2.5
 BGM_FADE_OUT_SEC = 3.5
 DEFAULT_BGM_FALLBACK_FILE = "dark_ambient.mp3"
@@ -1210,8 +1211,8 @@ def _score_candidate_bonus(
     anchor_low = re.sub(r"\s+", " ", str(anchor_phrase or "").strip().lower())
     if anchor_low and len(anchor_low) >= 3 and anchor_low in cand_low:
         bonus += 2.0
-    if preferred_media_type == "video" and media_kind == "video":
-        bonus += 1.8
+    if not is_diagram_or_archive and media_kind == "video":
+        bonus += 3.0
     elif preferred_media_type == "image" and media_kind == "photo":
         bonus += 1.8
     if is_nasa_topic and source == "nasa":
@@ -1481,8 +1482,8 @@ def _gather_all_source_candidates(
         if cov_hits and cov_accepted == 0:
             log(f"  [coverr] Returned {len(cov_hits)} hit(s) for '{query[:48]}', but 0 passed relevance filter.")
 
-    # 2) NASA Image & Video Library (no key, public domain)
-    nasa_kinds = ("video", "photo") if (preferred_media_type != "image" and is_nasa_topic) else ("photo", "video") if is_nasa_topic else (("photo",) if preferred_media_type == "image" else ("video",))
+    # 2) NASA Image & Video Library (no key, public domain) — prefer videos unless diagram/archive
+    nasa_kinds = ("photo",) if is_diagram_or_archive else ("video", "photo")
     for nk in nasa_kinds:
         candidates.extend(
             _collect_nasa_candidates(
@@ -1491,9 +1492,9 @@ def _gather_all_source_candidates(
             )
         )
 
-    # 3) Pixabay (video + photo)
+    # 3) Pixabay (ALWAYS query videos first unless diagram/archive; also collect photos as backup)
     if pixabay_key and not _pixabay_circuit_open:
-        if preferred_media_type != "image":
+        if not is_diagram_or_archive:
             pb_v = _cached_get_json(cache, f"pixabay_vid:{query.lower()}", "https://pixabay.com/api/videos/", params={"key": pixabay_key, "q": query, "per_page": 8, "safesearch": "true"}, provider="pixabay")
             for hit in (pb_v or {}).get("hits") or []:
                 vid_id = str(hit.get("id") or "")
@@ -1524,7 +1525,7 @@ def _gather_all_source_candidates(
                         return {"path": dest, "media_type": "video", "source": "pixabay", "provider": "pixabay", "query": _q, "title": _t, "author": _a, "license": "Pixabay Content License", "source_url": _p, "relevance_score": _s, "verified": True, "credit": {"source": "pixabay", "title": _t, "author": _a, "license": "Pixabay Content License", "url": _p}}
                     return None
                 candidates.append({"media_key": mk, "source": "pixabay", "media_kind": "video", "base_score": ev["score"], "candidate_text": cand_text, "title": title, "query": query, "materialize": _pb_v})
-        else:
+        if preferred_media_type == "image" or is_diagram_or_archive or not any(c["media_kind"] == "video" for c in candidates):
             pb_i = _cached_get_json(cache, f"pixabay_img:{query.lower()}", "https://pixabay.com/api/", params={"key": pixabay_key, "q": query, "image_type": "photo", "orientation": "horizontal", "per_page": 8, "safesearch": "true"}, provider="pixabay")
             for hit in (pb_i or {}).get("hits") or []:
                 pid = str(hit.get("id") or "")
@@ -1550,9 +1551,9 @@ def _gather_all_source_candidates(
                     return None
                 candidates.append({"media_key": mk, "source": "pixabay", "media_kind": "photo", "base_score": ev["score"], "candidate_text": cand_text, "title": title, "query": query, "materialize": _pb_i})
 
-    # 4) Pexels (video or photo)
+    # 4) Pexels (ALWAYS query videos first unless diagram/archive; also collect photos as backup)
     if pexels_key and not _pexels_circuit_open:
-        if preferred_media_type != "image":
+        if not is_diagram_or_archive:
             px_v = _cached_get_json(cache, f"pexels_vid:{query.lower()}", "https://api.pexels.com/videos/search", params={"query": query, "orientation": "landscape", "per_page": 8}, headers={"Authorization": pexels_key}, provider="pexels")
             for video in (px_v or {}).get("videos") or []:
                 vid_id = str(video.get("id") or "")
@@ -1578,7 +1579,7 @@ def _gather_all_source_candidates(
                         return {"path": dest, "media_type": "video", "source": "pexels", "provider": "pexels", "query": _q, "title": _t, "author": _a, "license": "Pexels License", "source_url": _p, "relevance_score": _s, "verified": True, "credit": {"source": "pexels", "title": _t, "author": _a, "license": "Pexels License", "url": _p}}
                     return None
                 candidates.append({"media_key": mk, "source": "pexels", "media_kind": "video", "base_score": ev["score"], "candidate_text": cand_text, "title": title, "query": query, "materialize": _px_v})
-        else:
+        if preferred_media_type == "image" or is_diagram_or_archive or not any(c["media_kind"] == "video" for c in candidates):
             px_i = _cached_get_json(cache, f"pexels_img:{query.lower()}", "https://api.pexels.com/v1/search", params={"query": query, "orientation": "landscape", "per_page": 8}, headers={"Authorization": pexels_key}, provider="pexels")
             for photo in (px_i or {}).get("photos") or []:
                 pid = str(photo.get("id") or "")
@@ -1772,14 +1773,23 @@ def fetch_scene_media(
                     existing = best_by_key.get(cand["media_key"])
                     if existing is None or final_score > existing["final_score"]:
                         best_by_key[cand["media_key"]] = cand
-                # Early stop once we already have a strong exact/contextual match (saves ~60% redundant API calls)
-                if best_by_key and max(c["final_score"] for c in best_by_key.values()) >= 9.0:
-                    break
+                # Early stop once we already have a strong VIDEO match (or strong archival photo match)
+                if best_by_key:
+                    strong_v = [c["final_score"] for c in best_by_key.values() if c["media_kind"] == "video"]
+                    if (not is_diagram_or_archive and strong_v and max(strong_v) >= 9.0) or (
+                        is_diagram_or_archive and max(c["final_score"] for c in best_by_key.values()) >= 9.0
+                    ):
+                        break
             if best_by_key:
-                break
+                has_video = any(c["media_kind"] == "video" for c in best_by_key.values())
+                if is_diagram_or_archive or has_video:
+                    break
 
         if best_by_key:
-            ranked = sorted(best_by_key.values(), key=lambda c: c["final_score"], reverse=True)
+            ranked = sorted(
+                best_by_key.values(),
+                key=lambda c: (0 if (not is_diagram_or_archive and c["media_kind"] == "video") else 1, -c["final_score"]),
+            )
             counts: dict[str, int] = {}
             for c in ranked:
                 counts[c["source"]] = counts.get(c["source"], 0) + 1
@@ -3085,6 +3095,29 @@ def select_background_music(
     """
     used_keys = set(_load_used_music_keys())
     mood = _infer_music_mood(music_hint, title)
+
+    # 1. Primary: randomly select & crossfade the 5 user-supplied tracks in assets/music/ by topic mood
+    try:
+        avoid_local = {k.split("local:", 1)[1] for k in used_keys if k.startswith("local:")}
+        mixed_mp3 = ensure_confined(work_dir / "topic_mixed_bgm.mp3", work_dir)
+        mixed = build_long_music_bed(
+            topic=title,
+            hint=music_hint or mood,
+            out_mp3=mixed_mp3,
+            target_duration_sec=360.0,
+            music_dir=music_dir,
+            avoid_names=avoid_local,
+        )
+        if mixed is not None:
+            for tr in mixed["tracks"]:
+                _record_used_music_key(f"local:{tr}")
+            log(
+                f"Selected topic-matched mixed music bed (moods={','.join(mixed['moods'])}, "
+                f"combined={mixed['combined']}): {' + '.join(mixed['tracks'])}"
+            )
+            return mixed["path"], mixed["credit"]
+    except Exception as exc:
+        log(f"Warning: topic music mixer fallback triggered ({exc}).")
 
     local_hit = resolve_local_mood_music(music_dir, music_hint or mood, used_keys=used_keys, title_seed=title)
     if local_hit is not None:
@@ -4427,8 +4460,8 @@ def main() -> int:
         default=os.getenv("EDGE_TTS_VOICE", DEFAULT_DOC_VOICE),
         help=f"Edge-TTS documentary voice (default: {DEFAULT_DOC_VOICE}; option: en-GB-RyanNeural)",
     )
-    parser.add_argument("--rate", default=os.getenv("EDGE_TTS_RATE", EDGE_TTS_RATE), help="Edge-TTS speaking rate (default: -10%)")
-    parser.add_argument("--pitch", default=os.getenv("EDGE_TTS_PITCH", EDGE_TTS_PITCH), help="Edge-TTS pitch shift (default: -6Hz)")
+    parser.add_argument("--rate", default=os.getenv("EDGE_TTS_RATE", EDGE_TTS_RATE), help="Edge-TTS speaking rate (default: +6%)")
+    parser.add_argument("--pitch", default=os.getenv("EDGE_TTS_PITCH", EDGE_TTS_PITCH), help="Edge-TTS pitch shift (default: -4Hz)")
     parser.add_argument("--bgm-volume", type=float, default=float(os.getenv("BGM_VOLUME", str(BGM_DEFAULT_VOLUME))))
     parser.add_argument("--xfade", type=float, default=float(os.getenv("XFADE_DURATION", str(INTRA_CHAPTER_XFADE_SEC))))
     parser.add_argument("--chapter-xfade", type=float, default=float(os.getenv("CHAPTER_XFADE_DURATION", str(CHAPTER_XFADE_SEC))))
@@ -5052,7 +5085,7 @@ def main() -> int:
 
     if args.upload:
         log(f"Pre-upload QA passed! Uploading video.mp4 to YouTube Data API v3 (privacy='{args.privacy_status}')...")
-        result_payload["upload"] = upload_to_youtube_private(
+        upload_res = upload_to_youtube_private(
             video_path=final_video,
             title=title,
             description=full_description,
@@ -5062,6 +5095,8 @@ def main() -> int:
             notify_subscribers=bool(args.notify_subscribers),
             thumbnail_path=thumbnail_path,
         )
+        result_payload["upload"] = upload_res
+        result_payload["thumbnailUploaded"] = bool(upload_res.get("thumbnailUploaded"))
 
     (out_dir / "result.json").write_text(json.dumps(result_payload, indent=2, ensure_ascii=False), encoding="utf-8")
     print(json.dumps(result_payload, indent=2))

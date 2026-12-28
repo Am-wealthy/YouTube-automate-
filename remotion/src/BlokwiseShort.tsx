@@ -14,6 +14,7 @@ import {
   BlokwiseBeat,
   BlokwiseShortManifest,
   CalloutCircle,
+  WordTiming,
   getBeatDurationInFrames,
   resolvePublicAsset,
 } from './types';
@@ -25,30 +26,75 @@ const SFX_VOLUME = 0.35;
 const ACCENT_YELLOW = '#facc15';
 const CALLOUT_RED = '#ef4444';
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+interface TimedWord {
+  text: string;
+  startFrame: number;
+  endFrame: number;
 }
 
-function splitCaption(
-  narration: string,
-  anchorPhrase: string,
-): Array<{text: string; highlighted: boolean}> {
-  const text = (narration || '').trim();
-  const anchor = (anchorPhrase || '').trim();
-  if (!text) return [];
-  if (!anchor) return [{text, highlighted: false}];
+const CAPTION_WORDS_PER_CHUNK = 3;
 
-  const pattern = escapeRegExp(anchor).replace(/\s+/g, '\\s+');
-  const match = new RegExp(`(${pattern})`, 'i').exec(text);
-  if (!match || match.index === undefined) {
-    return [{text, highlighted: false}];
+function buildTimedWords(
+  narration: string,
+  durationInFrames: number,
+  fps: number,
+  wordTimings?: WordTiming[],
+): TimedWord[] {
+  const safeFrames = Math.max(12, durationInFrames);
+  // Leave a tiny breathing margin at the end so the final word settles cleanly before the cut
+  const usableFrames = Math.max(8, safeFrames - 2);
+
+  if (Array.isArray(wordTimings) && wordTimings.length > 0) {
+    const valid = wordTimings.filter(
+      (w) => w && typeof w.text === 'string' && w.text.trim().length > 0 && Number.isFinite(w.startSec),
+    );
+    if (valid.length > 0) {
+      return valid.map((w, idx) => {
+        const startF = Math.max(0, Math.min(usableFrames - 1, Math.round(w.startSec * fps)));
+        const rawEnd = Number.isFinite(w.endSec) && w.endSec > w.startSec
+          ? Math.round(w.endSec * fps)
+          : idx < valid.length - 1
+            ? Math.round(valid[idx + 1].startSec * fps)
+            : usableFrames;
+        const endF = Math.max(startF + 1, Math.min(usableFrames, rawEnd));
+        return {text: w.text.trim(), startFrame: startF, endFrame: endF};
+      });
+    }
   }
-  const parts: Array<{text: string; highlighted: boolean}> = [];
-  if (match.index > 0) parts.push({text: text.slice(0, match.index), highlighted: false});
-  parts.push({text: match[0], highlighted: true});
-  const end = match.index + match[0].length;
-  if (end < text.length) parts.push({text: text.slice(end), highlighted: false});
-  return parts;
+
+  const tokens = (narration || '').trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return [];
+
+  // Deterministic character + punctuation weighted fallback when TTS word boundaries are absent
+  const weights = tokens.map((tok) => {
+    const letters = tok.replace(/[^a-zA-Z0-9]/g, '').length;
+    const base = Math.max(2, letters) + 1.2;
+    const pause = /[.!?]$/.test(tok) ? 3.2 : /[,;:—-]$/.test(tok) ? 1.8 : 0;
+    return base + pause;
+  });
+  const totalW = weights.reduce((a, b) => a + b, 0) || 1;
+  let cursor = 0;
+  return tokens.map((tok, i) => {
+    const span = (weights[i] / totalW) * usableFrames;
+    const startF = Math.round(cursor);
+    cursor += span;
+    const endF = i === tokens.length - 1 ? usableFrames : Math.max(startF + 1, Math.round(cursor));
+    return {text: tok, startFrame: startF, endFrame: Math.min(usableFrames, endF)};
+  });
+}
+
+function groupWordsIntoChunks(words: TimedWord[], chunkSize: number = CAPTION_WORDS_PER_CHUNK): TimedWord[][] {
+  if (words.length === 0) return [];
+  const chunks: TimedWord[][] = [];
+  for (let i = 0; i < words.length; i += chunkSize) {
+    chunks.push(words.slice(i, i + chunkSize));
+  }
+  // Avoid leaving a lonely 1-word final flash by merging it into the previous chunk (max 4 words)
+  if (chunks.length >= 2 && chunks[chunks.length - 1].length === 1 && chunks[chunks.length - 2].length < 4) {
+    const orphan = chunks.pop()!;
+    chunks[chunks.length - 1].push(...orphan);
+  }
+  return chunks;
 }
 
 function getStampTone(stamp: string): {bg: string; border: string; text: string} {
@@ -343,71 +389,118 @@ const StatusStamp: React.FC<{
 
 const OutlinedCaption: React.FC<{
   narration: string;
-  anchorPhrase: string;
+  wordTimings?: WordTiming[];
   durationInFrames: number;
-}> = ({narration, anchorPhrase, durationInFrames}) => {
+}> = ({narration, wordTimings, durationInFrames}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
 
-  const segments = useMemo(
-    () => splitCaption(narration, anchorPhrase),
-    [narration, anchorPhrase],
+  const timedWords = useMemo(
+    () => buildTimedWords(narration, durationInFrames, fps, wordTimings),
+    [narration, durationInFrames, fps, wordTimings],
   );
-  if (!segments.length) return null;
+  const chunks = useMemo(() => groupWordsIntoChunks(timedWords), [timedWords]);
+  if (!chunks.length) return null;
 
-  const pop = spring({
-    frame,
+  let activeChunkIdx = 0;
+  let activeWordIdxInChunk = 0;
+  for (let ci = 0; ci < chunks.length; ci++) {
+    const ch = chunks[ci];
+    const chStart = ch[0].startFrame;
+    const chEnd = ci < chunks.length - 1 ? chunks[ci + 1][0].startFrame : durationInFrames;
+    if (frame >= chStart && frame < chEnd) {
+      activeChunkIdx = ci;
+      activeWordIdxInChunk = 0;
+      for (let wi = 0; wi < ch.length; wi++) {
+        if (frame >= ch[wi].startFrame) {
+          activeWordIdxInChunk = wi;
+        }
+      }
+      break;
+    }
+    if (ci === chunks.length - 1 && frame >= chStart) {
+      activeChunkIdx = ci;
+      activeWordIdxInChunk = ch.length - 1;
+    }
+  }
+
+  const activeChunk = chunks[activeChunkIdx];
+  const chunkStartFrame = activeChunk[0].startFrame;
+  const activeWordStart = activeChunk[activeWordIdxInChunk].startFrame;
+
+  const chunkPop = spring({
+    frame: Math.max(0, frame - chunkStartFrame),
     fps,
-    config: {damping: 13, stiffness: 220, mass: 0.65},
+    config: {damping: 14, stiffness: 260, mass: 0.55},
+  });
+  const wordPop = spring({
+    frame: Math.max(0, frame - activeWordStart),
+    fps,
+    config: {damping: 12, stiffness: 320, mass: 0.45},
   });
   const exit = interpolate(
     frame,
-    [Math.max(0, durationInFrames - 5), Math.max(1, durationInFrames - 1)],
+    [Math.max(0, durationInFrames - 4), Math.max(1, durationInFrames - 1)],
     [1, 0],
     {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'},
   );
-  const opacity = interpolate(frame, [0, 3], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * exit;
+  const opacity = interpolate(frame, [0, 2], [0, 1], {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'}) * exit;
 
   return (
     <div
       style={{
         position: 'absolute',
         left: 52,
-        right: 112,
-        bottom: 340,
+        right: 92,
+        bottom: 360,
         display: 'flex',
         justifyContent: 'center',
         pointerEvents: 'none',
       }}
     >
-      <p
+      <div
         style={{
-          margin: 0,
+          display: 'flex',
+          flexWrap: 'wrap',
+          justifyContent: 'center',
+          alignItems: 'baseline',
+          columnGap: 20,
+          rowGap: 10,
           opacity,
-          transform: `translate3d(0, ${interpolate(pop, [0, 1], [16, 0]).toFixed(2)}px, 0) scale(${interpolate(pop, [0, 1], [0.92, 1]).toFixed(4)})`,
-          fontFamily: "'Inter', 'Noto Sans', 'Helvetica Neue', Arial, sans-serif",
-          fontWeight: 900,
-          fontSize: 58,
-          lineHeight: 1.18,
-          textAlign: 'center',
-          letterSpacing: '-0.01em',
-          color: '#FFFFFF',
-          WebkitTextStroke: '3px rgba(0, 0, 0, 0.92)',
-          paintOrder: 'stroke fill',
-          textShadow:
-            '0 5px 0 rgba(0,0,0,0.92), 0 10px 24px rgba(0,0,0,0.85), 3px 3px 0 rgba(0,0,0,0.88), -3px -3px 0 rgba(0,0,0,0.88)',
+          transform: `translate3d(0, ${interpolate(chunkPop, [0, 1], [14, 0]).toFixed(2)}px, 0) scale(${interpolate(chunkPop, [0, 1], [0.92, 1]).toFixed(4)})`,
         }}
       >
-        {segments.map((seg, i) =>
-          seg.highlighted ? (
-            <span key={i} style={{color: ACCENT_YELLOW}}>
-              {seg.text}
+        {activeChunk.map((w, i) => {
+          const isActive = i === activeWordIdxInChunk;
+          const isSpoken = i < activeWordIdxInChunk;
+          const scale = isActive ? interpolate(wordPop, [0, 1], [0.96, 1.12]) : 1.0;
+          return (
+            <span
+              key={`${activeChunkIdx}-${i}-${w.text}`}
+              style={{
+                display: 'inline-block',
+                fontFamily: "'Inter', 'Noto Sans', 'Helvetica Neue', Arial, sans-serif",
+                fontWeight: 900,
+                fontSize: 68,
+                lineHeight: 1.1,
+                textAlign: 'center',
+                letterSpacing: '-0.015em',
+                textTransform: 'uppercase',
+                color: isActive ? ACCENT_YELLOW : isSpoken ? 'rgba(255, 255, 255, 0.92)' : '#FFFFFF',
+                transform: `scale(${scale.toFixed(4)})`,
+                transformOrigin: 'center center',
+                WebkitTextStroke: '4px rgba(0, 0, 0, 0.94)',
+                paintOrder: 'stroke fill',
+                textShadow: isActive
+                  ? '0 6px 0 rgba(0,0,0,0.95), 0 0 26px rgba(250,204,21,0.50), 0 12px 26px rgba(0,0,0,0.88)'
+                  : '0 5px 0 rgba(0,0,0,0.94), 0 10px 22px rgba(0,0,0,0.85)',
+              }}
+            >
+              {w.text}
             </span>
-          ) : (
-            <React.Fragment key={i}>{seg.text}</React.Fragment>
-          ),
-        )}
-      </p>
+          );
+        })}
+      </div>
     </div>
   );
 };
@@ -490,7 +583,7 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
 
             <OutlinedCaption
               narration={beat.narration}
-              anchorPhrase={beat.anchorPhrase}
+              wordTimings={beat.words}
               durationInFrames={durationFrames}
             />
 
