@@ -1,4 +1,4 @@
-name: Daily Automated YouTube Pipeline
+name: Long Video (16:9 Documentary)
 
 on:
   schedule:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       format:
-        description: "Long-form 16:9 documentary (Shorts now run solely via .github/workflows/render.yml)"
+        description: "Long-form 16:9 documentary"
         required: true
         type: choice
         options:

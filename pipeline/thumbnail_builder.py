@@ -606,15 +606,26 @@ def generate_cosmic_thumbnail(
 
 
 def upload_thumbnail_safe(youtube_client: Any, video_id: str, thumbnail_path: Path) -> bool:
-    """Upload custom JPEG thumbnail to YouTube Data API v3 without failing video upload if restricted."""
+    """Upload custom JPEG thumbnail to YouTube Data API v3, logging exact reason if rejected."""
     if not video_id or not thumbnail_path or not thumbnail_path.is_file():
+        print(f"[thumbnail] Skipped upload: missing video_id or file ({thumbnail_path}).", flush=True)
+        return False
+    size_bytes = thumbnail_path.stat().st_size
+    if size_bytes <= 0 or size_bytes > 2_097_152:
+        print(f"[thumbnail] Skipped upload: invalid file size {size_bytes} bytes (YouTube max 2 MB).", flush=True)
         return False
     try:
         from googleapiclient.http import MediaFileUpload
         media = MediaFileUpload(str(thumbnail_path), mimetype="image/jpeg", resumable=False)
         youtube_client.thumbnails().set(videoId=video_id, media_body=media).execute()
+        print(f"[thumbnail] Uploaded {thumbnail_path.name} ({size_bytes} bytes) for video {video_id}.", flush=True)
         return True
-    except Exception:
+    except Exception as exc:
+        msg = str(exc)
+        hint = ""
+        if "403" in msg or "permission" in msg.lower() or "forbidden" in msg.lower():
+            hint = " (Check that your YouTube channel is phone-verified for custom thumbnails in YouTube Studio -> Settings -> Channel -> Feature eligibility.)"
+        print(f"[thumbnail] Upload failed for {video_id}: {msg}{hint}", flush=True)
         return False
 
 

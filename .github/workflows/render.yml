@@ -1,4 +1,4 @@
-name: Render YouTube Short (BlokwiseShort)
+name: YouTube Short (9:16)
 
 on:
   workflow_dispatch:
@@ -87,7 +87,21 @@ jobs:
         working-directory: remotion
         run: |
           mkdir -p out
-          npx remotion render src/index.ts BlokwiseShort out/short.mp4 --props=./manifest.json --gl=angle --concurrency=1
+          npx remotion render src/index.ts BlokwiseShort out/short_raw.mp4 --props=./manifest.json --gl=angle --concurrency=1
+          if [ -s out/thumbnail.jpg ]; then
+            echo "Applying cosmic thumbnail.jpg as frame-0 Short cover (0.25s, audio unchanged)..."
+            ffmpeg -nostdin -y -hide_banner -loglevel error \
+              -i out/short_raw.mp4 \
+              -i out/thumbnail.jpg \
+              -filter_complex "[1:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,setsar=1[cover];[0:v][cover]overlay=0:0:enable='lt(t,0.25)'[vout]" \
+              -map "[vout]" -map "0:a?" \
+              -c:v libx264 -preset fast -crf 19 -pix_fmt yuv420p \
+              -c:a copy -movflags +faststart \
+              out/short.mp4
+            rm -f out/short_raw.mp4
+          else
+            mv out/short_raw.mp4 out/short.mp4
+          fi
           ls -lh out/short.mp4
           test -s out/short.mp4
 
