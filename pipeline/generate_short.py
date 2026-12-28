@@ -794,26 +794,47 @@ def upload_short_to_youtube(
     description: str = "",
     thumbnail_path: Path | None = None,
 ) -> dict[str, Any]:
-    token_raw = os.getenv("YOUTUBE_TOKEN_JSON", "").strip()
-    if not token_raw:
-        raise RuntimeError("YOUTUBE_TOKEN_JSON secret is required for YouTube upload.")
-
     from google.auth.transport.requests import Request
     from google.oauth2.credentials import Credentials
     from googleapiclient.discovery import build
     from googleapiclient.http import MediaFileUpload
 
-    info = json.loads(token_raw)
-    scopes = info.get("scopes") or ["https://www.googleapis.com/auth/youtube.upload"]
-    creds = Credentials(
-        token=info.get("token"),
-        refresh_token=info.get("refresh_token"),
-        token_uri=info.get("token_uri", "https://oauth2.googleapis.com/token"),
-        client_id=info.get("client_id"),
-        client_secret=info.get("client_secret"),
-        scopes=scopes,
-    )
-    creds.refresh(Request())
+    scopes = ["https://www.googleapis.com/auth/youtube.upload"]
+    token_raw = os.getenv("YOUTUBE_TOKEN_JSON", "").strip()
+    if token_raw:
+        info = json.loads(token_raw)
+        if not isinstance(info, dict):
+            raise RuntimeError("YOUTUBE_TOKEN_JSON must be a JSON object.")
+        if info.get("refresh_token") and info.get("client_id") and info.get("client_secret"):
+            creds = Credentials.from_authorized_user_info(info, scopes=scopes)
+        else:
+            creds = Credentials(
+                token=info.get("token"),
+                refresh_token=info.get("refresh_token"),
+                token_uri=info.get("token_uri") or "https://oauth2.googleapis.com/token",
+                client_id=info.get("client_id"),
+                client_secret=info.get("client_secret"),
+                scopes=scopes,
+            )
+        if not creds.valid and creds.refresh_token:
+            creds.refresh(Request())
+    else:
+        client_id = os.getenv("YOUTUBE_CLIENT_ID", "").strip()
+        client_secret = os.getenv("YOUTUBE_CLIENT_SECRET", "").strip()
+        refresh_token = os.getenv("YOUTUBE_REFRESH_TOKEN", "").strip()
+        if not (client_id and client_secret and refresh_token):
+            raise RuntimeError(
+                "Provide YOUTUBE_TOKEN_JSON or YOUTUBE_CLIENT_ID + YOUTUBE_CLIENT_SECRET + YOUTUBE_REFRESH_TOKEN for upload."
+            )
+        creds = Credentials(
+            token=None,
+            refresh_token=refresh_token,
+            token_uri="https://oauth2.googleapis.com/token",
+            client_id=client_id,
+            client_secret=client_secret,
+            scopes=scopes,
+        )
+        creds.refresh(Request())
 
     final_desc = (description or "").strip() or build_engaging_short_description(title)
     youtube = build("youtube", "v3", credentials=creds)
