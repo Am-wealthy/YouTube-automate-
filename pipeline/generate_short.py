@@ -51,6 +51,10 @@ from edge_tts_director import (  # noqa: E402
     format_human_tts_narration,
     synthesize_director_sfx_pack,
 )
+from short_topic_engine import (  # noqa: E402
+    pick_unique_short_topic,
+    record_short_topic,
+)
 
 try:
     from dotenv import load_dotenv
@@ -178,15 +182,13 @@ def sanitize_flow_prompt(raw: str, stage_title: str) -> str:
     return f"{first_sentence}. {FLOW_STYLE_SUFFIX}"
 
 
-def _pick_default_topic() -> str:
-    override = os.getenv("TOPIC_OVERRIDE", "").strip()
-    if override:
-        return override
-    now = datetime.now(timezone.utc)
-    day_idx = now.timetuple().tm_yday
-    # Map the 3 daily upload runs (05:00, 10:00, 13:00 UTC = 6am, 11am, 2pm WAT) to distinct topics
-    slot_idx = 0 if now.hour < 8 else (1 if now.hour < 12 else 2)
-    return DEFAULT_TOPICS[(day_idx * 3 + slot_idx) % len(DEFAULT_TOPICS)]
+def _pick_default_topic(allow_ai: bool = True, persist: bool = True) -> tuple[str, str]:
+    """Select a genuinely unique Short topic rotating across 12 distinct categories."""
+    return pick_unique_short_topic(
+        topic_override=os.getenv("TOPIC_OVERRIDE", "").strip(),
+        allow_ai=allow_ai,
+        persist=persist,
+    )
 
 
 def _clamp_float(val: Any, lo: float, hi: float, default: float) -> float:
@@ -1030,7 +1032,13 @@ def main() -> int:
     media_dir.mkdir(parents=True, exist_ok=True)
     ensure_fallback_image(out_dir)
 
-    topic = args.topic.strip() or _pick_default_topic()
+    if args.topic.strip():
+        topic, topic_category = args.topic.strip(), "custom"
+        if not args.sample:
+            record_short_topic(topic, category=topic_category)
+    else:
+        topic, topic_category = _pick_default_topic(allow_ai=not args.sample, persist=not args.sample)
+    log(f"Selected unique Short topic [{topic_category}]: '{topic}'")
     style_bundle = pick_short_style(topic, persist=not args.sample)
     chosen_voice = args.voice if os.getenv("EDGE_TTS_VOICE", "").strip() else style_bundle["voice"]["name"]
     chosen_rate = style_bundle["voice"]["rate"]
@@ -1045,6 +1053,8 @@ def main() -> int:
         if args.sample
         else generate_script_with_gemini(topic, media_dir, story_angle=style_bundle["storyAngle"])
     )
+    if not args.sample:
+        record_short_topic(topic, category=topic_category, title=plan["title"])
 
     log("Synthesizing SFX pack & topic-matched music bed...")
     synthesize_sfx_pack(out_dir / "public" / "sfx")

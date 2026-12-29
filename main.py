@@ -103,7 +103,7 @@ def main() -> int:
         topic = topic_queue[0]
         consumed_from_queue = True
     elif fmt == "short":
-        topic = DEFAULT_SHORT_TOPIC
+        topic = ""
     else:
         topic = str(state.get("niche") or config.get("niche") or DEFAULT_LONG_NICHE).strip()
         if "african folktale" in topic.lower():
@@ -138,14 +138,15 @@ def main() -> int:
 
         gen_cmd = [
             sys.executable, "-u", str(ROOT_DIR / "pipeline" / "generate_short.py"),
-            "--topic", topic,
             "--out-dir", str(REMOTION_DIR),
             "--voice", voice,
         ]
+        if topic:
+            gen_cmd.extend(["--topic", topic])
         if dry_run:
             gen_cmd.extend(["--sample", "--skip-tts"])
 
-        log(f"Shorts BlokwiseShort pipeline active: topic='{topic}', voice='{voice}', dry_run={dry_run}, test_render={test_render}")
+        log(f"Shorts BlokwiseShort pipeline active: topic='{topic or 'auto-unique'}', voice='{voice}', dry_run={dry_run}, test_render={test_render}")
         log("Step 1/2: Generating manifest.json, flow_prompts.txt, voiceover, music, and SFX...")
         gen_proc = subprocess.run(gen_cmd)
         if gen_proc.returncode != 0:

@@ -32,7 +32,7 @@ on:
         default: unlisted
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: render-blokwise-short
@@ -159,3 +159,30 @@ jobs:
             --out-dir remotion \
             --video-path remotion/out/short.mp4 \
             --privacy "${{ github.event_name == 'schedule' && 'private' || inputs.privacy_status || 'unlisted' }}"
+
+      - name: Commit and push updated Short topic and style history
+        if: always()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for f in data/published_short_topics.json data/recent_styles.json data/used_music.json; do
+            if [ -f "$f" ]; then
+              git add "$f"
+            fi
+          done
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: update Short topic and style history"
+            branch="$(git rev-parse --abbrev-ref HEAD)"
+            for attempt in 1 2 3; do
+              if git pull --rebase --autostash -X theirs origin "$branch" && git push origin "HEAD:$branch"; then
+                echo "Pushed updated Short history to $branch."
+                exit 0
+              fi
+              git rebase --abort >/dev/null 2>&1 || true
+              echo "Push attempt $attempt failed; retrying in 5s..."
+              sleep 5
+            done
+            echo "Warning: could not push updated Short history after 3 attempts."
+          else
+            echo "No Short history changes to commit."
+          fi
