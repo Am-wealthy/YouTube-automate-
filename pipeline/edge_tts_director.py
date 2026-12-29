@@ -73,6 +73,33 @@ HUMAN_PACING_RULES = """### VOICE & PACING RULES (CRITICAL FOR HUMAN SOUND):
    - Use periods instead of commas to force crisp breath breaks between ideas.
    - Spell out numbers and symbols phonetically when helpful so Edge-TTS reads them smoothly (e.g., "nineteen seventy-three", "three hundred feet")."""
 
+CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICTLY TO EVERY TOPIC):
+1. Lock onto the single chosen topic from the first word to the last — NEVER drift off-context, ramble, or repeat the same point in circles.
+2. Explain every idea so simply and clearly that even a child can understand it, while still delivering real, useful value.
+3. Every single sentence must add NEW information directly tied to the topic — delete all fluff, filler, and vague intros.
+4. Pair every spoken line with a specific visual / B-roll cue so the clips on screen always match the exact point being made.
+5. Keep the pace fast by changing the visual or camera action every 3 to 5 seconds.
+6. Use the Curiosity Gap (Open Loops): tease a payoff early (e.g., "The third one is the most surprising" or "And the reason why happens at the very end") while staying 100% on-topic.
+7. Open with a punchy 3 to 5 second hook delivering the title's promise + strongest visual immediately.
+8. For Short-Form ONLY: write the final line so it loops smoothly back into the opening hook.
+9. Close with a 1-sentence main takeaway (+ smooth loop bridge for Shorts) AND 1 simple question to spark comments.
+10. Include 3 to 5 specific hashtags matching the exact topic."""
+
+WIKIMEDIA_SFX_QUERIES: dict[str, tuple[str, ...]] = {
+    "roar_growl": ("lion roar", "tiger roar", "growl", "roar"),
+    "wind_ambience": ("wind", "howling wind", "blizzard wind", "storm wind"),
+    "thunder": ("thunder", "thunderstorm", "thunderclap"),
+    "water": ("ocean waves", "river flow", "waterfall"),
+    "heartbeat": ("heartbeat", "heart beat"),
+    "chime": ("bell chime", "bell"),
+    "pop": ("pop", "cork pop", "bubble"),
+    "tick": ("clock tick", "metronome"),
+    "riser": ("sweep", "siren", "whoosh"),
+    "whoosh": ("whoosh", "swish", "wind"),
+    "boom_impact": ("boom", "cannon", "explosion"),
+    "impact": ("impact", "thud", "slam"),
+}
+
 
 def choose_recommended_voice(topic: str) -> str:
     """Pick BrianMultilingualNeural for punchy facts/science/engineering, AndrewMultilingualNeural for storytelling/history/mystery."""
@@ -300,8 +327,109 @@ def build_ffmpeg_overlay_filter(overlay: str, width: int = 1920, height: int = 1
     return ""
 
 
-def synthesize_director_sfx_pack(sfx_dir: Path) -> dict[str, Path]:
-    """Synthesize deterministic WAV SFX files for all director cues (`whoosh`, `boom_impact`, `roar_growl`, `wind_ambience`)."""
+def fetch_wikimedia_sfx(
+    sfx_tag: str,
+    sfx_dir: Path,
+    max_duration_sec: float = 4.0,
+    timeout_sec: int = 15,
+) -> Path | None:
+    """
+    Search Wikimedia Commons for a clean public-domain/CC0 audio file matching `sfx_tag`,
+    download it, trim to `max_duration_sec` with a smooth fade-out, and save as `{sfx_tag}.mp3`.
+    Never overwrites an existing real SFX file in `sfx_dir`.
+    """
+    import tempfile
+    import urllib.parse
+    import urllib.request
+
+    tag = re.sub(r"[^a-z0-9_]+", "_", str(sfx_tag or "").strip().lower()).strip("_")
+    if not tag or tag == "none":
+        return None
+    sfx_dir.mkdir(parents=True, exist_ok=True)
+    for ext in (".mp3", ".wav", ".ogg", ".m4a"):
+        existing = sfx_dir / f"{tag}{ext}"
+        if existing.is_file() and existing.stat().st_size > 1024:
+            return existing
+
+    queries = WIKIMEDIA_SFX_QUERIES.get(tag) or (f"{tag.replace('_', ' ')} sound",)
+    reject_words = ("speech", "pronunciation", "en-us", "en-uk", "music", "song", "melody", "anthem", "interview", "podcast", "wiki")
+    headers = {"User-Agent": "AutoDocVideoPipeline/1.0 (https://github.com/actions; educational-sfx-fetcher)"}
+
+    for q in queries:
+        api_url = "https://commons.wikimedia.org/w/api.php?" + urllib.parse.urlencode({
+            "action": "query",
+            "format": "json",
+            "generator": "search",
+            "gsrsearch": f"{q} filetype:audio",
+            "gsrnamespace": "6",
+            "gsrlimit": "8",
+            "prop": "imageinfo",
+            "iiprop": "url|mime|size|extmetadata",
+        })
+        try:
+            req = urllib.request.Request(api_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            continue
+
+        pages = list(((data.get("query") or {}).get("pages") or {}).values())
+        for page in pages:
+            title = str(page.get("title") or "").lower()
+            if any(bad in title for bad in reject_words):
+                continue
+            ii_list = page.get("imageinfo") or []
+            if not ii_list:
+                continue
+            ii = ii_list[0]
+            mime = str(ii.get("mime") or "").lower()
+            size = int(ii.get("size") or 0)
+            audio_url = str(ii.get("url") or "").strip()
+            if not audio_url or size <= 2048 or size > 8 * 1024 * 1024:
+                continue
+            if not any(m in mime for m in ("audio/", "ogg", "wav", "mpeg", "flac")):
+                continue
+
+            dest_mp3 = sfx_dir / f"{tag}.mp3"
+            with tempfile.NamedTemporaryFile(suffix=".audio", delete=False) as tf:
+                tmp_path = Path(tf.name)
+            try:
+                dl_req = urllib.request.Request(audio_url, headers=headers)
+                with urllib.request.urlopen(dl_req, timeout=timeout_sec) as aresp:
+                    raw = aresp.read(8 * 1024 * 1024 + 1)
+                if len(raw) <= 2048 or len(raw) > 8 * 1024 * 1024:
+                    continue
+                tmp_path.write_bytes(raw)
+                # Convert cleanly to trimmed 48kHz stereo MP3 with smooth fade-out
+                fade_st = max(0.25, max_duration_sec - 0.35)
+                res = subprocess.run(
+                    [
+                        "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                        "-i", str(tmp_path),
+                        "-t", f"{max_duration_sec:.2f}",
+                        "-af", (
+                            f"aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                            f"afade=t=in:st=0:d=0.02,afade=t=out:st={fade_st:.2f}:d=0.35,"
+                            f"loudnorm=I=-16:TP=-1.5:LRA=8"
+                        ),
+                        "-c:a", "libmp3lame", "-b:a", "160k", "-ar", "48000", "-ac", "2",
+                        str(dest_mp3),
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                if res.returncode == 0 and dest_mp3.is_file() and dest_mp3.stat().st_size > 2048:
+                    return dest_mp3
+                dest_mp3.unlink(missing_ok=True)
+            except Exception:
+                dest_mp3.unlink(missing_ok=True)
+            finally:
+                tmp_path.unlink(missing_ok=True)
+    return None
+
+
+def synthesize_director_sfx_pack(sfx_dir: Path, allow_network: bool = False) -> dict[str, Path]:
+    """Resolve real SFX first (user files -> optional Wikimedia Commons fetch), then synthesize missing fallback WAVs."""
     sfx_dir.mkdir(parents=True, exist_ok=True)
     specs = {
         "whoosh": (
@@ -334,6 +462,11 @@ def synthesize_director_sfx_pack(sfx_dir: Path) -> dict[str, Path]:
         if real_match is not None:
             paths[name] = real_match
             continue
+        if allow_network:
+            wiki_match = fetch_wikimedia_sfx(name, sfx_dir, max_duration_sec=3.2 if name == "wind_ambience" else 2.2)
+            if wiki_match is not None:
+                paths[name] = wiki_match
+                continue
         dest = sfx_dir / f"{name}.wav"
         paths[name] = dest
         res = subprocess.run(
@@ -353,14 +486,20 @@ def synthesize_director_sfx_pack(sfx_dir: Path) -> dict[str, Path]:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate Edge-TTS + FFmpeg optimized YouTube director script JSON.")
-    parser.add_argument("--topic", required=True, help="Video topic.")
+    parser.add_argument("--topic", required=False, default="", help="Video topic.")
     parser.add_argument("--scenes", type=int, default=8, help="Target number of 4-6s scenes (default: 8).")
     parser.add_argument("--out", default="", help="Optional output JSON path.")
-    parser.add_argument("--synth-sfx", default="", help="Optional directory to synthesize director SFX WAV files.")
+    parser.add_argument("--synth-sfx", default="", help="Optional directory to populate director SFX files.")
+    parser.add_argument("--fetch-wikimedia", action="store_true", help="Fetch missing SFX from Wikimedia Commons.")
     args = parser.parse_args()
 
     if args.synth_sfx:
-        synthesize_director_sfx_pack(Path(args.synth_sfx))
+        sfx_map = synthesize_director_sfx_pack(Path(args.synth_sfx), allow_network=args.fetch_wikimedia)
+        if not args.topic:
+            print(json.dumps({k: str(v) for k, v in sfx_map.items()}, indent=2))
+            return 0
+    if not args.topic:
+        parser.error("--topic is required unless using --synth-sfx only.")
 
     plan = generate_director_script(args.topic, scene_count=max(4, min(20, args.scenes)))
     formatted = json.dumps(plan, indent=2, ensure_ascii=False)

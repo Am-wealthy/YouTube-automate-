@@ -76,6 +76,7 @@ from style_variants import pick_long_style  # noqa: E402
 from music_picker import build_long_music_bed  # noqa: E402
 from edge_tts_director import (  # noqa: E402
     build_ffmpeg_overlay_filter,
+    fetch_wikimedia_sfx,
     synthesize_director_sfx_pack,
 )
 
@@ -1929,6 +1930,14 @@ def resolve_sfx_cue(
             cand = sfx_dir / f"{tag}{ext}"
             if cand.is_file() and cand.stat().st_size > 1024:
                 return cand
+    # Try Wikimedia Commons public-domain/CC0 audio before Freesound
+    try:
+        wiki_sfx = fetch_wikimedia_sfx(tag, sfx_dir, max_duration_sec=3.5)
+        if wiki_sfx is not None and wiki_sfx.is_file():
+            log(f"  [sfx] Cached Wikimedia Commons cue '{tag}' -> {wiki_sfx.name}")
+            return wiki_sfx
+    except Exception:
+        pass
     if not freesound_key or _freesound_circuit_open:
         return None
 
@@ -2114,6 +2123,103 @@ def _synthesize_gtts_fallback(text: str, out_mp3: Path) -> bool:
         return False
 
 
+def _check_voice_audio_health(audio_path: Path, spoken_text: str, leading_silence_sec: float = 0.0) -> tuple[bool, str]:
+    """
+    Verify generated voiceover is non-silent AND long enough for its spoken word count.
+    Prevents truncated/silent Edge-TTS or gTTS clips from ever reaching captions or final render.
+    """
+    if not audio_path.is_file() or audio_path.stat().st_size < 1024:
+        return False, "file missing or < 1024 bytes"
+    dur = probe_duration(audio_path)
+    words = len(re.findall(r"[A-Za-z0-9']+", str(spoken_text or "")))
+    expected_min = max(0.45, leading_silence_sec + max(0.35, words * 0.16))
+    if words >= 4 and dur < expected_min:
+        return False, f"audio truncated ({dur:.2f}s < expected min {expected_min:.2f}s for {words} words)"
+    try:
+        res = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-hide_banner", "-i", str(audio_path),
+                "-af", "volumedetect", "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+        stderr = res.stderr or ""
+        m_mean = re.search(r"mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", stderr)
+        m_max = re.search(r"max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", stderr)
+        if m_mean and float(m_mean.group(1)) < -48.0:
+            return False, f"audio nearly silent (mean_volume={m_mean.group(1)} dB)"
+        if m_max and float(m_max.group(1)) < -28.0:
+            return False, f"audio peak too quiet (max_volume={m_max.group(1)} dB)"
+    except Exception:
+        pass
+    return True, "ok"
+
+
+def _detect_long_silences(media_path: Path, noise_db: float = -48.0, min_dur_sec: float = 3.2) -> list[tuple[float, float]]:
+    """Detect unexpectedly long dead-silence gaps in the stitched voiceover track."""
+    gaps: list[tuple[float, float]] = []
+    try:
+        res = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-hide_banner", "-i", str(media_path),
+                "-af", f"silencedetect=noise={noise_db}dB:d={min_dur_sec:.2f}",
+                "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=90,
+        )
+        start_t: float | None = None
+        for line in (res.stderr or "").splitlines():
+            ms = re.search(r"silence_start:\s*(-?\d+(?:\.\d+)?)", line)
+            me = re.search(r"silence_end:\s*(-?\d+(?:\.\d+)?)", line)
+            if ms:
+                start_t = float(ms.group(1))
+            elif me and start_t is not None:
+                gaps.append((start_t, float(me.group(1))))
+                start_t = None
+    except Exception:
+        pass
+    return gaps
+
+
+def _realign_cues_to_stitched_timeline(
+    beat_cues: list[list[tuple[float, float, str]]],
+    stitch_offsets: list[dict[str, Any]],
+    fallback_starts: list[float],
+    stitched_total_dur: float,
+) -> list[tuple[float, float, str]]:
+    """
+    Shift every beat's caption cues onto the REAL post-xfade stitched timeline
+    and clamp strictly <= `stitched_total_dur` so captions NEVER drift past or outlive the voiceover.
+    """
+    offset_map = {int(o["index"]): float(o["offset"]) for o in (stitch_offsets or [])}
+    out: list[tuple[float, float, str]] = []
+    for i, cues in enumerate(beat_cues):
+        if i == 0:
+            beat_start = 0.0
+        elif i in offset_map:
+            beat_start = offset_map[i]
+        elif i < len(fallback_starts):
+            beat_start = fallback_starts[i]
+        else:
+            beat_start = 0.0
+        # Never allow beat captions to extend past the start of the next stitched beat
+        next_start = offset_map.get(i + 1)
+        beat_cap = min(stitched_total_dur, next_start) if next_start is not None else stitched_total_dur
+        for rel_st, rel_en, txt in cues:
+            st = max(0.0, beat_start + float(rel_st))
+            en = max(st + 0.15, beat_start + float(rel_en))
+            if st >= max(0.0, beat_cap - 0.08):
+                continue
+            en = min(en, beat_cap)
+            if en > st + 0.05 and str(txt).strip():
+                out.append((st, en, str(txt)))
+    return out
+
+
 async def _try_edge_tts_single(
     edge_tts_mod: Any,
     text: str,
@@ -2127,6 +2233,7 @@ async def _try_edge_tts_single(
     cues: list[tuple[float, float, str]] = []
     tmp_mp3 = out_mp3.with_suffix(".edge.part")
     bytes_written = 0
+    min_bytes = max(1536, len(re.findall(r"[A-Za-z0-9']+", text)) * 350)
     try:
         with tmp_mp3.open("wb") as audio_fh:
             async for chunk in communicator.stream():
@@ -2139,9 +2246,9 @@ async def _try_edge_tts_single(
                         submaker.feed(chunk)
                     except Exception:
                         pass
-        if bytes_written < 1024:
+        if bytes_written < min_bytes:
             tmp_mp3.unlink(missing_ok=True)
-            raise RuntimeError(f"Edge-TTS voice '{voice}' returned insufficient audio bytes ({bytes_written}).")
+            raise RuntimeError(f"Edge-TTS voice '{voice}' returned truncated audio ({bytes_written} < {min_bytes} bytes).")
         tmp_mp3.replace(out_mp3)
     except Exception:
         tmp_mp3.unlink(missing_ok=True)
@@ -2213,6 +2320,10 @@ async def synthesize_voiceover_with_cues(
                                 ),
                                 timeout=15,
                             )
+                            healthy, reason = _check_voice_audio_health(out_mp3, sentences[0], leading_silence_sec=0.0)
+                            if not healthy:
+                                out_mp3.unlink(missing_ok=True)
+                                raise RuntimeError(f"Edge-TTS voice '{candidate_voice}' health check failed: {reason}")
                             _edge_tts_consecutive_failures = 0
                             _edge_tts_voice_failures[candidate_voice] = 0
                             _edge_tts_working_voice = candidate_voice
@@ -2229,6 +2340,10 @@ async def synthesize_voiceover_with_cues(
                                 ),
                                 timeout=15,
                             )
+                            healthy_p, reason_p = _check_voice_audio_health(part_path, sent, leading_silence_sec=0.0)
+                            if not healthy_p:
+                                part_path.unlink(missing_ok=True)
+                                raise RuntimeError(f"Edge-TTS part {s_idx+1} health check failed: {reason_p}")
                             per_sentence_cues.append(sc)
 
                         offsets = concat_audio_with_silence(
@@ -2237,6 +2352,10 @@ async def synthesize_voiceover_with_cues(
                             sentence_pause_sec=sentence_pause_sec,
                             leading_silence_sec=leading_silence_sec,
                         )
+                        healthy_all, reason_all = _check_voice_audio_health(out_mp3, text, leading_silence_sec=leading_silence_sec)
+                        if not healthy_all:
+                            out_mp3.unlink(missing_ok=True)
+                            raise RuntimeError(f"Concatenated voiceover health check failed: {reason_all}")
                         merged_cues: list[tuple[float, float, str]] = []
                         for off, sc in zip(offsets, per_sentence_cues):
                             for st, en, txt in sc:
@@ -2286,6 +2405,10 @@ async def synthesize_voiceover_with_cues(
                 sentence_pause_sec=0.0,
                 leading_silence_sec=leading_silence_sec,
             )
+            ok_g, reason_g = _check_voice_audio_health(out_mp3, text, leading_silence_sec=leading_silence_sec)
+            if not ok_g:
+                out_mp3.unlink(missing_ok=True)
+                raise RuntimeError(f"gTTS audio failed health check: {reason_g}")
             return []
         finally:
             raw_fallback.unlink(missing_ok=True)
@@ -4670,6 +4793,7 @@ def main() -> int:
     rendered_transitions: list[str] = []
     rendered_transition_durs: list[float] = []
     all_cues: list[tuple[float, float, str]] = []
+    beat_rel_cues: list[list[tuple[float, float, str]]] = []
     seen_chapters: set[int] = set()
     elapsed_sec = 0.0
     total = len(scenes)
@@ -4772,13 +4896,34 @@ def main() -> int:
                     )
                 )
             dur = probe_duration(vo_path)
+            vo_ok, vo_reason = _check_voice_audio_health(vo_path, narration, leading_silence_sec=leading_chapter_pause)
+            if not vo_ok:
+                log(f"[{idx}/{total}] Voiceover health warning ({vo_reason}); re-synthesizing with healthy fallback...")
+                vo_path.unlink(missing_ok=True)
+                scene_cues = asyncio.run(
+                    asyncio.wait_for(
+                        synthesize_voiceover_with_cues(
+                            narration,
+                            args.voice,
+                            vo_path,
+                            rate=args.rate,
+                            pitch=args.pitch,
+                            sentence_pause_sec=SENTENCE_PAUSE_SEC,
+                            leading_silence_sec=leading_chapter_pause,
+                        ),
+                        timeout=90,
+                    )
+                )
+                dur = probe_duration(vo_path)
 
             if scene_cues:
-                for st, en, txt in scene_cues:
-                    all_cues.append((elapsed_sec + st, elapsed_sec + en, txt))
+                rel_cues = [(float(st), float(en), str(txt)) for st, en, txt in scene_cues]
             else:
                 spoken_dur = max(0.3, dur - leading_chapter_pause)
-                all_cues.extend(split_caption_lines(narration, spoken_dur, elapsed_sec + leading_chapter_pause))
+                rel_cues = split_caption_lines(narration, spoken_dur, leading_chapter_pause)
+            beat_rel_cues.append(rel_cues)
+            for st, en, txt in rel_cues:
+                all_cues.append((elapsed_sec + st, elapsed_sec + en, txt))
 
             preferred_media_type = str(sc.get("media_type") or "").strip().lower()
             if preferred_media_type not in ("video", "image"):
@@ -4997,16 +5142,6 @@ def main() -> int:
                 "timestamp": format_timestamp(start_s),
             })
 
-        external_sub = Path(args.subtitles).resolve() if args.subtitles.strip() else None
-        if external_sub is not None and external_sub.is_file() and external_sub.stat().st_size > 0:
-            sub_to_burn = external_sub
-        else:
-            srt_path = ensure_confined(out_dir / "captions.srt", out_dir)
-            ass_path = ensure_confined(out_dir / "captions.ass", out_dir)
-            write_srt_file(all_cues, srt_path)
-            write_ass_file(all_cues, ass_path, width=width, height=height)
-            sub_to_burn = ass_path
-
         stitched_path = ensure_confined(work_dir / "stitched.mp4", out_dir)
         print(
             f"Stitching {len(rendered_files)} normalized scenes ({width}x{height}@{FPS}fps, "
@@ -5020,6 +5155,35 @@ def main() -> int:
             fade_sec=args.xfade,
             transition_durations=rendered_transition_durs,
         )
+        stitched_dur = float(stitch_meta.get("total_duration") or probe_duration(stitched_path))
+        silent_gaps = _detect_long_silences(stitched_path, noise_db=-48.0, min_dur_sec=3.2)
+        if silent_gaps:
+            log(f"  [AUDIO HEALTH WARNING] Detected {len(silent_gaps)} silent gap(s) > 3.2s in stitched voiceover: {silent_gaps[:5]}")
+        else:
+            log(f"  [AUDIO HEALTH] Continuous voiceover verified across entire {stitched_dur:.1f}s stitched timeline (0 silent gaps > 3.2s).")
+
+        # Re-align EVERY caption cue onto the REAL post-xfade stitched timeline so captions NEVER drift or outlive voiceover!
+        if len(beat_rel_cues) == len(rendered_files):
+            fallback_starts = [float(b["start_sec"]) for b in beat_timing_log]
+            aligned_cues = _realign_cues_to_stitched_timeline(
+                beat_cues=beat_rel_cues,
+                stitch_offsets=stitch_meta.get("offsets") or [],
+                fallback_starts=fallback_starts,
+                stitched_total_dur=stitched_dur,
+            )
+            if aligned_cues:
+                all_cues = aligned_cues
+                log(f"  [CAPTIONS] Locked {len(all_cues)} cues precisely to post-xfade stitched timeline (end <= {stitched_dur:.2f}s, zero drift).")
+
+        external_sub = Path(args.subtitles).resolve() if args.subtitles.strip() else None
+        if external_sub is not None and external_sub.is_file() and external_sub.stat().st_size > 0:
+            sub_to_burn = external_sub
+        else:
+            srt_path = ensure_confined(out_dir / "captions.srt", out_dir)
+            ass_path = ensure_confined(out_dir / "captions.ass", out_dir)
+            write_srt_file(all_cues, srt_path)
+            write_ass_file(all_cues, ass_path, width=width, height=height)
+            sub_to_burn = ass_path
 
         # Build exact master-timeline timestamps for chapter transition SFX & 3.5s lower-thirds
         offset_by_idx = {int(o["index"]): o for o in stitch_meta.get("offsets") or []}

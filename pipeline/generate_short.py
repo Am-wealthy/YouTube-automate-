@@ -44,6 +44,7 @@ from thumbnail_builder import (  # noqa: E402
 from music_picker import build_short_music_bed  # noqa: E402
 from style_variants import pick_short_style  # noqa: E402
 from edge_tts_director import (  # noqa: E402
+    CORE_RETENTION_RULES,
     DIRECTOR_CAMERA_MOTIONS,
     DIRECTOR_OVERLAYS,
     HUMAN_PACING_RULES,
@@ -348,7 +349,26 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
     if len(beats) < MIN_BEATS:
         raise ValueError(f"Expected at least {MIN_BEATS} beats, got {len(beats)}.")
 
-    return {"title": title, "beats": beats}
+    raw_tags = raw_data.get("hashtags") or []
+    hashtags: list[str] = []
+    if isinstance(raw_tags, list):
+        for tg in raw_tags:
+            t = re.sub(r"[^A-Za-z0-9_]", "", str(tg or "").strip().lstrip("#"))
+            if t and f"#{t}" not in hashtags:
+                hashtags.append(f"#{t}")
+            if len(hashtags) >= 5:
+                break
+
+    return {
+        "title": title,
+        "chosenTopic": clean_spoken_text(raw_data.get("chosen_topic") or raw_data.get("chosenTopic") or topic)[:140],
+        "hookLine": clean_spoken_text(raw_data.get("hook_line") or raw_data.get("hookLine") or (beats[0]["narration"] if beats else ""))[:180],
+        "endingTakeaway": clean_spoken_text(raw_data.get("ending_takeaway") or raw_data.get("endingTakeaway") or "")[:180],
+        "commentPrompt": clean_spoken_text(raw_data.get("comment_prompt") or raw_data.get("commentPrompt") or "")[:160],
+        "loopBridge": clean_spoken_text(raw_data.get("loop_bridge") or raw_data.get("loopBridge") or "")[:180],
+        "hashtags": hashtags,
+        "beats": beats,
+    }
 
 
 def write_flow_prompts(path: Path, title: str, beats: list[dict[str, Any]]) -> None:
@@ -401,33 +421,44 @@ Write ONE ultra-gripping, high-retention vertical Short about:
 {angle_block}
 {HUMAN_PACING_RULES}
 
+{CORE_RETENTION_RULES}
+
 STRICT RULES:
 1. Return ONLY valid JSON (no markdown fences, no commentary).
-2. Produce EXACTLY 6 fast-paced beats (4 to 6 seconds each) that build curiosity until the final twist/payoff.
-3. Total spoken duration MUST be between 34 and 50 seconds (~95 to 128 spoken words total; 15-22 words per beat using short 6-12 word sentences and "..." pauses).
-4. Beat 1 MUST open with an irresistible hook that makes scrolling impossible (vary phrasing — never use repetitive cliches).
-5. Beat 6 MUST deliver a satisfying mind-blowing reveal or payoff (and loop nicely back into Beat 1 if natural).
-6. "anchorPhrase" MUST be an exact 2-4 word substring copied from that beat's narration.
-7. "badgeLabel" MUST be a short natural label matching the story type (e.g. "FACT 1", "CLUE 2", "SECRET 3", "STAGE 4", or "ATTEMPT 1" only for engineering attempts).
-8. "stageTitle" MUST be 2-4 punchy uppercase words (e.g. "THREE BEATING HEARTS", "BURIED IN ASH").
-9. "searchQuery" MUST be a literal, concrete 2-5 word stock-video search query naming the exact physical subject shown on screen (e.g. "octopus underwater swimming", "mount vesuvius volcano ruins", "lion chasing savanna"). Never use abstract words.
-10. "fallbackQuery" MUST be a simpler 2-3 word backup query (e.g. "octopus ocean", "ancient ruins").
-11. "mediaPreference" MUST be "video" for real-world animals/nature/places/science, "image" for specific historical photos/artifacts/NASA space shots, or "ai" ONLY for impossible/unseen scenes (ancient cities alive, deep-sea mysteries, microscopic views).
-12. "aiPrompt" MUST describe ONE dynamic, action-oriented vertical 9:16 documentary scene (camera angle, lighting, mid-action motion, zero text).
-13. "cameraMotion" MUST be one of: "zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense".
-14. "overlay" MUST be one of: "embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none".
-15. "flowPrompt": 1 short, policy-safe single-action visual prompt (never use crash, explode, slam, smash, destroy, collapse, violent, fire, burn, kill, blood).
-16. "statusStamp" (optional, use on 2-4 beats): 1 short uppercase word (e.g. "SHOCKING", "RARE", "REAL", "HIDDEN", "PROVEN", "SOLVED", "CRACKS", "HOLDS").
-17. "callouts" (optional, include on 0-2 beats): array with 1 object {{"x": 0.5, "y": 0.48, "radius": 0.085}} (normalized 0..1 coordinates).
-18. "sfx" MUST be one of: "whoosh", "boom_impact", "roar_growl", "wind_ambience", "none".
+2. Produce EXACTLY 6 fast-paced beats (3 to 5 seconds each — change visual or camera action every 3–5 seconds!) that build curiosity until the final twist/payoff.
+3. Lock onto the single chosen topic from the first word to the last. Never drift, ramble, or repeat points. Explain simply enough for a child while delivering real value. Every sentence adds NEW information.
+4. Total spoken duration MUST be between 30 and 48 seconds (~85 to 120 spoken words total; 14-20 words per beat using short 6-12 word sentences and "..." pauses).
+5. Beat 1 is the 3-SECOND HOOK: 1 punchy sentence delivering the title's promise + strongest visual right away.
+6. Tease a Curiosity Gap (Open Loop) early (e.g., "The third one is the most surprising" or "And the reason why happens at the very end").
+7. Beat 6 delivers the 1-sentence takeaway + smooth loop bridge that flows naturally BACK into Beat 1's opening hook, plus 1 simple comment question.
+8. "anchorPhrase" MUST be an exact 2-4 word substring copied from that beat's narration.
+9. "badgeLabel" MUST be a short natural label matching the story type (e.g. "FACT 1", "CLUE 2", "SECRET 3", "STAGE 4", or "ATTEMPT 1" only for engineering attempts).
+10. "stageTitle" MUST be 2-4 punchy uppercase words (e.g. "THREE BEATING HEARTS", "BURIED IN ASH").
+11. "searchQuery" MUST be a literal, concrete 2-5 word stock-video search query naming the exact physical subject shown on screen (e.g. "octopus underwater swimming", "mount vesuvius volcano ruins", "lion chasing savanna"). Never use abstract words.
+12. "fallbackQuery" MUST be a simpler 2-3 word backup query (e.g. "octopus ocean", "ancient ruins").
+13. "mediaPreference" MUST be "video" for real-world animals/nature/places/science, "image" for specific historical photos/artifacts/NASA space shots, or "ai" ONLY for impossible/unseen scenes (ancient cities alive, deep-sea mysteries, microscopic views).
+14. "aiPrompt" MUST describe ONE dynamic, action-oriented vertical 9:16 documentary scene (camera angle, lighting, mid-action motion, zero text).
+15. "cameraMotion" MUST be one of: "zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense".
+16. "overlay" MUST be one of: "embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none".
+17. "flowPrompt": 1 short, policy-safe single-action visual prompt (never use crash, explode, slam, smash, destroy, collapse, violent, fire, burn, kill, blood).
+18. "statusStamp" (optional, use on 2-4 beats): 1 short uppercase word (e.g. "SHOCKING", "RARE", "REAL", "HIDDEN", "PROVEN", "SOLVED", "CRACKS", "HOLDS").
+19. "callouts" (optional, include on 0-2 beats): array with 1 object {{"x": 0.5, "y": 0.48, "radius": 0.085}} (normalized 0..1 coordinates).
+20. "sfx" MUST be one of: "whoosh", "boom_impact", "roar_growl", "wind_ambience", "none".
+21. Include "chosen_topic", "hook_line", "ending_takeaway", "comment_prompt", "loop_bridge", and "hashtags" (3 to 5 specific topic hashtags).
 
 EXACT JSON SCHEMA:
 {{
+  "chosen_topic": "Exact single topic in 1 line",
   "title": "Curiosity-gap title under 70 chars #shorts",
+  "hook_line": "3-second punchy hook matching Beat 1",
+  "ending_takeaway": "1-sentence simple takeaway",
+  "comment_prompt": "1 easy question to spark comments",
+  "loop_bridge": "Final line phrased to loop straight back into the opening hook",
+  "hashtags": ["#ExactTopic", "#Facts", "#Science", "#Shorts"],
   "beats": [
     {{
       "id": 1,
-      "durationSec": 6.0,
+      "durationSec": 4.5,
       "attemptNumber": 1,
       "badgeLabel": "FACT 1",
       "stageTitle": "THREE BEATING HEARTS",
@@ -437,9 +468,11 @@ EXACT JSON SCHEMA:
       "fallbackQuery": "octopus underwater",
       "mediaPreference": "video",
       "aiPrompt": "Close-up vertical shot of a glowing giant Pacific octopus drifting over a sunlit coral reef, crisp water detail.",
+      "cameraMotion": "zoom_in_slow",
+      "overlay": "light_rays",
       "statusStamp": "HIDDEN",
       "flowPrompt": "A Pacific octopus gliding calmly across a sunlit coral reef in clear blue ocean water.",
-      "sfx": "impact"
+      "sfx": "boom_impact"
     }}
   ]
 }}"""
@@ -1058,6 +1091,12 @@ def main() -> int:
 
     manifest = {
         "title": plan["title"],
+        "chosenTopic": plan.get("chosenTopic", ""),
+        "hookLine": plan.get("hookLine", ""),
+        "endingTakeaway": plan.get("endingTakeaway", ""),
+        "commentPrompt": plan.get("commentPrompt", ""),
+        "loopBridge": plan.get("loopBridge", ""),
+        "hashtags": plan.get("hashtags", []),
         "voiceUrl": "public/audio/voice.mp3",
         "musicUrl": "public/audio/music.mp3",
         "visualStyle": style_bundle["visual"],

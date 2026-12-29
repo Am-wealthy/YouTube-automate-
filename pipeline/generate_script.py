@@ -177,17 +177,21 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 - Format: Atmospheric, cinematic documentary videos (8-10 min long-form episodes).
 - Niches: Unexplained places, extreme Earth anomalies, ancient mysteries, quiet disasters, and deep science/history facts.
 - Tone: Solemn, curious, calm, and suspenseful—like a late-night BBC/National Geographic mystery documentary. Never loud, hypey, or clickbaity.
-- Voiceover target: Deep, slow narration (edge-tts `en-US-ChristopherNeural` at -10% rate, -6Hz pitch). Write natural spoken sentences with NO brackets, parentheses, asterisks, speaker tags, or stage cues.
+- Voiceover target: Warm, energetic storytelling ("en-US-AndrewMultilingualNeural" or "en-US-BrianMultilingualNeural" at "+12%" rate). Write short, punchy natural spoken sentences (6-12 words max) with NO brackets, parentheses, asterisks, speaker tags, or stage cues.
 - BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
 - BANNED filler words: "basically", "it is important to note", "delve", "nestled", "testament", "fascinating", "tapestry", "in today's world".
 
-=== 2. CRITICAL EDITING RULES (STRICT — 2 TO 4.5s VISUAL BEATS) ===
-1. Never hold one visual for an entire paragraph. Break every narration segment into short visual beats lasting 2 to 4.5 seconds each (roughly 5-10 spoken words per beat).
-2. Tie every beat's visual query directly to the exact key word or phrase spoken during that beat and copy that exact spoken phrase into `"anchor_phrase"`.
-3. Prefer `"media_type": "video"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places.
-4. Use `"media_type": "image"` (Wikimedia Commons) ONLY for exact diagrams, maps, charts, documents, or historical objects (rendered with Ken Burns motion).
-5. Set ONE consistent `"music_mood"` for the whole episode from ["mysterious", "solemn", "eerie_arctic", "tense_disaster"], and place subtle `"sfx_event"` hits (`"chapter_boom"`, `"whoosh"`, `"riser"`, `"boom"`, `"heartbeat"`) ONLY on transitions or dramatic reveals (`"none"` everywhere else).
-6. Write narration cleanly for Edge TTS: natural spoken sentences ONLY — zero `[SFX]`, `(pause)`, `*sigh*`, or stage directions.
+=== 2. CORE RETENTION & EDITING RULES (STRICT — 3 TO 5s VISUAL BEATS) ===
+1. Lock onto the single chosen topic from the first word to the last — NEVER drift off-context, ramble, or repeat points in circles.
+2. Explain every idea so simply and clearly that even a child can understand it, while still delivering real, useful value.
+3. Every single sentence must add NEW information directly tied to the topic — delete all fluff, filler, and vague intros.
+4. Change the visual or camera action every 3 to 5 seconds (roughly 6-12 spoken words per beat).
+5. Tie every beat's visual query directly to the exact key word or phrase spoken during that beat and copy that exact spoken phrase into `"anchor_phrase"`.
+6. Use the Curiosity Gap (Open Loops): tease a payoff early (e.g., "The third one is the most surprising" or "And the reason why happens at the very end") while staying 100% on-topic.
+7. Prefer `"media_type": "video"` (Pixabay/Coverr video B-roll) for action, scenes, weather, people, machines, and places.
+8. Use `"media_type": "image"` (Wikimedia Commons) ONLY for exact diagrams, maps, charts, documents, or historical objects (rendered with Ken Burns motion).
+9. Set ONE consistent `"music_mood"` for the whole episode from ["mysterious", "solemn", "eerie_arctic", "tense_disaster"], and place subtle `"sfx"` hits (`"chapter_boom"`, `"whoosh"`, `"boom_impact"`, `"roar_growl"`, `"wind_ambience"`) ONLY on transitions or dramatic reveals (`"none"` everywhere else).
+10. Write narration cleanly for Edge TTS: natural spoken sentences ONLY — zero `[SFX]`, `(pause)`, `*sigh*`, or stage directions.
 
 === 3. VISUAL QUERY & HYBRID FALLBACK ===
 - FOR STOCK SCENES (`"visual_source": "stock"`):
@@ -1331,6 +1335,12 @@ def generate_outline(
 
 
 CHAPTER_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director writing ONE compact chapter JSON object for Edge-TTS + FFmpeg documentary assembly (solemn late-night BBC/NatGeo mystery tone).
+CORE RETENTION RULES (DO NOT SKIP ANY):
+- Lock onto the single chosen topic from first word to last — NEVER drift, ramble, or repeat points in circles.
+- Explain every idea so simply and clearly that even a child can understand it, while giving real useful value.
+- Every single sentence must add NEW information tied directly to the topic — ZERO fluff, filler, or vague intros.
+- Use Curiosity Gap (Open Loops): tease a payoff early (e.g., "The third one is the most surprising" or "And the reason why happens at the very end").
+- Change the visual or camera action every 3 to 5 seconds so every beat matches its exact spoken words.
 VOICE & PACING RULES (CRITICAL FOR HUMAN SOUND):
 - Default voice: "en-US-AndrewMultilingualNeural" (warm storytelling) or "en-US-BrianMultilingualNeural" (deeper, fast-paced facts) at "+12%" rate.
 - Write in short, punchy sentences (6 to 12 words max per sentence).
@@ -1338,7 +1348,7 @@ VOICE & PACING RULES (CRITICAL FOR HUMAN SOUND):
 - Use ellipses ("...") to force natural dramatic pauses before a big reveal (e.g., "In nineteen seventy-three... something went horribly wrong.").
 - Use periods instead of commas for crisp breath breaks between ideas.
 - Spell out numbers and symbols phonetically when helpful so Edge-TTS reads them smoothly.
-- Break every paragraph into short visual beats lasting 2 to 4.5 seconds (or 4-6s dramatic scenes). Tie every beat's visual query directly to its spoken `anchor_phrase`. Prefer `"media_type": "video"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places; use `"media_type": "image"` (Wikimedia Commons) for exact diagrams, maps, charts, or historical objects. Clean Edge-TTS sentences only (no brackets or stage cues).
+- Tie every beat's visual query directly to its spoken `anchor_phrase`. Prefer `"media_type": "video"` (Pixabay/Coverr B-roll) for action, scenes, weather, people, machines, and places; use `"media_type": "image"` (Wikimedia Commons) for exact diagrams, maps, charts, or historical objects. Clean Edge-TTS sentences only (no brackets or stage cues).
 - For every beat include `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], and `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "chapter_boom", "none"].
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
@@ -1364,10 +1374,22 @@ Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no comm
 }"""
 
 META_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director for a solemn mystery documentary channel (Edge-TTS at "+12%" using "en-US-AndrewMultilingualNeural" or "en-US-BrianMultilingualNeural").
-Write punchy cold-open hook beats (6 to 12 words max per sentence, NO long multi-comma sentences, use ellipses "..." before big reveals, periods instead of commas for crisp breath breaks, spell out tricky numbers). Include `anchor_phrase`, `"media_type": "video"` (preferred for action/scenes/places) or `"image"` (diagrams/maps/history), `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "none"], and ONE consistent `"music_mood"`.
+CORE RETENTION RULES:
+- Lock onto the single chosen topic from first word to last (zero drift, fluff, or rambling).
+- Explain simply enough for a child while delivering real value. Every sentence adds new info.
+- Write a punchy 5-SECOND HOOK delivering the title's promise + strongest visual right away, plus a Curiosity Gap tease (e.g., "The third one is the most surprising").
+- Use short 6-12 word sentences, ellipses "..." before big reveals, periods instead of commas for crisp breath breaks, spell out tricky numbers.
+- Provide `thumbnail_idea` (simple high-contrast visual concept), `thumbnail_text` (2-3 bold words), `ending_takeaway` (1-sentence main takeaway), `comment_prompt` (1 easy question), and `hashtags` (3-5 exact topic hashtags).
+- Include `anchor_phrase`, `"media_type": "video"` (preferred) or `"image"`, `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "none"], and ONE consistent `"music_mood"`.
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
-  "title": "Calm curiosity-driven documentary title (max 65 chars)",
+  "chosen_topic": "Exact single topic in 1 line",
+  "title": "Short clear curiosity-driven title with main keyword (max 65 chars)",
+  "thumbnail_idea": "Simple high-contrast visual concept",
+  "thumbnail_text": "2-3 BOLD WORDS",
+  "ending_takeaway": "1-sentence simple takeaway tied to the hook",
+  "comment_prompt": "1 easy question to spark comments",
+  "hashtags": ["#ExactTopic", "#Documentary", "#Mystery", "#History"],
   "recommended_voice": "en-US-AndrewMultilingualNeural",
   "tts_rate": "+12%",
   "music_mood": "solemn",
@@ -1528,7 +1550,13 @@ def _generate_script_by_chapter(
         hook_beats = [dict(all_beats[0], pattern_interrupt="cut_to_close_up", sfx_tag="boom")]
 
     return {
+        "chosen_topic": str(meta.get("chosen_topic") or topic_or_niche)[:140],
         "title": str(meta.get("title") or topic_or_niche)[:65],
+        "thumbnail_idea": str(meta.get("thumbnail_idea") or "")[:200],
+        "thumbnail_text": str(meta.get("thumbnail_text") or "")[:40],
+        "ending_takeaway": str(meta.get("ending_takeaway") or "")[:200],
+        "comment_prompt": str(meta.get("comment_prompt") or "")[:180],
+        "hashtags": meta.get("hashtags") if isinstance(meta.get("hashtags"), list) else [],
         "youtube_description": str(meta.get("youtube_description") or f"Exploring {topic_or_niche}."),
         "tags": meta.get("tags") if isinstance(meta.get("tags"), list) else ["documentary", "mystery", "history"],
         "hook_beats": hook_beats,
