@@ -25,18 +25,22 @@
   ],
   "short_theme": [
     "crimson_dossier",
-    "emerald_wild"
+    "emerald_wild",
+    "amber_pulse"
   ],
   "short_voice": [
     "en-US-ChristopherNeural",
-    "en-US-AndrewMultilingualNeural"
+    "en-US-AndrewMultilingualNeural",
+    "en-GB-RyanNeural"
   ],
   "short_angle": [
     "myth_vs_fact",
-    "in_the_moment"
+    "in_the_moment",
+    "countdown_twist"
   ],
   "short_thumb": [
     "violet_pulse",
-    "emerald_amber"
+    "emerald_amber",
+    "gold_obsidian"
   ]
 }
