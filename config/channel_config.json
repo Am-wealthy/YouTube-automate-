@@ -4,7 +4,7 @@
   "autoScheduleEnabled": false,
   "dailyRunUtcHour": 4,
   "voice": "en-US-AndrewMultilingualNeural",
-  "bgmVolume": 0.12,
+  "bgmVolume": 0.02,
   "xfadeDurationSec": 0.45,
   "privacyStatus": "private",
   "categoryId": "27",

@@ -45,6 +45,13 @@ from longform_qa import (  # noqa: E402
     validate_outline,
     validate_script_against_outline,
 )
+from edge_tts_director import (  # noqa: E402
+    DEFAULT_TTS_RATE,
+    PRIMARY_VOICE,
+    ensure_spoken_number_lead,
+    number_word,
+    ordinal_word,
+)
 
 PRIMARY_MODEL = "gemini-helium"
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
@@ -60,7 +67,7 @@ ALLOWED_MOTIONS = [
 ALLOWED_TRANSITIONS = ["fade", "dissolve", "fadegrays", "smoothup"]
 BEAT_MIN_SEC = 2.0
 BEAT_MAX_SEC = 4.5
-TTS_WORDS_PER_SEC = 2.65  # edge-tts en-US-AndrewMultilingualNeural / BrianMultilingualNeural at +12% rate (~6-12 words per 2-4.5s beat)
+TTS_WORDS_PER_SEC = 2.45  # edge-tts en-US-AndrewMultilingualNeural at +0% rate, +0Hz pitch (~6-12 words per 2-5s beat)
 BEAT_MAX_WORDS = 12
 DIAGRAM_ARCHIVE_KEYWORDS: tuple[str, ...] = (
     "map", "diagram", "chart", "graph", "blueprint", "cross-section", "cross section",
@@ -150,7 +157,7 @@ RULES:
   - `coordinates_or_context`: exact latitude/longitude coordinates (e.g. "24.4858° S, 46.6750° W") or concise real historical/geographic anchor
   - `search_queries`: 2-3 concrete geographic/entity search queries containing the proper_name (for Wikimedia Commons & stock media lookup)
   - `target_words`: integer between 160 and 220 (so each entry is genuinely developed for long-form documentary pacing)
-  - `chapter_label`: countdown label like "#5", "#4", ... "#1"
+  - `chapter_label`: bold sequential label "#1", "#2", "#3", ... "#N" (ascending order so viewers follow Place 1, Place 2, Place 3...)
   - `chapter_title`: concise accurate title that includes the proper_name and matches the real hazard/subject (never call an anthrax site "radioactive")
   - `core_hazard_or_subject`: 1-line factual anchor of why this place/subject matters
 
@@ -164,7 +171,7 @@ Output valid JSON ONLY (no markdown fences, no commentary):
       "coordinates_or_context": "24.4858° S, 46.6750° W",
       "search_queries": ["Ilha da Queimada Grande", "Ilha da Queimada Grande Brazil aerial", "Snake Island Brazil golden lancehead"],
       "target_words": 185,
-      "chapter_label": "#5",
+      "chapter_label": "#1",
       "chapter_title": "Ilha da Queimada Grande — Snake Island",
       "core_hazard_or_subject": "Brazilian Navy bans landings due to thousands of golden lancehead vipers"
     }
@@ -177,7 +184,7 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 - Format: Atmospheric, cinematic documentary videos (8-10 min long-form episodes).
 - Niches: Unexplained places, extreme Earth anomalies, ancient mysteries, quiet disasters, and deep science/history facts.
 - Tone: Solemn, curious, calm, and suspenseful—like a late-night BBC/National Geographic mystery documentary. Never loud, hypey, or clickbaity.
-- Voiceover target: Warm, energetic storytelling ("en-US-AndrewMultilingualNeural" or "en-US-BrianMultilingualNeural" at "+12%" rate). Write short, punchy natural spoken sentences (6-12 words max) with NO brackets, parentheses, asterisks, speaker tags, or stage cues.
+- Voiceover target: Natural, warm storytelling ("en-US-AndrewMultilingualNeural" at "+0%" rate, "+0Hz" pitch). Write short, punchy natural spoken sentences (6-12 words max) with NO brackets, parentheses, asterisks, speaker tags, or stage cues.
 - BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
 - BANNED filler words: "basically", "it is important to note", "delve", "nestled", "testament", "fascinating", "tapestry", "in today's world".
 
@@ -1342,7 +1349,7 @@ CORE RETENTION RULES (DO NOT SKIP ANY):
 - Use Curiosity Gap (Open Loops): tease a payoff early (e.g., "The third one is the most surprising" or "And the reason why happens at the very end").
 - Change the visual or camera action every 3 to 5 seconds so every beat matches its exact spoken words.
 VOICE & PACING RULES (CRITICAL FOR HUMAN SOUND):
-- Default voice: "en-US-AndrewMultilingualNeural" (warm storytelling) or "en-US-BrianMultilingualNeural" (deeper, fast-paced facts) at "+12%" rate.
+- Default voice: "en-US-AndrewMultilingualNeural" (primary US baritone) at "+0%" rate and "+0Hz" pitch.
 - Write in short, punchy sentences (6 to 12 words max per sentence).
 - Never use long, complex sentences with multiple commas.
 - Use ellipses ("...") to force natural dramatic pauses before a big reveal (e.g., "In nineteen seventy-three... something went horribly wrong.").
@@ -1373,7 +1380,7 @@ Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no comm
   ]
 }"""
 
-META_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director for a solemn mystery documentary channel (Edge-TTS at "+12%" using "en-US-AndrewMultilingualNeural" or "en-US-BrianMultilingualNeural").
+META_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director for a solemn mystery documentary channel (Edge-TTS at "+0%" rate, "+0Hz" pitch using "en-US-AndrewMultilingualNeural").
 CORE RETENTION RULES:
 - Lock onto the single chosen topic from first word to last (zero drift, fluff, or rambling).
 - Explain simply enough for a child while delivering real value. Every sentence adds new info.
@@ -1391,7 +1398,7 @@ Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no comm
   "comment_prompt": "1 easy question to spark comments",
   "hashtags": ["#ExactTopic", "#Documentary", "#Mystery", "#History"],
   "recommended_voice": "en-US-AndrewMultilingualNeural",
-  "tts_rate": "+12%",
+  "tts_rate": "+0%",
   "music_mood": "solemn",
   "mood": "solemn",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
@@ -1459,10 +1466,13 @@ def _generate_script_by_chapter(
         region = entry["country_or_region"]
         next_hint = outline[idx + 1]["proper_name"] if idx + 1 < len(outline) else "the final payoff"
         target_w = int(entry.get("target_words") or 180)
+        ord_w = ordinal_word(eid)
+        num_w = number_word(eid)
         ch_prompt = (
             f"Write Chapter {eid} ({entry['chapter_label']}) for documentary '{topic_or_niche}'.\n"
             f"Entity: {pname} ({region}, {entry['coordinates_or_context']}).\n"
             f"Core factual subject: {entry.get('core_hazard_or_subject') or pname}.\n"
+            f"NUMBERING RULE (MANDATORY): Beat 1 MUST open by clearly announcing this is entry number {num_w} / the {ord_w} place or item (e.g., 'Number {num_w}. The {ord_w} place is {pname}.').\n"
             f"Target: {target_w} spoken words across 18-24 fast 2-4.5s visual beats (5-10 words each, NO paragraph-long holds).\n"
             f"Include `anchor_phrase` (exact spoken words), `media_type` ('video' for Pixabay B-roll, 'image' for Wikimedia maps/diagrams/history), and `sfx_event` ONLY on chapter start or dramatic reveal.\n"
             f"STRICT: Mention '{pname}' explicitly multiple times. Clean Edge-TTS sentences only (no brackets or stage cues). "
@@ -1543,6 +1553,11 @@ def _generate_script_by_chapter(
             item["chapter_number"] = eid
             if b_idx == 0:
                 item.setdefault("pattern_interrupt", "chapter_card")
+                item["narration"] = ensure_spoken_number_lead(
+                    str(item.get("narration") or ""),
+                    eid,
+                    item_label="place" if any(k in topic_or_niche.lower() for k in ("place", "island", "city", "country", "destination", "wonder", "lake", "beach", "travel")) else "one",
+                )
             all_beats.append(item)
 
     hook_beats = meta.get("hook_beats") if isinstance(meta.get("hook_beats"), list) else []

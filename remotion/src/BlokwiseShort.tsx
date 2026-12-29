@@ -40,9 +40,10 @@ const DEFAULT_STYLE: Required<ShortVisualStyle> = {
 };
 
 const VOICE_VOLUME = 1.0;
-const MUSIC_BASE_VOLUME = 0.12;
+const SOURCE_VIDEO_VOLUME = 0.16;
+const MUSIC_BASE_VOLUME = 0.02;
 const MUSIC_FADE_OUT_SEC = 2.0;
-const SFX_VOLUME = 0.35;
+const SFX_VOLUME = 0.18;
 const ACCENT_YELLOW = '#facc15';
 const CALLOUT_RED = '#ef4444';
 
@@ -157,7 +158,7 @@ const BeatMedia: React.FC<{
       <AbsoluteFill style={{overflow: 'hidden', backgroundColor: style.bgColor}}>
         <OffthreadVideo
           src={src}
-          muted
+          volume={SOURCE_VIDEO_VOLUME}
           style={{
             width: '100%',
             height: '100%',
@@ -557,6 +558,58 @@ const StatusStamp: React.FC<{
   );
 };
 
+const SoloNumberCard: React.FC<{
+  entryNumber: number;
+  durationInFrames: number;
+  style: Required<ShortVisualStyle>;
+}> = ({entryNumber, durationInFrames, style}) => {
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  const cardFrames = Math.max(16, Math.min(28, Math.round(durationInFrames * 0.30)));
+  if (frame >= cardFrames) return null;
+
+  const pop = spring({
+    frame,
+    fps,
+    config: {damping: 12, stiffness: 260, mass: 0.6},
+  });
+  const fadeOut = interpolate(
+    frame,
+    [Math.max(1, cardFrames - 7), cardFrames],
+    [1, 0],
+    {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'},
+  );
+  const scale = interpolate(pop, [0, 1], [1.32, 1.0]);
+
+  return (
+    <AbsoluteFill
+      style={{
+        backgroundColor: '#05070d',
+        justifyContent: 'center',
+        alignItems: 'center',
+        opacity: fadeOut,
+        pointerEvents: 'none',
+        zIndex: 50,
+      }}
+    >
+      <div
+        style={{
+          fontFamily: "'Inter', 'Noto Sans', 'Helvetica Neue', Arial, sans-serif",
+          fontWeight: 900,
+          fontSize: 420,
+          lineHeight: 1,
+          letterSpacing: '-0.04em',
+          color: style.accentColor,
+          transform: `scale(${scale.toFixed(4)})`,
+          textShadow: `0 18px 64px rgba(0, 0, 0, 0.9), 0 0 42px ${style.accentColor}44`,
+        }}
+      >
+        {entryNumber}
+      </div>
+    </AbsoluteFill>
+  );
+};
+
 const OutlinedCaption: React.FC<{
   narration: string;
   wordTimings?: WordTiming[];
@@ -804,6 +857,24 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
           style={style}
         />
       ) : null}
+
+      {/* Full-screen bold number reveal card FIRST (alone on screen before visuals/HUD/captions) */}
+      {sequencedBeats.map(({beat, from, durationFrames, index}) => {
+        const num = typeof beat.entryNumber === 'number' && beat.entryNumber >= 1 ? Math.round(beat.entryNumber) : 0;
+        if (!num) return null;
+        const prevNum = index > 0 ? Math.round(sequencedBeats[index - 1].beat.entryNumber || 0) : 0;
+        if (prevNum === num) return null;
+        return (
+          <Sequence
+            key={`numcard-${beat.id}-${index}`}
+            from={from}
+            durationInFrames={Math.min(28, durationFrames)}
+            name={`Number ${num} Reveal`}
+          >
+            <SoloNumberCard entryNumber={num} durationInFrames={durationFrames} style={style} />
+          </Sequence>
+        );
+      })}
 
       {/* Master Audio Mix */}
       {resolvedVoice ? <Audio src={resolvedVoice} volume={VOICE_VOLUME} /> : null}

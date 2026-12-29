@@ -16,6 +16,7 @@ export interface BlokwiseBeat {
   id: number;
   durationSec: number;
   attemptNumber: number;
+  entryNumber?: number;
   badgeLabel?: string;
   stageTitle: string;
   anchorPhrase: string;

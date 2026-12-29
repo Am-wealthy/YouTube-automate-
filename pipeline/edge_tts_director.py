@@ -3,13 +3,13 @@
 Expert YouTube Scriptwriter & Automated Video Pipeline Director for Edge-TTS + FFmpeg.
 
 Takes any topic and generates strictly valid JSON optimized for energetic, human-sounding
-Edge-TTS voice generation (+12% rate, short 6-12 word sentences, dramatic "..." pauses)
+Edge-TTS voice generation (+0% rate, +0Hz pitch, short punchy sentences, dramatic "..." pauses)
 and automated FFmpeg/Remotion assembly (camera_motion, atmospheric overlay, and SFX cues).
 
 Output Schema:
 {
-  "recommended_voice": "en-US-AndrewMultilingualNeural" | "en-US-BrianMultilingualNeural",
-  "tts_rate": "+12%",
+  "recommended_voice": "en-US-AndrewMultilingualNeural",
+  "tts_rate": "+0%",
   "scenes": [
     {
       "scene_id": 1,
@@ -34,11 +34,25 @@ import sys
 from pathlib import Path
 from typing import Any
 
-RECOMMENDED_VOICES: tuple[str, ...] = (
-    "en-US-AndrewMultilingualNeural",
-    "en-US-BrianMultilingualNeural",
+PRIMARY_VOICE = "en-US-AndrewMultilingualNeural"
+SHORT_VOICE = "en-US-ChristopherNeural"
+VOICE_FALLBACK_CHAIN: tuple[str, ...] = (
+    "en-US-AndrewMultilingualNeural",  # Primary default (Andrew, US Baritone)
+    "en-US-AndrewNeural",              # 1st fallback
+    "en-US-BrianNeural",               # 2nd fallback (Brian, US Clear)
+    "en-US-ChristopherNeural",         # 3rd fallback (Christopher, US Deep; SHORT_VOICE)
+    "en-GB-RyanNeural",                # 4th fallback (Ryan, UK Editorial)
 )
-DEFAULT_TTS_RATE = "+12%"
+RECOMMENDED_VOICES: tuple[str, ...] = VOICE_FALLBACK_CHAIN
+DEFAULT_TTS_RATE = "+0%"
+DEFAULT_TTS_PITCH = "+0Hz"
+MAX_SENTENCE_GUARD_WORDS = 22
+SILENT_MAX_VOLUME_DB = -48.0
+DEFAULT_MAX_AV_DRIFT_SEC = 0.5
+TARGET_LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
+SOURCE_VIDEO_AUDIO_VOLUME = 0.16
+AMBIENT_BED_VOLUME = 0.02
+SFX_MIX_VOLUME = 0.18
 
 DIRECTOR_CAMERA_MOTIONS: tuple[str, ...] = (
     "zoom_in_slow",
@@ -64,10 +78,10 @@ DIRECTOR_SFX: tuple[str, ...] = (
 )
 
 HUMAN_PACING_RULES = """### VOICE & PACING RULES (CRITICAL FOR HUMAN SOUND):
-1. Default Voice: Recommend "en-US-AndrewMultilingualNeural" (warm, engaging storytelling) or "en-US-BrianMultilingualNeural" (deeper, fast-paced facts).
-2. Speech Rate: Always set Edge-TTS rate to "+12%" so the delivery sounds energetic and never sluggish.
+1. Default Voice: Primary "en-US-AndrewMultilingualNeural" (Andrew, US Baritone); fallbacks: "en-US-AndrewNeural", "en-US-BrianNeural", "en-US-ChristopherNeural" (SHORT_VOICE), "en-GB-RyanNeural".
+2. Speech Rate & Pitch: Always set Edge-TTS rate to "+0%" and pitch to "+0Hz" for natural delivery with exact WordBoundary timestamps.
 3. Human Timing Tricks:
-   - Write in short, punchy sentences (6 to 12 words max per sentence).
+   - Write in short, punchy sentences (max 22 words per sentence; ideal 6 to 12 words).
    - Never use long, complex sentences with multiple commas.
    - Use ellipses ("...") to force natural dramatic pauses before a big reveal (e.g., "In nineteen seventy-three... something went horribly wrong.").
    - Use periods instead of commas to force crisp breath breaks between ideas.
@@ -102,15 +116,9 @@ WIKIMEDIA_SFX_QUERIES: dict[str, tuple[str, ...]] = {
 
 
 def choose_recommended_voice(topic: str) -> str:
-    """Pick BrianMultilingualNeural for punchy facts/science/engineering, AndrewMultilingualNeural for storytelling/history/mystery."""
-    lower = str(topic or "").lower()
-    fact_keywords = (
-        "fact", "science", "physics", "engineering", "dam", "bridge", "space", "planet",
-        "asteroid", "speed", "deepest", "tallest", "number", "trench", "volcano", "shark", "animal",
-    )
-    if any(kw in lower for kw in fact_keywords):
-        return "en-US-BrianMultilingualNeural"
-    return "en-US-AndrewMultilingualNeural"
+    """Return the configured primary Edge-TTS voice (Andrew, US Baritone)."""
+    _ = topic
+    return PRIMARY_VOICE
 
 
 def format_human_tts_narration(text: str, max_words_per_sentence: int = 12) -> str:
@@ -230,8 +238,8 @@ TOPIC: "{topic}"
 
 ### OUTPUT FORMAT:
 Return ONLY a valid JSON object (no markdown fences, no commentary) with:
-- "recommended_voice": "en-US-AndrewMultilingualNeural" or "en-US-BrianMultilingualNeural"
-- "tts_rate": "+12%"
+- "recommended_voice": "en-US-AndrewMultilingualNeural" (primary) or one of the configured fallback voices
+- "tts_rate": "+0%"
 - "scenes": Array of {scene_count} scenes (4 to 6 seconds spoken each), where each object has:
   - "scene_id": integer starting at 1
   - "narration": Exact spoken text formatted with the human pacing rules above.
@@ -482,6 +490,337 @@ def synthesize_director_sfx_pack(sfx_dir: Path, allow_network: bool = False) -> 
         if res.returncode != 0:
             raise RuntimeError(f"Failed to synthesize SFX '{name}': {(res.stderr or '')[-400:]}")
     return paths
+
+
+def split_short_sentences_guard(text: str, max_words: int = MAX_SENTENCE_GUARD_WORDS) -> list[str]:
+    """Split narration into short spoken chunks (<= max_words, default 22) without breaking abbreviations/decimals."""
+    cleaned = re.sub(r"\s+", " ", str(text or "").strip())
+    if not cleaned:
+        return []
+    limit = max(4, int(max_words))
+    abbr_pattern = re.compile(
+        r"\b(Mr|Mrs|Ms|Dr|Prof|St|Mt|Jr|Sr|vs|etc|e\.g|i\.e|U\.S|U\.K|No)\.",
+        re.IGNORECASE,
+    )
+    placeholder = "\u2024"
+    protected = abbr_pattern.sub(lambda m: m.group(0)[:-1] + placeholder, cleaned)
+    protected = re.sub(r"(\d)\.(\d)", rf"\1{placeholder}\2", protected)
+    raw_sents = [p.replace(placeholder, ".").strip() for p in re.split(r"(?<=[.!?])\s+", protected) if p.strip()]
+    if not raw_sents:
+        raw_sents = [cleaned]
+
+    chunks: list[str] = []
+    for sent in raw_sents:
+        words = sent.split()
+        if len(words) <= limit:
+            chunks.append(sent)
+            continue
+        # Split long sentence on clause boundaries first
+        clauses = [c.strip() for c in re.split(r"(?<=[,;:\u2014\u2013])\s+", sent) if c.strip()]
+        buf: list[str] = []
+        for cl in clauses:
+            cl_words = cl.split()
+            if len(cl_words) > limit:
+                if buf:
+                    chunks.append(" ".join(buf))
+                    buf = []
+                for start in range(0, len(cl_words), limit):
+                    chunks.append(" ".join(cl_words[start : start + limit]))
+            elif buf and len(" ".join(buf).split()) + len(cl_words) > limit:
+                chunks.append(" ".join(buf))
+                buf = cl_words
+            else:
+                buf.extend(cl_words)
+        if buf:
+            chunks.append(" ".join(buf))
+    return [c for c in chunks if c.strip()]
+
+
+def build_voice_candidate_chain(primary_voice: str = PRIMARY_VOICE) -> list[str]:
+    """Return deduplicated Edge-TTS fallback chain starting with `primary_voice`."""
+    chain: list[str] = []
+    for cand in (primary_voice, *VOICE_FALLBACK_CHAIN):
+        v = str(cand or "").strip()
+        if v and v not in chain:
+            chain.append(v)
+    return chain
+
+
+def probe_media_duration(media_path: Path) -> float:
+    """Return media duration in seconds using ffprobe, raising on failure."""
+    res = subprocess.run(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            str(media_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    val = float((res.stdout or "").strip())
+    if val <= 0.0:
+        raise ValueError(f"Non-positive media duration for {media_path}: {val}")
+    return val
+
+
+def check_audio_health_gate(
+    audio_path: Path,
+    spoken_text: str,
+    leading_silence_sec: float = 0.0,
+    min_bytes_override: int | None = None,
+    silent_max_db: float = SILENT_MAX_VOLUME_DB,
+) -> tuple[bool, str]:
+    """Quality & truncation gate: reject missing, tiny, silent (max_volume <= -48 dB), or truncated audio."""
+    if not audio_path.is_file():
+        return False, "file missing"
+    words = len(re.findall(r"[A-Za-z0-9']+", str(spoken_text or "")))
+    min_bytes = min_bytes_override if min_bytes_override is not None else max(1024, min(16000, words * 280))
+    size_bytes = audio_path.stat().st_size
+    if size_bytes < min_bytes:
+        return False, f"file too small ({size_bytes} < {min_bytes} bytes)"
+    try:
+        dur = probe_media_duration(audio_path)
+    except Exception as exc:
+        return False, f"unreadable audio ({exc})"
+    expected_min = max(0.35, float(leading_silence_sec) + max(0.28, words * 0.16))
+    if words >= 3 and dur < expected_min:
+        return False, f"audio truncated ({dur:.2f}s < expected min {expected_min:.2f}s for {words} words)"
+    try:
+        res = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-hide_banner", "-i", str(audio_path),
+                "-af", "volumedetect", "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=25,
+        )
+        m_max = re.search(r"max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", res.stderr or "")
+        if m_max and float(m_max.group(1)) <= silent_max_db:
+            return False, f"audio silent (max_volume={m_max.group(1)} dB <= {silent_max_db:.1f} dB)"
+    except Exception:
+        pass
+    return True, "ok"
+
+
+def stitch_audio_48k_stereo(
+    part_files: list[Path],
+    out_mp3: Path,
+    gap_sec: float = 0.08,
+    leading_silence_sec: float = 0.0,
+) -> list[float]:
+    """Stitch audio segments cleanly at 48 kHz stereo and return each part's start offset in seconds."""
+    if not part_files:
+        raise ValueError("stitch_audio_48k_stereo requires at least one part.")
+    durations = [probe_media_duration(p) for p in part_files]
+    a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+    cmd: list[str] = ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error"]
+    for p in part_files:
+        cmd.extend(["-i", str(p)])
+    parts: list[str] = []
+    labels: list[str] = []
+    offsets: list[float] = []
+    cursor = 0.0
+    lead = max(0.0, float(leading_silence_sec))
+    gap = max(0.0, float(gap_sec))
+    if lead >= 0.01:
+        parts.append(f"anullsrc=channel_layout=stereo:sample_rate=48000:d={lead:.3f},{a_norm},asetpts=PTS-STARTPTS[sil_lead]")
+        labels.append("[sil_lead]")
+        cursor += lead
+    for i, dur in enumerate(durations):
+        offsets.append(cursor)
+        parts.append(f"[{i}:a]{a_norm},asetpts=PTS-STARTPTS[sp{i}]")
+        labels.append(f"[sp{i}]")
+        cursor += dur
+        if i < len(durations) - 1 and gap >= 0.01:
+            parts.append(f"anullsrc=channel_layout=stereo:sample_rate=48000:d={gap:.3f},{a_norm},asetpts=PTS-STARTPTS[sil_{i}]")
+            labels.append(f"[sil_{i}]")
+            cursor += gap
+    parts.append(f"{''.join(labels)}concat=n={len(labels)}:v=0:a=1,{a_norm}[aout]")
+    cmd.extend([
+        "-filter_complex", ";".join(parts),
+        "-map", "[aout]",
+        "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        str(out_mp3),
+    ])
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    if res.returncode != 0:
+        raise RuntimeError(f"FFmpeg 48kHz stereo stitch failed: {(res.stderr or '')[-400:]}")
+    return offsets
+
+
+def clamp_word_timings(words: list[dict[str, Any]], max_audio_sec: float) -> list[dict[str, Any]]:
+    """Clamp every WordBoundary timing strictly inside [0, max_audio_sec] so captions never outlive speech."""
+    cap = max(0.0, float(max_audio_sec))
+    if cap <= 0.0 or not words:
+        return []
+    out: list[dict[str, Any]] = []
+    for w in words:
+        txt = str(w.get("text") or "").strip()
+        if not txt:
+            continue
+        st = max(0.0, float(w.get("startSec") or 0.0))
+        if st >= cap:
+            continue
+        en = min(cap, max(st + 0.02, float(w.get("endSec") or (st + 0.05))))
+        if en > st:
+            out.append({"text": txt, "startSec": round(st, 3), "endSec": round(en, 3)})
+    return out
+
+
+def clamp_caption_cues(cues: list[tuple[float, float, str]], max_audio_sec: float) -> list[tuple[float, float, str]]:
+    """Clamp every (start, end, text) caption cue strictly inside [0, max_audio_sec]."""
+    cap = max(0.0, float(max_audio_sec))
+    if cap <= 0.0 or not cues:
+        return []
+    out: list[tuple[float, float, str]] = []
+    for st_raw, en_raw, txt_raw in cues:
+        txt = str(txt_raw or "").strip()
+        if not txt:
+            continue
+        st = max(0.0, float(st_raw))
+        if st >= max(0.0, cap - 0.03):
+            continue
+        en = min(cap, max(st + 0.05, float(en_raw)))
+        if en > st + 0.02:
+            out.append((st, en, txt))
+    return out
+
+
+def verify_final_audio_sync(
+    mp4_path: Path,
+    max_drift_sec: float = DEFAULT_MAX_AV_DRIFT_SEC,
+) -> tuple[bool, dict[str, Any]]:
+    """Verify the final MP4 has an audio stream spanning the full video length (<= max_drift_sec drift)."""
+    report: dict[str, Any] = {
+        "path": str(mp4_path),
+        "videoDurationSec": 0.0,
+        "audioDurationSec": 0.0,
+        "driftSec": None,
+        "maxAllowedDriftSec": float(max_drift_sec),
+        "hasAudio": False,
+        "passed": False,
+        "reason": "",
+    }
+    if not mp4_path.is_file():
+        report["reason"] = f"MP4 file missing: {mp4_path}"
+        return False, report
+    try:
+        res = subprocess.run(
+            [
+                "ffprobe", "-v", "error", "-print_format", "json",
+                "-show_streams", "-show_format", str(mp4_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        data = json.loads(res.stdout or "{}")
+    except Exception as exc:
+        report["reason"] = f"ffprobe failed: {exc}"
+        return False, report
+
+    fmt_dur_raw = (data.get("format") or {}).get("duration")
+    fmt_dur = float(fmt_dur_raw) if fmt_dur_raw not in (None, "", "N/A") else 0.0
+    v_dur: float | None = None
+    a_dur: float | None = None
+    for s in data.get("streams") or []:
+        stype = s.get("codec_type")
+        d_raw = s.get("duration")
+        parsed_d = float(d_raw) if d_raw not in (None, "", "N/A") else None
+        if stype == "video" and v_dur is None:
+            v_dur = parsed_d if parsed_d is not None else fmt_dur
+        elif stype == "audio" and a_dur is None:
+            report["hasAudio"] = True
+            a_dur = parsed_d if parsed_d is not None else fmt_dur
+
+    if v_dur is None or v_dur <= 0.0:
+        report["reason"] = "Missing or empty video stream."
+        return False, report
+    if not report["hasAudio"] or a_dur is None or a_dur <= 0.0:
+        report["videoDurationSec"] = round(v_dur, 3)
+        report["reason"] = "Final MP4 is missing an audio stream."
+        return False, report
+
+    drift = abs(v_dur - a_dur)
+    report["videoDurationSec"] = round(v_dur, 3)
+    report["audioDurationSec"] = round(a_dur, 3)
+    report["driftSec"] = round(drift, 3)
+    if drift > float(max_drift_sec):
+        report["reason"] = f"Audio/video drift {drift:.3f}s exceeds limit {max_drift_sec:.2f}s (video={v_dur:.3f}s, audio={a_dur:.3f}s)."
+        return False, report
+    report["passed"] = True
+    report["reason"] = "ok"
+    return True, report
+
+
+def master_video_audio_loudnorm(
+    in_mp4: Path,
+    out_mp4: Path,
+    loudnorm_filter: str = TARGET_LOUDNORM_FILTER,
+) -> None:
+    """Remaster MP4 audio stream to 48 kHz stereo with loudnorm=I=-16:TP=-1.5:LRA=11 without re-encoding video."""
+    res = subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(in_mp4),
+            "-map", "0:v:0", "-map", "0:a:0",
+            "-c:v", "copy",
+            "-af", f"{loudnorm_filter},aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-movflags", "+faststart",
+            str(out_mp4),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0:
+        raise RuntimeError(f"Audio mastering failed for {in_mp4}: {(res.stderr or '')[-400:]}")
+
+
+_NUMBER_WORDS: tuple[str, ...] = (
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty",
+)
+_ORDINAL_WORDS: tuple[str, ...] = (
+    "zeroth", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+    "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth", "seventeenth", "eighteenth", "nineteenth", "twentieth",
+)
+
+
+def number_word(n: int) -> str:
+    idx = int(n)
+    return _NUMBER_WORDS[idx] if 0 <= idx < len(_NUMBER_WORDS) else str(idx)
+
+
+def ordinal_word(n: int) -> str:
+    idx = int(n)
+    if 0 <= idx < len(_ORDINAL_WORDS):
+        return _ORDINAL_WORDS[idx]
+    if 10 <= (idx % 100) <= 13:
+        return f"{idx}th"
+    return f"{idx}{ {1: 'st', 2: 'nd', 3: 'rd'}.get(idx % 10, 'th') }"
+
+
+def ensure_spoken_number_lead(narration: str, entry_num: int, item_label: str = "place") -> str:
+    """Ensure the opening narration of a numbered entry explicitly announces its number/ordinal."""
+    clean = str(narration or "").strip()
+    n = int(entry_num)
+    if n < 1 or not clean:
+        return clean
+    num_w = number_word(n)
+    ord_w = ordinal_word(n)
+    lower = clean[:90].lower()
+    # Skip if the narration already opens with clear numbering/ordinal phrasing
+    if re.search(rf"\b(?:number\s+(?:{n}|{re.escape(num_w)})|{re.escape(ord_w)}\s+{re.escape(item_label.lower())}|{re.escape(ord_w)}\s+(?:one|spot|entry|place|wonder|stop|destination|mystery|fact)|#\s*{n})\b", lower):
+        return clean
+    if n == 1:
+        lead = f"Number one. The first {item_label}."
+    else:
+        lead = f"Number {num_w}. The {ord_w} {item_label}."
+    return f"{lead} {clean}"
 
 
 def main() -> int:

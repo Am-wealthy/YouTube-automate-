@@ -47,9 +47,24 @@ from edge_tts_director import (  # noqa: E402
     CORE_RETENTION_RULES,
     DIRECTOR_CAMERA_MOTIONS,
     DIRECTOR_OVERLAYS,
+    DEFAULT_MAX_AV_DRIFT_SEC,
+    DEFAULT_TTS_PITCH,
+    DEFAULT_TTS_RATE,
     HUMAN_PACING_RULES,
+    MAX_SENTENCE_GUARD_WORDS,
+    PRIMARY_VOICE,
+    SHORT_VOICE as DIRECTOR_SHORT_VOICE,
+    TARGET_LOUDNORM_FILTER,
+    build_voice_candidate_chain,
+    check_audio_health_gate,
+    clamp_word_timings,
+    ensure_spoken_number_lead,
     format_human_tts_narration,
+    master_video_audio_loudnorm,
+    split_short_sentences_guard,
+    stitch_audio_48k_stereo,
     synthesize_director_sfx_pack,
+    verify_final_audio_sync,
 )
 from short_topic_engine import (  # noqa: E402
     pick_unique_short_topic,
@@ -66,8 +81,14 @@ MIN_TOTAL_SEC = 30.0
 MAX_TOTAL_SEC = 58.0
 MIN_BEATS = 5
 MAX_BEATS = 8
-DEFAULT_VOICE = "en-US-AndrewMultilingualNeural"
-BACKUP_VOICES = ("en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-GB-RyanNeural")
+DEFAULT_VOICE = PRIMARY_VOICE
+SHORT_VOICE = DIRECTOR_SHORT_VOICE
+BACKUP_VOICES = (
+    "en-US-AndrewNeural",
+    "en-US-BrianNeural",
+    "en-US-ChristopherNeural",
+    "en-GB-RyanNeural",
+)
 ALLOWED_SFX_TAGS = ("whoosh", "boom_impact", "roar_growl", "wind_ambience", "impact", "pop", "tick", "chime", "none")
 VIDEO_EXTS = (".mp4", ".mov", ".webm")
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp")
@@ -322,6 +343,21 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
         if media_pref not in ("video", "image", "ai"):
             media_pref = "video"
 
+        raw_entry_num = b.get("entryNumber") or b.get("entry_number")
+        entry_num = 0
+        if raw_entry_num not in (None, "", 0, "0"):
+            try:
+                entry_num = max(0, min(20, int(raw_entry_num)))
+            except (TypeError, ValueError):
+                entry_num = 0
+        if entry_num == 0:
+            m_num_badge = re.search(r"(?:^|\b)(?:#|NUMBER\s+|NO\.?\s*|PLACE\s+|ITEM\s+|STOP\s+|WONDER\s+|TOP\s+|FACT\s+|CLUE\s+|SECRET\s+)(\d{1,2})\b", f"{badge_label} {narration[:45].upper()}")
+            if m_num_badge:
+                entry_num = max(0, min(20, int(m_num_badge.group(1))))
+        if entry_num >= 1 and (idx == 1 or entry_num != (beats[-1].get("entryNumber") if beats else 0)):
+            item_lbl = "place" if any(k in topic.lower() for k in ("place", "city", "island", "country", "destination", "wonder", "travel")) else "one"
+            narration = ensure_spoken_number_lead(narration, entry_num, item_label=item_lbl)
+
         entry: dict[str, Any] = {
             "id": idx,
             "durationSec": round(_clamp_float(b.get("durationSec"), 3.2, 10.5, 6.0), 2),
@@ -342,6 +378,8 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
             "overlay": overlay,
             "sfxUrl": "" if sfx_tag == "none" else _resolve_preferred_sfx_url(sfx_tag),
         }
+        if entry_num >= 1:
+            entry["entryNumber"] = entry_num
         if stamp:
             entry["statusStamp"] = stamp
         if callouts:
@@ -447,6 +485,7 @@ STRICT RULES:
 19. "callouts" (optional, include on 0-2 beats): array with 1 object {{"x": 0.5, "y": 0.48, "radius": 0.085}} (normalized 0..1 coordinates).
 20. "sfx" MUST be one of: "whoosh", "boom_impact", "roar_growl", "wind_ambience", "none".
 21. Include "chosen_topic", "hook_line", "ending_takeaway", "comment_prompt", "loop_bridge", and "hashtags" (3 to 5 specific topic hashtags).
+22. NUMBERED LIST / MULTI-ITEM RULE: Whenever the topic compares or lists multiple places, facts, animals, or steps (e.g., "Most Beautiful Places"), number them boldly in sequence (1, 2, 3, ...), include `"entryNumber": integer` on the beat introducing each new item, and clearly announce each transition in the narration (e.g., "Number one. The first place...", "Number two. The second place..."). On non-list beats, set `"entryNumber": 0` or omit it.
 
 EXACT JSON SCHEMA:
 {{
@@ -462,10 +501,11 @@ EXACT JSON SCHEMA:
       "id": 1,
       "durationSec": 4.5,
       "attemptNumber": 1,
-      "badgeLabel": "FACT 1",
+      "entryNumber": 1,
+      "badgeLabel": "NUMBER 1",
       "stageTitle": "THREE BEATING HEARTS",
       "anchorPhrase": "exact 2-4 words",
-      "narration": "Short punchy spoken line.",
+      "narration": "Number one. The first secret is shocking.",
       "searchQuery": "octopus swimming coral reef",
       "fallbackQuery": "octopus underwater",
       "mediaPreference": "video",
@@ -717,8 +757,8 @@ async def _tts_edge(
     text: str,
     out_mp3: Path,
     voice: str,
-    rate: str = "+12%",
-    pitch: str = "0Hz",
+    rate: str = DEFAULT_TTS_RATE,
+    pitch: str = DEFAULT_TTS_PITCH,
 ) -> list[dict[str, Any]]:
     import inspect
     import edge_tts
@@ -733,49 +773,137 @@ async def _tts_edge(
     comm = edge_tts.Communicate(**kwargs)
     tmp = out_mp3.with_suffix(".part.mp3")
     words: list[dict[str, Any]] = []
-    with tmp.open("wb") as fh:
-        async for chunk in comm.stream():
-            ctype = chunk.get("type")
-            if ctype == "audio":
-                fh.write(chunk["data"])
-            elif ctype == "WordBoundary":
-                w_text = str(chunk.get("text") or "").strip()
-                if not w_text:
-                    continue
-                # edge-tts offsets/durations are in 100-nanosecond ticks (1e7 per second)
-                start_sec = float(chunk.get("offset") or 0) / 10_000_000.0
-                dur_sec = float(chunk.get("duration") or 0) / 10_000_000.0
-                words.append({
-                    "text": w_text,
-                    "startSec": round(max(0.0, start_sec), 3),
-                    "endSec": round(max(start_sec + 0.05, start_sec + dur_sec), 3),
-                })
-    if tmp.stat().st_size < 512:
+    try:
+        with tmp.open("wb") as fh:
+            async for chunk in comm.stream():
+                ctype = chunk.get("type")
+                if ctype == "audio":
+                    fh.write(chunk["data"])
+                elif ctype == "WordBoundary":
+                    w_text = str(chunk.get("text") or "").strip()
+                    if not w_text:
+                        continue
+                    # edge-tts offsets/durations are in 100-nanosecond ticks (1e7 per second)
+                    start_sec = float(chunk.get("offset") or 0) / 10_000_000.0
+                    dur_sec = float(chunk.get("duration") or 0) / 10_000_000.0
+                    words.append({
+                        "text": w_text,
+                        "startSec": round(max(0.0, start_sec), 3),
+                        "endSec": round(max(start_sec + 0.05, start_sec + dur_sec), 3),
+                    })
+        if not tmp.is_file() or tmp.stat().st_size < 1024:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError(f"Edge-TTS produced empty audio for voice '{voice}'.")
+        tmp.replace(out_mp3)
+    except Exception:
         tmp.unlink(missing_ok=True)
-        raise RuntimeError(f"Edge-TTS produced empty audio for voice '{voice}'.")
-    tmp.replace(out_mp3)
+        raise
     return words
 
 
 def _tts_gtts(text: str, out_mp3: Path) -> bool:
     try:
         from gtts import gTTS
+        raw_mp3 = out_mp3.with_suffix(".gtts_raw.mp3")
         tts = gTTS(text=text, lang="en", slow=False)
-        tts.save(str(out_mp3))
-        return out_mp3.is_file() and out_mp3.stat().st_size > 512
+        tts.save(str(raw_mp3))
+        if not raw_mp3.is_file() or raw_mp3.stat().st_size < 1024:
+            raw_mp3.unlink(missing_ok=True)
+            return False
+        run_cmd(
+            [
+                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(raw_mp3),
+                "-af", "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
+                "-c:a", "libmp3lame", "-b:a", "192k", "-ac", "2", "-ar", "48000",
+                str(out_mp3),
+            ],
+            "gtts_48k_stereo",
+        )
+        raw_mp3.unlink(missing_ok=True)
+        ok, _ = check_audio_health_gate(out_mp3, text)
+        if not ok:
+            out_mp3.unlink(missing_ok=True)
+            return False
+        return True
     except Exception:
         return False
+
+
+def _synthesize_beat_edge_with_guard(
+    narration: str,
+    out_mp3: Path,
+    voice: str,
+    rate: str = DEFAULT_TTS_RATE,
+    pitch: str = DEFAULT_TTS_PITCH,
+    use_sentence_guard: bool = False,
+) -> list[dict[str, Any]]:
+    """Synthesize a beat with optional max-22-word Short Sentence Guard stitched at 48 kHz stereo."""
+    if not use_sentence_guard:
+        words = asyncio.run(
+            asyncio.wait_for(_tts_edge(narration, out_mp3, voice, rate=rate, pitch=pitch), timeout=20)
+        )
+        ok, reason = check_audio_health_gate(out_mp3, narration)
+        if not ok:
+            out_mp3.unlink(missing_ok=True)
+            raise RuntimeError(f"Audio gate rejected '{voice}': {reason}")
+        verified_dur = probe_duration(out_mp3)
+        return clamp_word_timings(words, verified_dur)
+
+    chunks = split_short_sentences_guard(narration, max_words=MAX_SENTENCE_GUARD_WORDS)
+    if len(chunks) <= 1:
+        words = asyncio.run(
+            asyncio.wait_for(_tts_edge(narration, out_mp3, voice, rate=rate, pitch=pitch), timeout=20)
+        )
+        ok, reason = check_audio_health_gate(out_mp3, narration)
+        if not ok:
+            out_mp3.unlink(missing_ok=True)
+            raise RuntimeError(f"Audio gate rejected '{voice}': {reason}")
+        verified_dur = probe_duration(out_mp3)
+        return clamp_word_timings(words, verified_dur)
+
+    with tempfile.TemporaryDirectory() as td:
+        part_dir = Path(td)
+        part_paths: list[Path] = []
+        part_words: list[list[dict[str, Any]]] = []
+        for idx, chunk_text in enumerate(chunks):
+            p_mp3 = part_dir / f"c_{idx:02d}.mp3"
+            cw = asyncio.run(
+                asyncio.wait_for(_tts_edge(chunk_text, p_mp3, voice, rate=rate, pitch=pitch), timeout=18)
+            )
+            ok_c, reason_c = check_audio_health_gate(p_mp3, chunk_text)
+            if not ok_c:
+                p_mp3.unlink(missing_ok=True)
+                raise RuntimeError(f"Chunk {idx + 1}/{len(chunks)} rejected for '{voice}': {reason_c}")
+            part_paths.append(p_mp3)
+            part_words.append(cw)
+
+        offsets = stitch_audio_48k_stereo(part_paths, out_mp3, gap_sec=0.06, leading_silence_sec=0.0)
+        ok_all, reason_all = check_audio_health_gate(out_mp3, narration)
+        if not ok_all:
+            out_mp3.unlink(missing_ok=True)
+            raise RuntimeError(f"Stitched beat rejected for '{voice}': {reason_all}")
+        merged: list[dict[str, Any]] = []
+        for off, cw in zip(offsets, part_words):
+            for w in cw:
+                merged.append({
+                    "text": w["text"],
+                    "startSec": round(off + float(w["startSec"]), 3),
+                    "endSec": round(off + float(w["endSec"]), 3),
+                })
+        verified_dur = probe_duration(out_mp3)
+        return clamp_word_timings(merged, verified_dur)
 
 
 def synthesize_beats_voiceover(
     beats: list[dict[str, Any]],
     voice_out: Path,
-    voice: str = DEFAULT_VOICE,
+    voice: str = SHORT_VOICE,
     skip_tts: bool = False,
-    rate: str = "+10%",
-    pitch: str = "-2Hz",
+    rate: str = DEFAULT_TTS_RATE,
+    pitch: str = DEFAULT_TTS_PITCH,
 ) -> list[dict[str, Any]]:
-    """Synthesize per-beat narration into one voice.mp3 and lock beat durationSec strictly to 30-58s."""
+    """Synthesize per-beat narration at +0%/+0Hz with 3 retries/voice, max-22-word guard, -48 dB gate, and clamped captions."""
     voice_out.parent.mkdir(parents=True, exist_ok=True)
     if skip_tts:
         total = sum(float(b["durationSec"]) for b in beats)
@@ -791,7 +919,7 @@ def synthesize_beats_voiceover(
             [
                 "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
                 "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={sum(b['durationSec'] for b in beats):.2f}",
-                "-c:a", "libmp3lame", "-b:a", "128k", str(voice_out),
+                "-c:a", "libmp3lame", "-b:a", "192k", "-ac", "2", "-ar", "48000", str(voice_out),
             ],
             "silent_voice_stub",
         )
@@ -800,9 +928,11 @@ def synthesize_beats_voiceover(
     with tempfile.TemporaryDirectory() as td:
         tmp_dir = Path(td)
         part_files: list[Path] = []
+        raw_spoken_durs: list[float] = []
         raw_durs: list[float] = []
         beat_words: list[list[dict[str, Any]]] = []
-        active_voice = voice
+        voice_chain = build_voice_candidate_chain(voice or SHORT_VOICE)
+        active_voice = voice_chain[0]
         bad_voices: set[str] = set()
         inter_beat_pad = 0.08
 
@@ -810,30 +940,45 @@ def synthesize_beats_voiceover(
             part_mp3 = tmp_dir / f"beat_{int(b['id']):02d}.mp3"
             synthesized = False
             words_for_beat: list[dict[str, Any]] = []
-            for cand_v in [active_voice, *BACKUP_VOICES]:
+            cand_order = [active_voice, *[v for v in voice_chain if v != active_voice]]
+            narr_words_count = len(re.findall(r"[A-Za-z0-9']+", str(b.get("narration") or "")))
+            for cand_v in cand_order:
                 if cand_v in bad_voices:
                     continue
-                for attempt in range(1, 3):
+                for attempt in range(1, 4):
+                    use_guard = attempt >= 2 and narr_words_count > MAX_SENTENCE_GUARD_WORDS
                     try:
-                        words_for_beat = asyncio.run(asyncio.wait_for(_tts_edge(b["narration"], part_mp3, cand_v, rate=rate, pitch=pitch), timeout=18))
+                        words_for_beat = _synthesize_beat_edge_with_guard(
+                            b["narration"],
+                            part_mp3,
+                            cand_v,
+                            rate=rate,
+                            pitch=pitch,
+                            use_sentence_guard=use_guard,
+                        )
                         active_voice = cand_v
                         synthesized = True
                         break
                     except Exception as exc:
-                        log(f"  [TTS] '{cand_v}' attempt {attempt}/2 failed on beat {b['id']}: {str(exc)[:120]}")
-                        if "1006" in str(exc) and attempt == 2:
+                        err_msg = str(exc)[:140]
+                        log(f"  [TTS] '{cand_v}' attempt {attempt}/3{' (22w-guard)' if use_guard else ''} failed on beat {b['id']}: {err_msg}")
+                        if "1006" in err_msg and attempt == 3:
                             bad_voices.add(cand_v)
                 if synthesized:
                     break
-            if not synthesized and _tts_gtts(b["narration"], part_mp3):
-                synthesized = True
             if not synthesized:
-                raise RuntimeError(f"All TTS engines failed on beat {b['id']}.")
+                log(f"  [TTS] Every Edge-TTS voice failed on beat {b['id']}; using last-resort gTTS fallback.")
+                if _tts_gtts(b["narration"], part_mp3):
+                    synthesized = True
+            if not synthesized:
+                raise RuntimeError(f"All TTS engines (5 Edge-TTS voices + gTTS) failed on beat {b['id']}.")
 
-            dur = max(1.8, probe_duration(part_mp3) + inter_beat_pad)
+            spoken_dur = probe_duration(part_mp3)
+            dur = max(1.8, spoken_dur + inter_beat_pad)
             part_files.append(part_mp3)
+            raw_spoken_durs.append(spoken_dur)
             raw_durs.append(dur)
-            beat_words.append(words_for_beat)
+            beat_words.append(clamp_word_timings(words_for_beat, spoken_dur))
 
         concat_inputs: list[str] = []
         filter_parts: list[str] = []
@@ -853,6 +998,7 @@ def synthesize_beats_voiceover(
             tempo_ratio = min(1.38, total_dur / (MAX_TOTAL_SEC - 0.4))
             tempo_filter = f",atempo={tempo_ratio:.3f}"
             raw_durs = [round(d / tempo_ratio, 3) for d in raw_durs]
+            raw_spoken_durs = [round(d / tempo_ratio, 3) for d in raw_spoken_durs]
             log(f"Total narration {total_dur:.1f}s exceeded {MAX_TOTAL_SEC:.0f}s; gently speeding up by {tempo_ratio:.2f}x.")
         elif total_dur < MIN_TOTAL_SEC:
             pad_extra = (MIN_TOTAL_SEC + 0.4 - total_dur) / max(1, len(raw_durs))
@@ -860,7 +1006,11 @@ def synthesize_beats_voiceover(
             tempo_filter = f",apad=whole_dur={MIN_TOTAL_SEC + 0.4:.2f}"
             log(f"Total narration {total_dur:.1f}s was under {MIN_TOTAL_SEC:.0f}s; padding gently to {MIN_TOTAL_SEC + 0.4:.1f}s.")
 
-        fc = ";".join(filter_parts) + f";{''.join(labels)}concat=n={len(labels)}:v=0:a=1{tempo_filter},loudnorm=I=-15:TP=-1.5:LRA=7,aresample=48000[aout]"
+        fc = (
+            ";".join(filter_parts)
+            + f";{''.join(labels)}concat=n={len(labels)}:v=0:a=1{tempo_filter},{TARGET_LOUDNORM_FILTER},"
+            + "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[aout]"
+        )
         run_cmd(
             [
                 "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
@@ -873,10 +1023,20 @@ def synthesize_beats_voiceover(
             "concat_voiceover",
         )
 
-        for b, d, wlist in zip(beats, raw_durs, beat_words):
-            b["durationSec"] = round(d, 2)
+        # Verify stitched master voiceover health and clamp every caption strictly to verified spoken length
+        full_text = " ".join(str(b.get("narration") or "") for b in beats)
+        master_ok, master_reason = check_audio_health_gate(voice_out, full_text)
+        if not master_ok:
+            raise RuntimeError(f"Master Short voiceover failed quality gate: {master_reason}")
+        verified_master_dur = probe_duration(voice_out)
+
+        remaining_master = verified_master_dur
+        for b, d, sp_d, wlist in zip(beats, raw_durs, raw_spoken_durs, beat_words):
+            beat_dur = round(d, 2)
+            b["durationSec"] = beat_dur
+            spoken_cap = max(0.0, min(sp_d, beat_dur, remaining_master))
             if wlist:
-                b["words"] = [
+                scaled = [
                     {
                         "text": w["text"],
                         "startSec": round(w["startSec"] / tempo_ratio, 3),
@@ -884,12 +1044,16 @@ def synthesize_beats_voiceover(
                     }
                     for w in wlist
                 ]
+                b["words"] = clamp_word_timings(scaled, spoken_cap)
+            remaining_master = max(0.0, remaining_master - beat_dur)
 
         final_sum = sum(b["durationSec"] for b in beats)
         if final_sum > MAX_TOTAL_SEC:
             overflow = final_sum - MAX_TOTAL_SEC
             beats[-1]["durationSec"] = round(max(1.5, beats[-1]["durationSec"] - overflow), 2)
-        log(f"Master voiceover written -> {voice_out} ({sum(b['durationSec'] for b in beats):.2f}s across {len(beats)} beats).")
+            if beats[-1].get("words"):
+                beats[-1]["words"] = clamp_word_timings(beats[-1]["words"], beats[-1]["durationSec"])
+        log(f"Master voiceover written -> {voice_out} ({verified_master_dur:.2f}s verified, 48kHz stereo, voice={active_voice}).")
         return beats
 
 
@@ -996,11 +1160,13 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Single deterministic BlokwiseShort generator, validator, and uploader.")
     parser.add_argument("--topic", default="", help="Optional topic override.")
     parser.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR), help="Remotion project directory (default: remotion).")
-    parser.add_argument("--voice", default=os.getenv("EDGE_TTS_VOICE", DEFAULT_VOICE))
+    parser.add_argument("--voice", default=os.getenv("SHORT_VOICE") or os.getenv("EDGE_TTS_VOICE") or SHORT_VOICE)
     parser.add_argument("--sample", action="store_true", help="Use deterministic sample plan instead of Gemini API.")
     parser.add_argument("--skip-tts", action="store_true", help="Use silent voice.mp3 stub for offline checks.")
     parser.add_argument("--no-auto-media", action="store_true", help="Skip fetching videos/images/AI visuals automatically.")
     parser.add_argument("--validate-only", action="store_true", help="Validate and repair manifest.json media paths without regenerating.")
+    parser.add_argument("--master-and-verify", action="store_true", help="Master final MP4 audio with loudnorm=I=-16:TP=-1.5:LRA=11 and verify <=0.5s sync.")
+    parser.add_argument("--check-sync", action="store_true", help="Verify final MP4 audio spans video length (<=0.5s drift).")
     parser.add_argument("--upload", action="store_true", help="Upload rendered out/short.mp4 to YouTube.")
     parser.add_argument("--video-path", default="", help="Path to rendered MP4 when using --upload.")
     parser.add_argument("--privacy", default="unlisted", choices=("unlisted", "private", "public"))
@@ -1009,10 +1175,36 @@ def main() -> int:
     out_dir = Path(args.out_dir).resolve()
     manifest_path = out_dir / "manifest.json"
 
+    if args.master_and_verify:
+        mp4 = Path(args.video_path or (out_dir / "out" / "short.mp4")).resolve()
+        if not mp4.is_file():
+            raise FileNotFoundError(f"Rendered Short not found: {mp4}")
+        tmp_master = mp4.with_name(f".{mp4.stem}.mastered.mp4")
+        try:
+            master_video_audio_loudnorm(mp4, tmp_master, loudnorm_filter=TARGET_LOUDNORM_FILTER)
+            tmp_master.replace(mp4)
+        finally:
+            tmp_master.unlink(missing_ok=True)
+        ok_sync, sync_report = verify_final_audio_sync(mp4, max_drift_sec=DEFAULT_MAX_AV_DRIFT_SEC)
+        log(f"[AUDIO MASTER & SYNC] {json.dumps(sync_report)}")
+        if not ok_sync:
+            raise RuntimeError(f"Final Short audio sync check failed: {sync_report['reason']}")
+        return 0
+
+    if args.check_sync:
+        mp4 = Path(args.video_path or (out_dir / "out" / "short.mp4")).resolve()
+        ok_sync, sync_report = verify_final_audio_sync(mp4, max_drift_sec=DEFAULT_MAX_AV_DRIFT_SEC)
+        log(f"[AUDIO SYNC CHECK] {json.dumps(sync_report)}")
+        return 0 if ok_sync else 1
+
     if args.upload:
         mp4 = Path(args.video_path or (out_dir / "out" / "short.mp4")).resolve()
         if not mp4.is_file():
             raise FileNotFoundError(f"Rendered Short not found: {mp4}")
+        ok_sync, sync_report = verify_final_audio_sync(mp4, max_drift_sec=DEFAULT_MAX_AV_DRIFT_SEC)
+        log(f"[PRE-UPLOAD SYNC CHECK] {json.dumps(sync_report)}")
+        if not ok_sync:
+            raise RuntimeError(f"Blocking Short upload — audio sync check failed: {sync_report['reason']}")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         title = str(manifest.get("title") or "Short #shorts")
         thumb_path = out_dir / "out" / "thumbnail.jpg"
@@ -1062,9 +1254,9 @@ def main() -> int:
         topic, topic_category = _pick_default_topic(allow_ai=not args.sample, persist=not args.sample)
     log(f"Selected unique Short topic [{topic_category}]: '{topic}'")
     style_bundle = pick_short_style(topic, persist=not args.sample)
-    chosen_voice = args.voice if os.getenv("EDGE_TTS_VOICE", "").strip() else style_bundle["voice"]["name"]
-    chosen_rate = style_bundle["voice"]["rate"]
-    chosen_pitch = style_bundle["voice"]["pitch"]
+    chosen_voice = str(args.voice or SHORT_VOICE).strip()
+    chosen_rate = os.getenv("EDGE_TTS_RATE", DEFAULT_TTS_RATE).strip() or DEFAULT_TTS_RATE
+    chosen_pitch = os.getenv("EDGE_TTS_PITCH", DEFAULT_TTS_PITCH).strip() or DEFAULT_TTS_PITCH
     log(
         f"Style variant selected: theme={style_bundle['visual']['id']}, "
         f"thumb={style_bundle['thumbnail']['id']} ({style_bundle['thumbnail']['kicker']}), "

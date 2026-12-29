@@ -75,9 +75,24 @@ from thumbnail_builder import (  # noqa: E402
 from style_variants import pick_long_style  # noqa: E402
 from music_picker import build_long_music_bed  # noqa: E402
 from edge_tts_director import (  # noqa: E402
+    AMBIENT_BED_VOLUME,
+    DEFAULT_MAX_AV_DRIFT_SEC,
+    DEFAULT_TTS_PITCH,
+    DEFAULT_TTS_RATE,
+    MAX_SENTENCE_GUARD_WORDS,
+    PRIMARY_VOICE,
+    SFX_MIX_VOLUME,
+    SILENT_MAX_VOLUME_DB,
+    SOURCE_VIDEO_AUDIO_VOLUME as DIRECTOR_SOURCE_VIDEO_AUDIO_VOLUME,
+    TARGET_LOUDNORM_FILTER as DIRECTOR_TARGET_LOUDNORM_FILTER,
+    VOICE_FALLBACK_CHAIN,
     build_ffmpeg_overlay_filter,
+    check_audio_health_gate,
+    clamp_caption_cues,
     fetch_wikimedia_sfx,
+    split_short_sentences_guard,
     synthesize_director_sfx_pack,
+    verify_final_audio_sync,
 )
 
 ALLOWED_MOTIONS = (
@@ -92,13 +107,15 @@ WIKIMEDIA_USER_AGENT = "AutoDocVideoPipeline/1.0 (educational-youtube-automation
 HTTP_TIMEOUT: tuple[int, int] = (10, 30)
 FPS = 30
 XFADE_BATCH_SIZE = 6
-SFX_VOLUME = 0.35
-TRANSITION_SFX_VOLUME = 0.35
+SFX_VOLUME = SFX_MIX_VOLUME
+TRANSITION_SFX_VOLUME = SFX_MIX_VOLUME
+SOURCE_VIDEO_AUDIO_VOLUME = DIRECTOR_SOURCE_VIDEO_AUDIO_VOLUME
 INTRA_CHAPTER_XFADE = "fade"
 INTRA_CHAPTER_XFADE_SEC = 0.50
 CHAPTER_XFADE = "fadeblack"
 CHAPTER_XFADE_SEC = 0.85
 CHAPTER_LOWER_THIRD_SEC = 4.2
+CHAPTER_NUMBER_CARD_SEC = 1.45
 KEN_BURNS_MAX_ZOOM = 1.10
 # 35mm documentary color science: single RGB split-tone filmic print S-curve (lifted blacks,
 # cool-teal shadows, warm-gold highlights) + eq contrast/saturation. ~2.5x faster than curves+colorbalance
@@ -116,16 +133,16 @@ BT709_COLOR_TAGS: tuple[str, ...] = (
     "-color_primaries", "bt709",
     "-color_trc", "bt709",
 )
-TARGET_LOUDNORM_FILTER = "loudnorm=I=-15:TP=-1.5:LRA=8"
-BGM_DEFAULT_VOLUME = 0.12
+TARGET_LOUDNORM_FILTER = DIRECTOR_TARGET_LOUDNORM_FILTER
+BGM_DEFAULT_VOLUME = AMBIENT_BED_VOLUME
 BGM_HISTORY_FILE = Path(__file__).resolve().parent.parent / "data" / "used_music.json"
 BGM_HISTORY_MAX = 25
 
-# Energetic human-paced documentary voice & audio mastering defaults
-DEFAULT_DOC_VOICE = "en-US-AndrewMultilingualNeural"
-DOC_VOICE_OPTIONS: tuple[str, ...] = ("en-US-AndrewMultilingualNeural", "en-US-BrianMultilingualNeural", "en-US-ChristopherNeural", "en-GB-RyanNeural")
-EDGE_TTS_RATE = "+12%"
-EDGE_TTS_PITCH = "-1Hz"
+# Natural documentary voice & audio mastering defaults (Saved Voiceover Procedure)
+DEFAULT_DOC_VOICE = PRIMARY_VOICE
+DOC_VOICE_OPTIONS: tuple[str, ...] = VOICE_FALLBACK_CHAIN
+EDGE_TTS_RATE = DEFAULT_TTS_RATE
+EDGE_TTS_PITCH = DEFAULT_TTS_PITCH
 SENTENCE_PAUSE_SEC = 0.24
 CHAPTER_PAUSE_SEC = 0.70
 BGM_FADE_IN_SEC = 2.5
@@ -239,10 +256,10 @@ _edge_tts_voice_failures: dict[str, int] = {}
 _edge_tts_working_voice: str = ""
 
 EDGE_TTS_BACKUP_VOICES: tuple[str, ...] = (
-    "en-US-ChristopherNeural",
-    "en-GB-RyanNeural",
     "en-US-AndrewNeural",
     "en-US-BrianNeural",
+    "en-US-ChristopherNeural",
+    "en-GB-RyanNeural",
 )
 TTS_CONCURRENCY = 4
 
@@ -1989,21 +2006,8 @@ def probe_duration(media_path: Path) -> float:
 
 
 def split_narration_sentences(text: str) -> list[str]:
-    """Split documentary narration into clean spoken sentences without breaking abbreviations or decimals."""
-    cleaned = re.sub(r"\s+", " ", str(text or "").strip())
-    if not cleaned:
-        return []
-    # Protect common abbreviations and decimal points so they never trigger an artificial 0.4s pause
-    abbr_pattern = re.compile(
-        r"\b(Mr|Mrs|Ms|Dr|Prof|St|Mt|Jr|Sr|vs|etc|e\.g|i\.e|U\.S|U\.K|No)\.",
-        re.IGNORECASE,
-    )
-    placeholder = "\u2024"
-    protected = abbr_pattern.sub(lambda m: m.group(0)[:-1] + placeholder, cleaned)
-    protected = re.sub(r"(\d)\.(\d)", rf"\1{placeholder}\2", protected)
-    raw_parts = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'(\[])", protected)
-    sentences = [p.replace(placeholder, ".").strip() for p in raw_parts if p.strip()]
-    return sentences or [cleaned]
+    """Split documentary narration into short spoken sentences (max 22 words) without breaking abbreviations/decimals."""
+    return split_short_sentences_guard(text, max_words=MAX_SENTENCE_GUARD_WORDS)
 
 
 def concat_audio_with_silence(
@@ -2085,6 +2089,8 @@ def _build_edge_tts_communicate(
             kwargs["rate"] = rate
         if "pitch" in params and pitch:
             kwargs["pitch"] = pitch
+        if "boundary" in params:
+            kwargs["boundary"] = "WordBoundary"
         if "max_retries" in params:
             kwargs["max_retries"] = 2
         if "retry_delay" in params:
@@ -2124,37 +2130,13 @@ def _synthesize_gtts_fallback(text: str, out_mp3: Path) -> bool:
 
 
 def _check_voice_audio_health(audio_path: Path, spoken_text: str, leading_silence_sec: float = 0.0) -> tuple[bool, str]:
-    """
-    Verify generated voiceover is non-silent AND long enough for its spoken word count.
-    Prevents truncated/silent Edge-TTS or gTTS clips from ever reaching captions or final render.
-    """
-    if not audio_path.is_file() or audio_path.stat().st_size < 1024:
-        return False, "file missing or < 1024 bytes"
-    dur = probe_duration(audio_path)
-    words = len(re.findall(r"[A-Za-z0-9']+", str(spoken_text or "")))
-    expected_min = max(0.45, leading_silence_sec + max(0.35, words * 0.16))
-    if words >= 4 and dur < expected_min:
-        return False, f"audio truncated ({dur:.2f}s < expected min {expected_min:.2f}s for {words} words)"
-    try:
-        res = subprocess.run(
-            [
-                "ffmpeg", "-nostdin", "-hide_banner", "-i", str(audio_path),
-                "-af", "volumedetect", "-f", "null", "-",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=25,
-        )
-        stderr = res.stderr or ""
-        m_mean = re.search(r"mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", stderr)
-        m_max = re.search(r"max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB", stderr)
-        if m_mean and float(m_mean.group(1)) < -48.0:
-            return False, f"audio nearly silent (mean_volume={m_mean.group(1)} dB)"
-        if m_max and float(m_max.group(1)) < -28.0:
-            return False, f"audio peak too quiet (max_volume={m_max.group(1)} dB)"
-    except Exception:
-        pass
-    return True, "ok"
+    """Quality & truncation gate: reject missing, tiny, silent (max_volume <= -48 dB), or truncated audio."""
+    return check_audio_health_gate(
+        audio_path,
+        spoken_text,
+        leading_silence_sec=leading_silence_sec,
+        silent_max_db=SILENT_MAX_VOLUME_DB,
+    )
 
 
 def _detect_long_silences(media_path: Path, noise_db: float = -48.0, min_dur_sec: float = 3.2) -> list[tuple[float, float]]:
@@ -2308,37 +2290,44 @@ async def synthesize_voiceover_with_cues(
             if not voices_to_try:
                 voices_to_try = [c for c in EDGE_TTS_BACKUP_VOICES if c]
 
-            # Try up to 3 healthy voices (2 quick attempts each) — blacklist flaky voices immediately on repeated 1006 drops
-            for candidate_voice in voices_to_try[:3]:
-                for attempt in range(1, 3):
+            # Try ALL 5 configured Edge-TTS voices in exact fallback order (up to 3 attempts each)
+            for candidate_voice in voices_to_try:
+                for attempt in range(1, 4):
                     part_files: list[Path] = []
                     try:
-                        if len(sentences) == 1 and leading_silence_sec < 0.01:
+                        # On retry after a full-line stall/drop, enforce <=22-word Short Sentence Guard at 48kHz stereo
+                        active_sentences = (
+                            split_short_sentences_guard(text, max_words=MAX_SENTENCE_GUARD_WORDS)
+                            if attempt >= 2
+                            else sentences
+                        )
+                        if len(active_sentences) == 1 and leading_silence_sec < 0.01:
                             cues = await asyncio.wait_for(
                                 _try_edge_tts_single(
-                                    edge_tts, sentences[0], candidate_voice, out_mp3, rate=rate, pitch=pitch
+                                    edge_tts, active_sentences[0], candidate_voice, out_mp3, rate=rate, pitch=pitch
                                 ),
-                                timeout=15,
+                                timeout=20,
                             )
-                            healthy, reason = _check_voice_audio_health(out_mp3, sentences[0], leading_silence_sec=0.0)
+                            healthy, reason = _check_voice_audio_health(out_mp3, active_sentences[0], leading_silence_sec=0.0)
                             if not healthy:
                                 out_mp3.unlink(missing_ok=True)
                                 raise RuntimeError(f"Edge-TTS voice '{candidate_voice}' health check failed: {reason}")
+                            verified_dur = probe_duration(out_mp3)
                             _edge_tts_consecutive_failures = 0
                             _edge_tts_voice_failures[candidate_voice] = 0
                             _edge_tts_working_voice = candidate_voice
                             await asyncio.sleep(0.08)
-                            return cues
+                            return clamp_caption_cues(cues, verified_dur)
 
                         per_sentence_cues: list[list[tuple[float, float, str]]] = []
-                        for s_idx, sent in enumerate(sentences):
+                        for s_idx, sent in enumerate(active_sentences):
                             part_path = out_mp3.with_name(f"{out_mp3.stem}_s{s_idx:02d}.mp3")
                             part_files.append(part_path)
                             sc = await asyncio.wait_for(
                                 _try_edge_tts_single(
                                     edge_tts, sent, candidate_voice, part_path, rate=rate, pitch=pitch
                                 ),
-                                timeout=15,
+                                timeout=18,
                             )
                             healthy_p, reason_p = _check_voice_audio_health(part_path, sent, leading_silence_sec=0.0)
                             if not healthy_p:
@@ -2356,6 +2345,7 @@ async def synthesize_voiceover_with_cues(
                         if not healthy_all:
                             out_mp3.unlink(missing_ok=True)
                             raise RuntimeError(f"Concatenated voiceover health check failed: {reason_all}")
+                        verified_dur = probe_duration(out_mp3)
                         merged_cues: list[tuple[float, float, str]] = []
                         for off, sc in zip(offsets, per_sentence_cues):
                             for st, en, txt in sc:
@@ -2365,25 +2355,21 @@ async def synthesize_voiceover_with_cues(
                         _edge_tts_voice_failures[candidate_voice] = 0
                         _edge_tts_working_voice = candidate_voice
                         await asyncio.sleep(0.08)
-                        return merged_cues
+                        return clamp_caption_cues(merged_cues, verified_dur)
                     except Exception as exc:
                         last_err = exc
                         err_short = str(exc).replace("\n", " ")[:160]
                         vf = _edge_tts_voice_failures.get(candidate_voice, 0) + 1
                         _edge_tts_voice_failures[candidate_voice] = vf
-                        is_conn_drop = ("1006" in err_short) or ("closed the connection" in err_short.lower())
-                        if vf >= 3 or (is_conn_drop and candidate_voice.lower().find("multilingual") >= 0):
-                            if candidate_voice not in _edge_tts_bad_voices:
+                        if attempt < 3:
+                            log(f"  [TTS] Edge-TTS '{candidate_voice}' attempt {attempt}/3 failed ({err_short}); retrying in 0.7s...")
+                            await asyncio.sleep(0.7)
+                        else:
+                            log(f"  [TTS] Edge-TTS '{candidate_voice}' failed after 3 attempts ({err_short}); moving to next fallback voice...")
+                            if ("1006" in err_short) or ("closed the connection" in err_short.lower()):
                                 _edge_tts_bad_voices.add(candidate_voice)
                                 if _edge_tts_working_voice == candidate_voice:
                                     _edge_tts_working_voice = ""
-                                log(f"  [TTS] Blacklisting flaky Edge-TTS voice '{candidate_voice}' for rest of run ({err_short}); switching to backup voice.")
-                            break
-                        if attempt < 2:
-                            log(f"  [TTS] Edge-TTS '{candidate_voice}' attempt {attempt}/2 failed ({err_short}); retrying in 0.7s...")
-                            await asyncio.sleep(0.7)
-                        else:
-                            log(f"  [TTS] Edge-TTS '{candidate_voice}' failed after 2 attempts ({err_short}); trying next voice...")
                     finally:
                         for pf in part_files:
                             pf.unlink(missing_ok=True)
@@ -2391,9 +2377,9 @@ async def synthesize_voiceover_with_cues(
             last_err = exc
 
         _edge_tts_consecutive_failures += 1
-        if _edge_tts_consecutive_failures >= 3:
+        if _edge_tts_consecutive_failures >= 5:
             _edge_tts_circuit_open = True
-            log("  [TTS] Edge-TTS appears blocked/rate-limited on this runner IP — switching to free gTTS HTTPS for rest of run.")
+            log("  [TTS] All Edge-TTS voices appear blocked/rate-limited on this runner IP — switching to last-resort gTTS for rest of run.")
 
     log("  [TTS] Using free gTTS HTTPS fallback for narration...")
     raw_fallback = out_mp3.with_name(f"{out_mp3.stem}_gtts_raw_joined.mp3")
@@ -2509,7 +2495,7 @@ def write_srt_file(cues: list[tuple[float, float, str]], out_srt: Path) -> None:
     lines: list[str] = []
     for idx, (st, en, text) in enumerate(cues, start=1):
         lines.append(str(idx))
-        lines.append(f"{format_srt_time(st)} --> {format_srt_time(max(st + 0.3, en))}")
+        lines.append(f"{format_srt_time(st)} --> {format_srt_time(max(st + 0.05, en))}")
         lines.append(text.strip())
         lines.append("")
     out_srt.write_text("\n".join(lines), encoding="utf-8")
@@ -2544,7 +2530,7 @@ def write_ass_file(cues: list[tuple[float, float, str]], out_ass: Path, width: i
     )
     rows: list[str] = []
     for st, en, text in cues:
-        end_t = max(st + 0.35, en)
+        end_t = max(st + 0.05, en)
         raw = str(text or "").strip()
         if not raw:
             continue
@@ -2593,6 +2579,84 @@ def _build_bottom_scrim_png(out_png: Path, width: int, height: int) -> bool:
 
 def _ass_escape_text(text: str) -> str:
     return re.sub(r"\s+", " ", str(text or "").strip()).replace("{", "(").replace("}", ")")
+
+
+def _hex_to_ass_bgr(hex_str: str, fallback: str = "37AFD4") -> str:
+    s = str(hex_str or "").strip().lstrip("#")
+    if s.lower().startswith("0x"):
+        s = s[2:]
+    if len(s) != 6 or not re.fullmatch(r"[0-9a-fA-F]{6}", s):
+        return fallback
+    r, g, b = s[0:2], s[2:4], s[4:6]
+    return f"{b}{g}{r}".upper()
+
+
+def write_solo_number_cards_ass(
+    out_ass: Path,
+    width: int,
+    height: int,
+    lower_thirds: list[dict[str, Any]] | None,
+    accent_hex: str = "0xD4AF37",
+    total_dur: float = 0.0,
+) -> bool:
+    """Render a dedicated full-screen bold number reveal card ALONE on screen before each numbered chapter."""
+    items = [it for it in (lower_thirds or []) if int(it.get("chapter_number") or 0) >= 1]
+    if not items:
+        return False
+    fonts = _detect_doc_fonts()
+    num_font = fonts["caption"]
+    num_fs = max(180, int(round(height * 0.44)))  # Giant ~475px bold centered number @ 1080p
+    accent_bgr = _hex_to_ass_bgr(accent_hex)
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {width}\n"
+        f"PlayResY: {height}\n"
+        "WrapStyle: 2\n"
+        "ScaledBorderAndShadow: yes\n"
+        "\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: NumBg,{num_font},20,&H000D0705,&H000D0705,&H00000000,&H00000000,"
+        "0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n"
+        f"Style: SoloNum,{num_font},{num_fs},&H00{accent_bgr}&,&H00{accent_bgr}&,&H4005070D,&H80000000,"
+        "-1,0,0,0,100,100,4.0,0,1,3.5,8.0,5,40,40,40,1\n"
+        "\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    rows: list[str] = []
+    cx, cy = width // 2, height // 2
+    for item in items:
+        ch_n = int(item.get("chapter_number") or 0)
+        if ch_n < 1:
+            continue
+        start_s = max(0.0, float(item.get("num_card_start_sec") if item.get("num_card_start_sec") is not None else item.get("start_sec") or 0.0))
+        dur_s = max(0.9, float(item.get("num_card_dur_sec") or CHAPTER_NUMBER_CARD_SEC))
+        end_s = start_s + dur_s
+        if total_dur > 0 and end_s > total_dur - 0.15:
+            end_s = max(start_s + 0.6, total_dur - 0.15)
+        if end_s <= start_s + 0.35:
+            continue
+        st_s = format_ass_time(start_s)
+        en_s = format_ass_time(end_s)
+        # Solid opaque dark backdrop covering the ENTIRE screen (zero clutter, zero captions behind it)
+        rows.append(
+            f"Dialogue: 20,{st_s},{en_s},NumBg,,0,0,0,,"
+            f"{{\\pos(0,0)\\1c&H0D0705&\\1a&H00&\\fad(100,240)"
+            f"\\p1}}m 0 0 l {width} 0 l {width} {height} l 0 {height}{{\\p0}}"
+        )
+        # ONLY the giant bold number centered on screen with smooth pop-in settle
+        rows.append(
+            f"Dialogue: 21,{st_s},{en_s},SoloNum,,0,0,0,,"
+            f"{{\\pos({cx},{cy})\\fscx126\\fscy126\\t(0,300,\\fscx100\\fscy100)\\fad(90,220)}}{ch_n}"
+        )
+    if not rows:
+        return False
+    out_ass.write_text(header + "\n".join(rows) + "\n", encoding="utf-8")
+    return True
 
 
 def write_graphics_ass_file(
@@ -3748,86 +3812,58 @@ def render_scene_segment(
 
     a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
     has_sfx = sfx_path is not None and _is_valid_audio_file(sfx_path)
+    has_source_audio = (media_type == "video") and bool(_probe_stream_info(media_path).get("has_audio"))
+
+    mix_inputs: list[str] = []
+    audio_filters: list[str] = [
+        f"[1:a]{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[vo]"
+    ]
+    mix_inputs.append("[vo]")
+    extra_inputs: list[str] = ["-i", str(voice_mp3)]
+    next_in_idx = 2
+
+    if has_source_audio:
+        audio_filters.append(
+            f"[0:a]{a_norm},volume={SOURCE_VIDEO_AUDIO_VOLUME:.2f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[src_a]"
+        )
+        mix_inputs.append("[src_a]")
+
+    if has_sfx and sfx_path is not None:
+        audio_filters.append(
+            f"[{next_in_idx}:a]{a_norm},lowpass=f=3800,volume={SFX_VOLUME:.2f},atrim=0:{min(total_dur, 4.0):.3f},asetpts=PTS-STARTPTS[sfx]"
+        )
+        mix_inputs.append("[sfx]")
+        extra_inputs.extend(["-i", str(sfx_path)])
+        next_in_idx += 1
+
+    if len(mix_inputs) == 1:
+        audio_filters.append(f"[vo]{a_norm}[aout]")
+    else:
+        audio_filters.append(
+            f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=1:normalize=0,{a_norm}[aout]"
+        )
 
     if is_archival_frame:
         v_fc = f"[0:v]{base_vf}{',' + card_vf if card_vf else ''}[vout]"
-        if has_sfx:
-            fc = (
-                f"{v_fc};"
-                f"[1:a]{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[vo];"
-                f"[2:a]{a_norm},lowpass=f=3800,volume={SFX_VOLUME:.2f},atrim=0:{min(total_dur, 4.0):.3f},asetpts=PTS-STARTPTS[sfx];"
-                f"[vo][sfx]amix=inputs=2:duration=first:dropout_transition=1:normalize=0,{a_norm}[aout]"
-            )
-            cmd = [
-                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-                *input_args, "-i", str(voice_mp3), "-i", str(sfx_path),
-                "-t", f"{total_dur:.3f}", "-filter_complex", fc,
-                "-map", "[vout]", "-map", "[aout]",
-                "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-threads", "0",
-                *BT709_COLOR_TAGS,
-                "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
-                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                str(out_mp4),
-            ]
-        else:
-            fc = (
-                f"{v_fc};"
-                f"[1:a]{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[aout]"
-            )
-            cmd = [
-                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-                *input_args, "-i", str(voice_mp3),
-                "-t", f"{total_dur:.3f}", "-filter_complex", fc,
-                "-map", "[vout]", "-map", "[aout]",
-                "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-threads", "0",
-                *BT709_COLOR_TAGS,
-                "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
-                "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                str(out_mp4),
-            ]
-    elif has_sfx:
-        vf = f"{base_vf},{card_vf}" if card_vf else base_vf
-        fc = (
-            f"[0:v]{vf}[vout];"
-            f"[1:a]{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS[vo];"
-            f"[2:a]{a_norm},lowpass=f=3800,volume={SFX_VOLUME:.2f},atrim=0:{min(total_dur, 4.0):.3f},asetpts=PTS-STARTPTS[sfx];"
-            f"[vo][sfx]amix=inputs=2:duration=first:dropout_transition=1:normalize=0,{a_norm}[aout]"
-        )
-        cmd = [
-            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-            *input_args,
-            "-i", str(voice_mp3),
-            "-i", str(sfx_path),
-            "-t", f"{total_dur:.3f}",
-            "-filter_complex", fc,
-            "-map", "[vout]",
-            "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-threads", "0",
-            *BT709_COLOR_TAGS,
-            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-            str(out_mp4),
-        ]
     else:
         vf = f"{base_vf},{card_vf}" if card_vf else base_vf
-        # Keep voiceover clean, 48kHz stereo fltp & level-consistent before final mix/sidechain/loudnorm=-15 pass
-        af = f"{a_norm},highpass=f=75,apad=whole_dur={total_dur:.3f},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS"
-        cmd = [
-            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-            *input_args,
-            "-i", str(voice_mp3),
-            "-t", f"{total_dur:.3f}",
-            "-vf", vf,
-            "-af", af,
-            # Strictly exclude input 0 source audio (mutes noisy stock clips)
-            "-map", "0:v:0",
-            "-map", "1:a:0",
-            "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-threads", "0",
-            *BT709_COLOR_TAGS,
-            "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-            str(out_mp4),
-        ]
+        v_fc = f"[0:v]{vf}[vout]"
+
+    fc = ";".join([v_fc, *audio_filters])
+    cmd = [
+        "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+        *input_args,
+        *extra_inputs,
+        "-t", f"{total_dur:.3f}",
+        "-filter_complex", fc,
+        "-map", "[vout]",
+        "-map", "[aout]",
+        "-c:v", "libx264", "-preset", "superfast", "-crf", "17", "-threads", "0",
+        *BT709_COLOR_TAGS,
+        "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
+        "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+        str(out_mp4),
+    ]
     run_ffmpeg(cmd, context=f"render_scene({out_mp4.name})")
 
 
@@ -4201,6 +4237,7 @@ def finalize_with_subtitles_and_ducked_bgm(
     gfx_dir = out_mp4.parent
     scrim_png = gfx_dir / f".{out_mp4.stem}_scrim.png"
     gfx_ass = gfx_dir / f".{out_mp4.stem}_graphics.ass"
+    num_ass = gfx_dir / f".{out_mp4.stem}_solo_numbers.ass"
     temp_gfx_files: list[Path] = []
 
     use_scrim = _build_bottom_scrim_png(scrim_png, width, height)
@@ -4218,6 +4255,17 @@ def finalize_with_subtitles_and_ducked_bgm(
     )
     if use_gfx_ass:
         temp_gfx_files.append(gfx_ass)
+
+    use_num_ass = write_solo_number_cards_ass(
+        out_ass=num_ass,
+        width=width,
+        height=height,
+        lower_thirds=chapter_lower_thirds,
+        accent_hex=accent_hex,
+        total_dur=total_dur,
+    )
+    if use_num_ass:
+        temp_gfx_files.append(num_ass)
 
     try:
         # Always normalize sample rate/format/layout before sidechaincompress/amix and AFTER loudnorm (loudnorm outputs 192kHz!)
@@ -4330,9 +4378,14 @@ def finalize_with_subtitles_and_ducked_bgm(
         # Ultra-thin antique-gold timeline progress hairline along bottom edge (single frame repeated)
         if use_bar and bar_idx is not None:
             v_parts.append(
-                f"{cur_v}[{bar_idx}:v]overlay=x='-w+w*min(1\\,t/{total_dur:.3f})':y=H-h:repeatlast=1:format=yuv420,"
-                f"format=yuv420p[vout]"
+                f"{cur_v}[{bar_idx}:v]overlay=x='-w+w*min(1\\,t/{total_dur:.3f})':y=H-h:repeatlast=1:format=yuv420[v_bar]"
             )
+            cur_v = "[v_bar]"
+
+        # Dedicated full-screen SOLO bold number cards rendered LAST (on top of everything)
+        # so ONLY the giant bold number appears on screen first before the place/footage reveals
+        if use_num_ass:
+            v_parts.append(f"{cur_v}ass='{escape_subtitles_path(num_ass)}',format=yuv420p[vout]")
         else:
             v_parts.append(f"{cur_v}format=yuv420p[vout]")
 
@@ -4340,19 +4393,19 @@ def finalize_with_subtitles_and_ducked_bgm(
         mix_labels: list[str] = []
 
         if use_bgm and bgm_idx is not None:
-            # 1) Pre-level narration cleanly to -15 LUFS at explicit volume=1.0 so Edge-TTS voice is loud and clear
+            # 1) Pre-level narration cleanly at 48kHz stereo, explicit volume=1.0
             vo_chain = (
                 f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
                 "highpass=f=80,lowpass=f=12000,"
                 "equalizer=f=180:width_type=o:w=1.2:g=1.4,"
                 "equalizer=f=3200:width_type=o:w=1.5:g=2.2,"
                 "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
-                "loudnorm=I=-15:TP=-1.5:LRA=6,"
+                f"{TARGET_LOUDNORM_FILTER},"
                 "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
                 "volume=1.0,"
                 "asplit=2[vo_main][vo_sc]"
             )
-            # 2) Loop background music softly underneath at volume=0.12 (exact cut at voice end via amix duration=first)
+            # 2) Loop subtle ambient bed softly underneath at default volume=0.02 (cuts at voice end via amix duration=first)
             safe_bgm_vol = max(0.0, min(0.50, float(bgm_volume)))
             bgm_chain = (
                 f"[{bgm_idx}:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
@@ -4375,7 +4428,7 @@ def finalize_with_subtitles_and_ducked_bgm(
                 f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
                 "highpass=f=80,lowpass=f=12000,"
                 "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
-                "loudnorm=I=-15:TP=-1.5:LRA=6,"
+                f"{TARGET_LOUDNORM_FILTER},"
                 "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
                 "volume=1.0[vo_main]"
             )
@@ -4431,7 +4484,7 @@ def finalize_with_subtitles_and_ducked_bgm(
             f"bgm={bgm_path.name if (use_bgm and bgm_path is not None) else 'none'}, "
             f"bgm_vol={max(0.0, min(0.50, float(bgm_volume))):.3f}, "
             f"lower_thirds={len(chapter_lower_thirds or [])}, trans_sfx={len(valid_trans_times) if use_sfx else 0}, "
-            f"loudnorm=-15 LUFS, BT.709)."
+            f"loudnorm=-16 LUFS (TP=-1.5, LRA=11), BT.709)."
         )
     finally:
         for tf in temp_gfx_files:
@@ -4651,10 +4704,10 @@ def main() -> int:
     parser.add_argument(
         "--voice",
         default=os.getenv("EDGE_TTS_VOICE", DEFAULT_DOC_VOICE),
-        help=f"Edge-TTS documentary voice (default: {DEFAULT_DOC_VOICE}; option: en-GB-RyanNeural)",
+        help=f"Edge-TTS documentary voice (default: {DEFAULT_DOC_VOICE}; fallbacks: {', '.join(EDGE_TTS_BACKUP_VOICES)})",
     )
-    parser.add_argument("--rate", default=os.getenv("EDGE_TTS_RATE", EDGE_TTS_RATE), help="Edge-TTS speaking rate (default: +6%)")
-    parser.add_argument("--pitch", default=os.getenv("EDGE_TTS_PITCH", EDGE_TTS_PITCH), help="Edge-TTS pitch shift (default: -4Hz)")
+    parser.add_argument("--rate", default=os.getenv("EDGE_TTS_RATE", EDGE_TTS_RATE), help="Edge-TTS speaking rate (default: +0%%)")
+    parser.add_argument("--pitch", default=os.getenv("EDGE_TTS_PITCH", EDGE_TTS_PITCH), help="Edge-TTS pitch shift (default: +0Hz)")
     parser.add_argument("--bgm-volume", type=float, default=float(os.getenv("BGM_VOLUME", str(BGM_DEFAULT_VOLUME))))
     parser.add_argument("--xfade", type=float, default=float(os.getenv("XFADE_DURATION", str(INTRA_CHAPTER_XFADE_SEC))))
     parser.add_argument("--chapter-xfade", type=float, default=float(os.getenv("CHAPTER_XFADE_DURATION", str(CHAPTER_XFADE_SEC))))
@@ -4761,12 +4814,18 @@ def main() -> int:
 
     style_bundle = pick_long_style(title, persist=not bool(args.dry_run))
     long_vis = style_bundle["visual"]
-    if not os.getenv("EDGE_TTS_VOICE", "").strip():
-        args.voice = style_bundle["voice"]["name"]
-    if not os.getenv("EDGE_TTS_RATE", "").strip():
-        args.rate = style_bundle["voice"]["rate"]
-    if not os.getenv("EDGE_TTS_PITCH", "").strip():
-        args.pitch = style_bundle["voice"]["pitch"]
+    if os.getenv("EDGE_TTS_VOICE", "").strip():
+        args.voice = os.getenv("EDGE_TTS_VOICE", "").strip()
+    elif not str(args.voice or "").strip():
+        args.voice = DEFAULT_DOC_VOICE
+    if os.getenv("EDGE_TTS_RATE", "").strip():
+        args.rate = os.getenv("EDGE_TTS_RATE", "").strip()
+    else:
+        args.rate = EDGE_TTS_RATE
+    if os.getenv("EDGE_TTS_PITCH", "").strip():
+        args.pitch = os.getenv("EDGE_TTS_PITCH", "").strip()
+    else:
+        args.pitch = EDGE_TTS_PITCH
     active_intra_xfade = str(long_vis.get("intraXfade") or INTRA_CHAPTER_XFADE)
     active_chapter_xfade = str(long_vis.get("chapterXfade") or CHAPTER_XFADE)
     active_xfade_sec = float(long_vis.get("intraXfadeSec") or args.xfade)
@@ -4917,10 +4976,10 @@ def main() -> int:
                 dur = probe_duration(vo_path)
 
             if scene_cues:
-                rel_cues = [(float(st), float(en), str(txt)) for st, en, txt in scene_cues]
+                rel_cues = clamp_caption_cues([(float(st), float(en), str(txt)) for st, en, txt in scene_cues], dur)
             else:
                 spoken_dur = max(0.3, dur - leading_chapter_pause)
-                rel_cues = split_caption_lines(narration, spoken_dur, leading_chapter_pause)
+                rel_cues = clamp_caption_cues(split_caption_lines(narration, spoken_dur, leading_chapter_pause), dur)
             beat_rel_cues.append(rel_cues)
             for st, en, txt in rel_cues:
                 all_cues.append((elapsed_sec + st, elapsed_sec + en, txt))
@@ -5197,9 +5256,10 @@ def main() -> int:
                 off_entry = offset_by_idx[seg_idx]
                 trans_t = float(off_entry["offset"])
                 chapter_transition_times.append(trans_t)
-                lt_start = trans_t + (float(off_entry["duration"]) * 0.5)
+                num_card_start = max(0.0, trans_t)
             else:
-                lt_start = float(item["start_sec"])
+                num_card_start = float(item["start_sec"])
+            lt_start = num_card_start + CHAPTER_NUMBER_CARD_SEC + 0.08
             lt_text = format_chapter_lower_third(
                 chapter_number=ch_n,
                 chapter_title=str(item.get("chapter_title") or ""),
@@ -5209,6 +5269,8 @@ def main() -> int:
             chapter_lower_thirds.append({
                 "chapter_number": ch_n,
                 "text": lt_text,
+                "num_card_start_sec": round(num_card_start, 3),
+                "num_card_dur_sec": CHAPTER_NUMBER_CARD_SEC,
                 "start_sec": round(lt_start, 3),
                 "duration_sec": CHAPTER_LOWER_THIRD_SEC,
             })
@@ -5231,8 +5293,8 @@ def main() -> int:
         final_video = ensure_confined(out_dir / "video.mp4", out_dir)
         log(
             f"Finalizing master: color grade, {len(chapter_lower_thirds)} chapter lower-thirds, "
-            f"subtitles ({sub_to_burn.name}), sidechain BGM, {len(chapter_transition_times)} transition SFX, "
-            f"loudnorm=-15 LUFS -> {final_video.name}..."
+            f"subtitles ({sub_to_burn.name}), sidechain BGM ({args.bgm_volume:.2f}), {len(chapter_transition_times)} transition SFX ({TRANSITION_SFX_VOLUME:.2f}), "
+            f"source_audio={SOURCE_VIDEO_AUDIO_VOLUME:.2f}, {TARGET_LOUDNORM_FILTER} -> {final_video.name}..."
         )
         finalize_with_subtitles_and_ducked_bgm(
             stitched_mp4=stitched_path,
@@ -5283,6 +5345,13 @@ def main() -> int:
             contact_sheet_path=sheet_result,
             is_partial_test=is_partial_test,
         )
+        sync_ok, sync_report = verify_final_audio_sync(final_video, max_drift_sec=DEFAULT_MAX_AV_DRIFT_SEC)
+        qa_report["audioSync"] = sync_report
+        if not sync_ok:
+            qa_report["passed"] = False
+            qa_report.setdefault("failures", []).append(f"Final MP4 audio sync check failed: {sync_report['reason']}")
+        else:
+            log(f"  [AUDIO SYNC] Verified final MP4 audio spans full video length (drift={sync_report['driftSec']:.3f}s <= {DEFAULT_MAX_AV_DRIFT_SEC:.2f}s).")
         qa_path = ensure_confined(out_dir / "qa_report.json", out_dir)
         qa_path.write_text(json.dumps(qa_report, indent=2, ensure_ascii=False), encoding="utf-8")
     finally:

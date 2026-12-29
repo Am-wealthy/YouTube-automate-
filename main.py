@@ -59,7 +59,7 @@ def resolve_voice(configured: str) -> str:
     raw = str(configured or "").strip()
     if raw and raw.lower() != "rotate":
         return raw
-    return os.getenv("EDGE_TTS_VOICE", "en-US-ChristopherNeural").strip()
+    return os.getenv("EDGE_TTS_VOICE", "en-US-AndrewMultilingualNeural").strip()
 
 
 def append_history_title(title: str) -> None:
@@ -123,7 +123,7 @@ def main() -> int:
 
     test_render = parse_bool_env("TEST_RENDER", False)
     dry_run = parse_bool_env("DRY_RUN", False)
-    bgm_volume = str(os.getenv("BGM_VOLUME") or config.get("bgmVolume") or "0.12")
+    bgm_volume = str(os.getenv("BGM_VOLUME") or config.get("bgmVolume") or "0.02")
     xfade_sec = str(os.getenv("XFADE_DURATION") or config.get("xfadeDurationSec") or "0.45")
 
     root_out = ROOT_DIR / "output"
@@ -136,17 +136,18 @@ def main() -> int:
             short_privacy = "unlisted"
         upload_short = parse_bool_env("UPLOAD_TO_YOUTUBE", False) and not dry_run and not test_render
 
+        short_voice = os.getenv("SHORT_VOICE", "").strip() or os.getenv("EDGE_TTS_VOICE", "").strip() or "en-US-ChristopherNeural"
         gen_cmd = [
             sys.executable, "-u", str(ROOT_DIR / "pipeline" / "generate_short.py"),
             "--out-dir", str(REMOTION_DIR),
-            "--voice", voice,
+            "--voice", short_voice,
         ]
         if topic:
             gen_cmd.extend(["--topic", topic])
         if dry_run:
             gen_cmd.extend(["--sample", "--skip-tts"])
 
-        log(f"Shorts BlokwiseShort pipeline active: topic='{topic or 'auto-unique'}', voice='{voice}', dry_run={dry_run}, test_render={test_render}")
+        log(f"Shorts BlokwiseShort pipeline active: topic='{topic or 'auto-unique'}', voice='{short_voice}', dry_run={dry_run}, test_render={test_render}")
         log("Step 1/2: Generating manifest.json, flow_prompts.txt, voiceover, music, and SFX...")
         gen_proc = subprocess.run(gen_cmd)
         if gen_proc.returncode != 0:
@@ -178,6 +179,15 @@ def main() -> int:
         if render_proc.returncode != 0:
             log(f"BlokwiseShort render failed with exit code {render_proc.returncode}.")
             return render_proc.returncode
+
+        sync_proc = subprocess.run([
+            sys.executable, "-u", str(ROOT_DIR / "pipeline" / "generate_short.py"),
+            "--master-and-verify",
+            "--video-path", str(REMOTION_DIR / "out" / "short.mp4"),
+        ])
+        if sync_proc.returncode != 0:
+            log(f"Short audio mastering / sync verification failed with exit code {sync_proc.returncode}.")
+            return sync_proc.returncode
 
         if upload_short:
             up_cmd = [
