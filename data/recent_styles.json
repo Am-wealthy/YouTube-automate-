@@ -35,24 +35,28 @@
     "crimson_dossier",
     "emerald_wild",
     "amber_pulse",
-    "violet_cosmos"
+    "violet_cosmos",
+    "cyan_atlas"
   ],
   "short_voice": [
     "en-US-ChristopherNeural",
     "en-US-AndrewMultilingualNeural",
     "en-GB-RyanNeural",
-    "en-US-BrianMultilingualNeural"
+    "en-US-BrianMultilingualNeural",
+    "en-US-AndrewNeural"
   ],
   "short_angle": [
     "myth_vs_fact",
     "in_the_moment",
     "countdown_twist",
-    "hidden_scale"
+    "hidden_scale",
+    "mystery_first"
   ],
   "short_thumb": [
     "violet_pulse",
     "emerald_amber",
     "gold_obsidian",
-    "orange_bold"
+    "orange_bold",
+    "crimson_gold"
   ]
 }
