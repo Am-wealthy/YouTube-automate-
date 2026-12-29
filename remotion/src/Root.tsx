@@ -25,7 +25,7 @@ const DEFAULT_MANIFEST: BlokwiseShortManifest = {
       mediaUrl: 'public/media/fallback_bg.png',
       statusStamp: 'CRACKS',
       callouts: [{x: 0.5, y: 0.48, radius: 0.09}],
-      sfxUrl: 'public/sfx/impact.wav',
+      sfxUrl: 'public/sfx/impact.mp3',
     },
     {
       id: 2,
@@ -37,7 +37,7 @@ const DEFAULT_MANIFEST: BlokwiseShortManifest = {
       mediaType: 'image',
       mediaUrl: 'public/media/fallback_bg.png',
       statusStamp: 'TILTS',
-      sfxUrl: 'public/sfx/whoosh.wav',
+      sfxUrl: 'public/sfx/whoosh.mp3',
     },
     {
       id: 3,
@@ -49,7 +49,7 @@ const DEFAULT_MANIFEST: BlokwiseShortManifest = {
       mediaType: 'image',
       mediaUrl: 'public/media/fallback_bg.png',
       statusStamp: 'HOLDS',
-      sfxUrl: 'public/sfx/chime.wav',
+      sfxUrl: 'public/sfx/chime.mp3',
     },
   ],
 };

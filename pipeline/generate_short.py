@@ -932,9 +932,31 @@ def validate_and_repair_manifest(out_dir: Path) -> dict[str, Any]:
             ext = media_file.suffix.lower()
             b["mediaType"] = "video" if ext in VIDEO_EXTS else "image"
 
-        sfx_rel = str(b.get("sfxUrl") or "public/sfx/whoosh.wav").replace("\\", "/").lstrip("./")
-        if not (out_dir / sfx_rel).is_file():
-            b["sfxUrl"] = "public/sfx/whoosh.wav"
+        raw_sfx = str(b.get("sfxUrl") or "").strip()
+        if not raw_sfx:
+            b["sfxUrl"] = ""
+        else:
+            sfx_rel = raw_sfx.replace("\\", "/").lstrip("./")
+            if not (out_dir / sfx_rel).is_file():
+                stem = Path(sfx_rel).stem
+                matched_sfx = next(
+                    (
+                        f"public/sfx/{stem}{ext}"
+                        for ext in (".mp3", ".wav", ".ogg", ".m4a")
+                        if (out_dir / "public" / "sfx" / f"{stem}{ext}").is_file()
+                    ),
+                    "",
+                )
+                if not matched_sfx:
+                    matched_sfx = next(
+                        (
+                            f"public/sfx/whoosh{ext}"
+                            for ext in (".mp3", ".wav", ".ogg", ".m4a")
+                            if (out_dir / "public" / "sfx" / f"whoosh{ext}").is_file()
+                        ),
+                        "",
+                    )
+                b["sfxUrl"] = matched_sfx
 
     # Clamp total duration strictly <= 59s
     total_sec = sum(max(1.0, float(b.get("durationSec") or 4.5)) for b in beats)

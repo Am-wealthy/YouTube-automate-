@@ -88,7 +88,18 @@ jobs:
       - name: Validate manifest.json and ensure media fallbacks before render
         run: |
           python3 -u pipeline/generate_short.py --out-dir remotion --validate-only
-          ls -lh remotion/manifest.json remotion/flow_prompts.txt remotion/public/audio/voice.mp3
+          ls -lh remotion/manifest.json remotion/flow_prompts.txt remotion/public/audio/voice.mp3 remotion/public/sfx/
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          mf = json.loads(Path("remotion/manifest.json").read_text(encoding="utf-8"))
+          for b in mf.get("beats", []):
+              sfx = str(b.get("sfxUrl") or "").strip().lstrip("./")
+              if sfx:
+                  fp = Path("remotion") / sfx
+                  assert fp.is_file(), f"Missing SFX referenced by manifest beat {b.get('id')}: {fp}"
+                  print(f"Beat {b.get('id')} SFX OK: {sfx} ({fp.stat().st_size} bytes)")
+          PY
           test -s remotion/manifest.json
 
       - name: Install Remotion dependencies
