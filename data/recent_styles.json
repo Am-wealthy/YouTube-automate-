@@ -2,22 +2,26 @@
   "long_theme": [
     "classic_cinema",
     "deep_cosmos",
-    "nordic_slate"
+    "nordic_slate",
+    "vivid_natgeo"
   ],
   "long_voice": [
     "en-AU-WilliamNeural",
     "en-US-AndrewMultilingualNeural",
-    "en-US-BrianNeural"
+    "en-US-BrianNeural",
+    "en-US-BrianMultilingualNeural"
   ],
   "long_angle": [
     "signal_anomaly",
     "deep_time",
-    "expedition_arc"
+    "expedition_arc",
+    "forensic_mystery"
   ],
   "long_thumb": [
     "crimson_gold",
     "cyan_ice",
-    "emerald_amber"
+    "emerald_amber",
+    "orange_bold"
   ],
   "short_theme": [
     "crimson_dossier"
