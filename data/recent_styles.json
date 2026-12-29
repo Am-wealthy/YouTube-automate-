@@ -14,5 +14,17 @@
   "long_thumb": [
     "crimson_gold",
     "cyan_ice"
+  ],
+  "short_theme": [
+    "crimson_dossier"
+  ],
+  "short_voice": [
+    "en-US-ChristopherNeural"
+  ],
+  "short_angle": [
+    "myth_vs_fact"
+  ],
+  "short_thumb": [
+    "violet_pulse"
   ]
 }
