@@ -101,9 +101,9 @@ CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICT
 
 SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT VIDEO EDITING STRUCTURE (STRICT ORDER — DO NOT SKIP ANY):
 1. THE HOOK (Beat 1, 3–5 seconds):
-   - Start by stating the topic clearly.
-   - Immediately follow with a compelling question or intriguing statement (Curiosity Gap / Open Loop) that makes viewers watch until the very end (e.g., "Number four is the most surprising.").
-   - Pair with the strongest [ON-SCREEN VISUAL] right away. Set "entryNumber": 0 and "badgeLabel": "THE HOOK".
+   - Paste the Clickable Title (clean short topic title, no #shorts) boldly in front-center of the screen FIRST from 0:00 while the [VOICEOVER] calls it out aloud.
+   - Immediately follow the spoken title with a compelling question or intriguing statement (Curiosity Gap / Open Loop) that makes viewers watch until the very end (e.g., "Number four is the most surprising.").
+   - Pair with the strongest [ON-SCREEN VISUAL] right behind/after the title card. Set "entryNumber": 0 and "badgeLabel": "THE HOOK".
 2. NUMBERED COUNTDOWN (Beats 2..N-1, ascending order: Number 1, Number 2, Number 3, ...):
    - Present every point in a clear, bold, numbered sequence (1, 2, 3, ...).
    - Set "entryNumber" to the exact integer (1, 2, 3, ...) and "badgeLabel" to "NUMBER 1", "NUMBER 2", etc.
@@ -120,8 +120,8 @@ SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT VIDEO EDITING STRUCTURE (S
 
 LONG_SCRIPT_STRUCTURE_RULES = """### MANDATORY LONG-FORM VIDEO EDITING STRUCTURE (STRICT ORDER — DO NOT SKIP ANY):
 1. THE HOOK (`hook_beats`, 0–15 seconds):
-   - Start by stating the topic clearly.
-   - Immediately follow with a compelling question or intriguing Curiosity Gap statement that makes viewers want to watch until the very end (e.g., "Number four is the most surprising.").
+   - Paste the Clickable Title (short, clear topic title with main keyword) boldly in front-center of the screen FIRST from 0:00 while the [VOICEOVER] calls it out aloud.
+   - Immediately follow the spoken title with a compelling question or intriguing Curiosity Gap statement that makes viewers want to watch until the very end (e.g., "Number four is the most surprising.").
    - Pair every spoken line with the strongest [ON-SCREEN VISUAL] right away.
 2. NUMBERED COUNTDOWN (`chapters` 1..N in bold ascending sequence: #1, #2, #3, ... #N):
    - Present every chapter/entry in a clear, bold, numbered ascending sequence (Number 1, Number 2, Number 3, ...).
@@ -858,6 +858,38 @@ def ensure_spoken_number_lead(narration: str, entry_num: int, item_label: str = 
     return f"{lead} {clean}"
 
 
+def clean_display_title(title: str) -> str:
+    """Strip #shorts / hashtags and extra spaces so the opening title card reads cleanly."""
+    s = re.sub(r"#\w+", "", str(title or ""))
+    s = re.sub(r"\s+", " ", s).strip(" -|:—–")
+    return s
+
+
+def ensure_hook_calls_out_title(hook_narration: str, title: str) -> str:
+    """Ensure the opening voiceover calls out the Clickable Title FIRST before the compelling question."""
+    clean_hook = str(hook_narration or "").strip()
+    clean_t = clean_display_title(title)
+    if not clean_t:
+        return clean_hook
+    if not clean_hook:
+        return f"{clean_t}."
+    stop_w = {
+        "a", "an", "the", "of", "in", "on", "at", "to", "for", "and", "or",
+        "by", "with", "from", "into", "is", "are", "was", "were", "that", "this",
+        "how", "why", "what", "when", "where", "your", "you", "no", "not",
+    }
+    title_words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", clean_t) if len(w) >= 3 and w.lower() not in stop_w]
+    opening_slice = " ".join(clean_hook.split()[:18]).lower()
+    if clean_t.lower() in opening_slice:
+        return clean_hook
+    if title_words:
+        hits = sum(1 for w in title_words if w in opening_slice)
+        if hits >= max(1, int(round(len(title_words) * 0.65))):
+            return clean_hook
+    lead = clean_t if clean_t.endswith((".", "!", "?")) else f"{clean_t}."
+    return f"{lead} {clean_hook}"
+
+
 def infer_item_label(topic: str) -> str:
     """Choose a natural singular label for spoken countdown transitions based on topic keywords."""
     low = str(topic or "").lower()
@@ -959,16 +991,20 @@ def format_structured_short_script(plan: dict[str, Any]) -> str:
         return " ".join(parts).strip()
 
     # 1. THE HOOK
+    display_t = clean_display_title(title)
     lines.append("=== THE HOOK (0–5 SECONDS) ===")
     if hook_beats:
         hb = hook_beats[0]
-        lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(hb, bold_num=0)}")
+        hb_vis = _visual_desc(hb, bold_num=0)
+        if display_t and "TITLE CARD" not in hb_vis.upper():
+            hb_vis = f"TITLE CARD pasted boldly front-center: '{display_t}' FIRST as voiceover calls it out — then cut to: {hb_vis}"
+        lines.append(f"[ON-SCREEN VISUAL]: {hb_vis}")
         lines.append(f"[VOICEOVER]: {str(hb.get('narration') or hook_line).strip()}")
         for extra_hb in hook_beats[1:]:
             lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(extra_hb, bold_num=0)}")
             lines.append(f"[VOICEOVER]: {str(extra_hb.get('narration') or '').strip()}")
     else:
-        lines.append(f"[ON-SCREEN VISUAL]: Strongest opening B-roll matching '{chosen_topic}'")
+        lines.append(f"[ON-SCREEN VISUAL]: TITLE CARD pasted boldly front-center: '{display_t}' FIRST as voiceover calls it out — then cut to strongest B-roll.")
         lines.append(f"[VOICEOVER]: {hook_line}")
     lines.append("")
 
@@ -1075,13 +1111,17 @@ def format_structured_long_script(script: dict[str, Any]) -> str:
         return " ".join(parts).strip()
 
     # 1. THE HOOK
+    display_t = clean_display_title(title)
     lines.append("=== THE HOOK (0–15 SECONDS) ===")
     if hook_beats:
-        for hb in hook_beats:
-            lines.append(f"[ON-SCREEN VISUAL]: {_beat_visual(hb, bold_num=0)}")
+        for hb_idx, hb in enumerate(hook_beats):
+            hb_vis = _beat_visual(hb, bold_num=0)
+            if hb_idx == 0 and display_t and "TITLE CARD" not in hb_vis.upper():
+                hb_vis = f"TITLE CARD pasted boldly front-center: '{display_t}' FIRST as voiceover calls it out — then cut to: {hb_vis}"
+            lines.append(f"[ON-SCREEN VISUAL]: {hb_vis}")
             lines.append(f"[VOICEOVER]: {str(hb.get('narration') or '').strip()}")
     else:
-        lines.append(f"[ON-SCREEN VISUAL]: Strongest opening B-roll matching '{chosen_topic}'")
+        lines.append(f"[ON-SCREEN VISUAL]: TITLE CARD pasted boldly front-center: '{display_t}' FIRST as voiceover calls it out — then cut to strongest B-roll.")
         lines.append(f"[VOICEOVER]: {str(script.get('hook') or '').strip()}")
     lines.append("")
 

@@ -49,6 +49,8 @@ from edge_tts_director import (  # noqa: E402
     DEFAULT_TTS_RATE,
     LONG_SCRIPT_STRUCTURE_RULES,
     PRIMARY_VOICE,
+    clean_display_title,
+    ensure_hook_calls_out_title,
     ensure_spoken_number_lead,
     format_structured_long_script,
     infer_item_label,
@@ -204,7 +206,7 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 10. Write narration cleanly for Edge TTS: natural spoken sentences ONLY — zero `[SFX]`, `(pause)`, `*sigh*`, or stage directions.
 
 === 2B. MANDATORY SCRIPT EDITING STRUCTURE (STRICT ORDER — SAME AS SHORTS) ===
-1. THE HOOK (`hook_beats`): State the topic clearly and immediately follow with a compelling question or intriguing Curiosity Gap statement that makes viewers watch until the end. Pair with the strongest `on_screen_visual`.
+1. THE HOOK (`hook_beats`): Paste the Clickable Title boldly front-center from 0:00 while `[VOICEOVER]` calls out that Clickable Title FIRST, then immediately follow with a compelling question or intriguing Curiosity Gap statement that makes viewers watch until the end. Pair with the strongest `on_screen_visual`.
 2. NUMBERED COUNTDOWN (`chapters` 1..N): Present every point in bold ascending sequence (`#1`, `#2`, `#3`, ... `#N`).
 3. VISUAL & AUDIO CUES (on every beat):
    - `on_screen_visual`: For Beat 1 of each numbered chapter, state the bold number pop-up FIRST (e.g., "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to: ..."), followed by the exact image or video clip needed. On other beats, describe the exact matching visual/B-roll clip.
@@ -1053,6 +1055,26 @@ def normalize_script(
         if ch_num in chapter_map:
             b["chapter_title"] = chapter_map[ch_num]["chapter_title"]
 
+    # Ensure Beat 1 of the Hook calls out the clean Clickable Title FIRST (while the opening title card is pasted front-center)
+    clean_title_display = clean_display_title(title)
+    if hook_beats and clean_title_display:
+        hook_beats[0]["narration"] = ensure_hook_calls_out_title(
+            str(hook_beats[0].get("narration") or ""),
+            title,
+        )
+        cur_hook_vis = str(hook_beats[0].get("on_screen_visual") or "").strip()
+        if clean_title_display.lower() not in cur_hook_vis.lower() or "TITLE CARD" not in cur_hook_vis.upper():
+            vis_tail = re.sub(
+                r"^TITLE\s+CARD\b.*?then\s+cut\s+to:\s*",
+                "",
+                cur_hook_vis,
+                flags=re.IGNORECASE,
+            ).strip() or str(hook_beats[0].get("exact_query") or clean_title_display)
+            hook_beats[0]["on_screen_visual"] = (
+                f"TITLE CARD pasted boldly front-center: '{clean_title_display}' FIRST as voiceover calls it out — "
+                f"then cut to: {vis_tail}"
+            )[:320]
+
     # Deterministically split any paragraph/long sentence beat into snappy 2-4.5s visual beats (Rule 1)
     hook_beats = _split_long_beats_for_pacing(hook_beats)
     normalized_beats = _split_long_beats_for_pacing(normalized_beats)
@@ -1472,7 +1494,7 @@ META_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automate
 CORE RETENTION RULES:
 - Lock onto the single chosen topic from first word to last (zero drift, fluff, or rambling).
 - Explain simply enough for a child while delivering real value. Every sentence adds new info.
-- Write a punchy 5-SECOND HOOK delivering the title's promise + strongest visual right away, plus a Curiosity Gap tease (e.g., "The third one is the most surprising").
+- Write a punchy 5-SECOND HOOK: paste the Clickable Title boldly front-center at 0:00 as Beat 1's voiceover calls out that title FIRST, immediately followed by a compelling question or Curiosity Gap tease (e.g., "The third one is the most surprising").
 - Use short 6-12 word sentences, ellipses "..." before big reveals, periods instead of commas for crisp breath breaks, spell out tricky numbers.
 - Provide `thumbnail_idea` (simple high-contrast visual concept), `thumbnail_text` (2-3 bold words), `ending_takeaway` (1-sentence main takeaway), `comment_prompt` (1 easy question), and `hashtags` (3-5 exact topic hashtags).
 - Include `anchor_phrase`, `"media_type": "video"` (preferred) or `"image"`, `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "none"], and ONE consistent `"music_mood"`.
@@ -2076,6 +2098,7 @@ def generate_script(
         f"{LONG_SCRIPT_STRUCTURE_RULES}\n"
         "CRITICAL EDITING RULES:\n"
         f"- Output EXACTLY {len(outline)} entries in `chapters` matching outline ids 1..{len(outline)} with ascending `chapter_label` (`#1`, `#2`, ..., `#{len(outline)}`).\n"
+        "- Beat 1 of `hook_beats` MUST call out the Clickable Title FIRST before asking the compelling Curiosity Gap question (it displays boldly front-center on screen from 0:00).\n"
         "- Beat 1 of every chapter MUST explicitly announce the number/ordinal transition (e.g., 'Number one. The first place is ...') AND set `on_screen_visual` starting with 'BOLD NUMBER X pops up alone on screen FIRST — then cut to: ...'.\n"
         "- Never hold one visual for an entire paragraph: break every narration segment into short 2-4.5s visual beats (5-10 spoken words each; 18-24 beats per chapter).\n"
         "- Include `anchor_phrase`, `on_screen_visual`, `on_screen_text`, and `music_cue` on EVERY beat.\n"

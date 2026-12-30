@@ -2667,14 +2667,16 @@ def write_graphics_ass_file(
     doc_title: str = "",
     opening_eyebrow: str = "DOCUMENTARY",
     total_dur: float = 0.0,
+    accent_hex: str = "0xD4AF37",
 ) -> bool:
     """Render native libass vector motion graphics: animated opening title card & two-tier serif chapter lower-thirds.
 
     Uses smooth \\move, \\fad, and animated \\clip wipes — zero stiff pop-in drawboxes.
     """
     lts = list(lower_thirds or [])
-    clean_title = _ass_escape_text(doc_title)
-    show_opening = bool(clean_title) and (total_dur <= 0.0 or total_dur >= 7.0)
+    stripped_title = re.sub(r"\s+", " ", re.sub(r"#\w+", "", str(doc_title or ""))).strip(" -|:—–")
+    clean_title = _ass_escape_text(stripped_title)
+    show_opening = bool(clean_title) and (total_dur <= 0.0 or total_dur >= 4.0)
     if not lts and not show_opening:
         return False
 
@@ -2682,9 +2684,10 @@ def write_graphics_ass_file(
     sans = fonts["caption"]
     serif = fonts["serif"]
     mono = fonts["mono"]
+    accent_bgr = _hex_to_ass_bgr(accent_hex, "37AFD4")
 
-    title_fs = max(42, int(round(height * 0.056)))       # ~60px @ 1080p
-    eye_open_fs = max(16, int(round(height * 0.0175)))   # ~19px @ 1080p
+    title_fs = max(46, int(round(height * 0.072)))       # ~78px @ 1080p, ~52px @ 720p
+    eye_open_fs = max(18, int(round(height * 0.024)))    # ~26px @ 1080p, ~17px @ 720p
     lt_eye_fs = max(14, int(round(height * 0.0165)))     # ~18px @ 1080p
     lt_head_fs = max(26, int(round(height * 0.035)))     # ~38px @ 1080p
 
@@ -2702,11 +2705,11 @@ def write_graphics_ass_file(
         "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
         f"Style: Shape,{sans},20,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,"
         "0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n"
-        f"Style: OpenEye,{mono},{eye_open_fs},&H0037AFD4,&H0037AFD4,&HBB04060A,&H99020408,"
-        "-1,0,0,0,100,100,6.0,0,1,1.2,2.2,5,80,80,40,1\n"
-        f"Style: OpenTitle,{serif},{title_fs},&H00EFF2F5,&H00EFF2F5,&HAA04060A,&HB8020408,"
-        "-1,0,0,0,100,100,0.8,0,1,2.2,4.2,5,120,120,40,1\n"
-        f"Style: LtEye,{mono},{lt_eye_fs},&H0037AFD4,&H0037AFD4,&H00000000,&H00000000,"
+        f"Style: OpenEye,{mono},{eye_open_fs},&H00{accent_bgr},&H00{accent_bgr},&HAA04060A,&H99020408,"
+        "-1,0,0,0,100,100,5.5,0,1,1.4,2.4,5,80,80,40,1\n"
+        f"Style: OpenTitle,{sans},{title_fs},&H00FFFFFF,&H00FFFFFF,&HCC05070D,&HBB020408,"
+        "-1,0,0,0,100,100,0.4,0,1,3.2,5.0,5,110,110,40,1\n"
+        f"Style: LtEye,{mono},{lt_eye_fs},&H00{accent_bgr},&H00{accent_bgr},&H00000000,&H00000000,"
         "-1,0,0,0,100,100,3.2,0,1,0,1.0,7,0,0,0,1\n"
         f"Style: LtHead,{serif},{lt_head_fs},&H00EFF4F6,&H00EFF4F6,&H9904060A,&H88020408,"
         "-1,0,0,0,100,100,0.3,0,1,0.8,1.8,7,0,0,0,1\n"
@@ -2716,45 +2719,46 @@ def write_graphics_ass_file(
     )
     rows: list[str] = []
 
-    # 1) Refined opening documentary title card (seamless edge-free cinema lockup with animated gold rule)
+    # 1) Bold front-center opening title card at 0:00 while voiceover calls out the Clickable Title
     if show_opening:
-        t_start = 0.65
-        t_end = min(4.95, max(3.0, total_dur - 1.5)) if total_dur > 0 else 4.95
+        t_start = 0.0
+        t_end = min(3.8, max(2.2, total_dur - 1.5)) if total_dur > 0 else 3.8
         cx = width // 2
-        cy = int(round(height * 0.485))
-        wrapped_title = _wrap_balanced_caption(clean_title, max_chars_per_line=36).replace("\n", "\\N")
+        cy = int(round(height * 0.52))
+        wrapped_title = _wrap_balanced_caption(clean_title, max_chars_per_line=26).replace("\n", "\\N")
         num_lines = wrapped_title.count("\\N") + 1
-        rule_half = min(int(round(width * 0.16)), max(120, int(round(len(clean_title) * 6.5))))
-        rule_y = cy - int(round(title_fs * (0.78 if num_lines == 1 else 1.25)))
+        line_h = int(round(title_fs * 1.18))
+        title_block_half = int(round(num_lines * line_h * 0.5))
+        rule_half = min(int(round(width * 0.14)), max(90, int(round(width * 0.09))))
+        rule_h = max(4, int(round(height * 0.0055)))
+        rule_y = cy - title_block_half - int(round(height * 0.036))
         eye_y = rule_y - int(round(eye_open_fs * 1.45))
 
         st_s = format_ass_time(t_start)
         en_s = format_ass_time(t_end)
-        # Eyebrow above animated gold divider
-        rows.append(
-            f"Dialogue: 2,{st_s},{en_s},OpenEye,,0,0,0,,"
-            f"{{\\pos({cx},{eye_y})\\fad(520,680)\\blur0.6}}{_ass_escape_text(opening_eyebrow).upper()}"
-        )
-        # Animated center-expanding antique gold hairline rule
-        rows.append(
-            f"Dialogue: 2,{st_s},{en_s},Shape,,0,0,0,,"
-            f"{{\\pos({cx - rule_half},{rule_y})\\1c&H37AFD4&\\1a&H18&\\fad(260,620)"
-            f"\\clip({cx - 2},{rule_y - 4},{cx + 2},{rule_y + 6})"
-            f"\\t(60,720,\\clip({cx - rule_half},{rule_y - 4},{cx + rule_half},{rule_y + 6}))"
-            f"\\p1}}m 0 0 l {rule_half * 2} 0 l {rule_half * 2} 2 l 0 2{{\\p0}}"
-        )
-        # Subtle full-width cinema atmosphere band (no visible box corners!) for effortless bright-sky legibility
-        band_h = int(round(height * 0.34))
-        band_y = max(0, cy - band_h // 2 - 12)
+        # High-contrast full-screen dark backdrop so the topic stands out sharply at 0:00
         rows.append(
             f"Dialogue: 0,{st_s},{en_s},Shape,,0,0,0,,"
-            f"{{\\pos(0,{band_y})\\1c&H0A0603&\\1a&HC4&\\blur60\\fad(520,700)"
-            f"\\p1}}m 0 0 l {width} 0 l {width} {band_h} l 0 {band_h}{{\\p0}}"
+            f"{{\\pos(0,0)\\1c&H0D0705&\\1a&H1E&\\fad(60,460)"
+            f"\\p1}}m 0 0 l {width} 0 l {width} {height} l 0 {height}{{\\p0}}"
         )
-        # Prestigious serif documentary title with gentle upward settle
+        # Topic eyebrow above bold accent rule
+        rows.append(
+            f"Dialogue: 2,{st_s},{en_s},OpenEye,,0,0,0,,"
+            f"{{\\pos({cx},{eye_y})\\fad(80,440)}}{_ass_escape_text(opening_eyebrow).upper()}"
+        )
+        # Crisp expanding accent divider bar
+        rows.append(
+            f"Dialogue: 2,{st_s},{en_s},Shape,,0,0,0,,"
+            f"{{\\pos({cx - rule_half},{rule_y})\\1c&H{accent_bgr}&\\1a&H00&\\fad(60,440)"
+            f"\\clip({cx - 4},{rule_y - 2},{cx + 4},{rule_y + rule_h + 2})"
+            f"\\t(0,380,\\clip({cx - rule_half},{rule_y - 2},{cx + rule_half},{rule_y + rule_h + 2}))"
+            f"\\p1}}m 0 0 l {rule_half * 2} 0 l {rule_half * 2} {rule_h} l 0 {rule_h}{{\\p0}}"
+        )
+        # Giant bold centered Clickable Title pasted right in front of the screen
         rows.append(
             f"Dialogue: 3,{st_s},{en_s},OpenTitle,,0,0,0,,"
-            f"{{\\move({cx},{cy + 14},{cx},{cy},0,680)\\fad(560,720)\\blur0.6}}{wrapped_title}"
+            f"{{\\move({cx},{cy + 10},{cx},{cy},0,260)\\fad(60,460)}}{wrapped_title}"
         )
 
     # 2) Animated two-tier serif chapter lower-thirds (slides + fades + animated gold wipes)
@@ -4252,6 +4256,7 @@ def finalize_with_subtitles_and_ducked_bgm(
         doc_title=doc_title,
         opening_eyebrow=opening_eyebrow,
         total_dur=total_dur,
+        accent_hex=accent_hex,
     )
     if use_gfx_ass:
         temp_gfx_files.append(gfx_ass)

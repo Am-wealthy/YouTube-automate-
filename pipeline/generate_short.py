@@ -59,6 +59,8 @@ from edge_tts_director import (  # noqa: E402
     build_voice_candidate_chain,
     check_audio_health_gate,
     clamp_word_timings,
+    clean_display_title,
+    ensure_hook_calls_out_title,
     ensure_spoken_number_lead,
     format_human_tts_narration,
     format_structured_short_script,
@@ -392,6 +394,10 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
         if media_pref not in ("video", "image", "ai"):
             media_pref = "video"
 
+        clean_title_display = clean_display_title(title)
+        if idx == 1 and entry_num == 0 and clean_title_display:
+            narration = ensure_hook_calls_out_title(narration, title)
+
         if entry_num >= 1 and (idx == 1 or entry_num != (beats[-1].get("entryNumber") if beats else 0)):
             item_lbl = infer_item_label(topic)
             narration = ensure_spoken_number_lead(narration, entry_num, item_label=item_lbl)
@@ -411,6 +417,18 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
                 if entry_num >= 1
                 else vis_core
             )[:280]
+        if idx == 1 and entry_num == 0 and clean_title_display:
+            if clean_title_display.lower() not in on_screen_visual.lower() or "TITLE CARD" not in on_screen_visual.upper():
+                vis_tail = re.sub(
+                    r"^TITLE\s+CARD\b.*?then\s+cut\s+to:\s*",
+                    "",
+                    on_screen_visual,
+                    flags=re.IGNORECASE,
+                ).strip()
+                on_screen_visual = (
+                    f"TITLE CARD pasted boldly front-center: '{clean_title_display}' FIRST as voiceover calls it out — "
+                    f"then cut to: {vis_tail}"
+                )[:320]
         on_screen_text = clean_spoken_text(b.get("onScreenText") or b.get("on_screen_text") or "")[:40]
         if not on_screen_text:
             on_screen_text = stage_title
@@ -468,7 +486,7 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
         "title": title,
         "chosenTopic": clean_spoken_text(raw_data.get("chosen_topic") or raw_data.get("chosenTopic") or topic)[:140],
         "thumbnailIdea": clean_spoken_text(raw_data.get("thumbnail_idea") or raw_data.get("thumbnailIdea") or "")[:180],
-        "hookLine": clean_spoken_text(raw_data.get("hook_line") or raw_data.get("hookLine") or (beats[0]["narration"] if beats else ""))[:180],
+        "hookLine": clean_spoken_text(beats[0]["narration"] if beats else (raw_data.get("hook_line") or raw_data.get("hookLine") or ""))[:220],
         "endingTakeaway": clean_spoken_text(raw_data.get("ending_takeaway") or raw_data.get("endingTakeaway") or "")[:180],
         "commentPrompt": clean_spoken_text(raw_data.get("comment_prompt") or raw_data.get("commentPrompt") or "")[:160],
         "loopBridge": clean_spoken_text(raw_data.get("loop_bridge") or raw_data.get("loopBridge") or "")[:180],
@@ -534,7 +552,7 @@ Write ONE ultra-gripping, high-retention vertical Short about:
 STRICT RULES:
 1. Return ONLY valid JSON (no markdown fences, no commentary).
 2. Produce EXACTLY 7 fast-paced beats (3 to 5 seconds each — change visual or camera action every 3–5 seconds!) strictly in this editing order:
-   - Beat 1 (THE HOOK): State the topic clearly + immediately follow with a compelling question or intriguing Curiosity Gap open loop (e.g., "Number four is the most surprising."). Set "entryNumber": 0, "badgeLabel": "THE HOOK".
+   - Beat 1 (THE HOOK): Paste the Clickable Title boldly front-center from 0:00 while [VOICEOVER] calls out that Clickable Title FIRST, immediately followed by a compelling question or intriguing Curiosity Gap open loop (e.g., "Number four is the most surprising."). Set "entryNumber": 0, "badgeLabel": "THE HOOK".
    - Beats 2, 3, 4, 5, 6 (NUMBERED COUNTDOWN): Present 5 crisp, sequential points numbered 1, 2, 3, 4, 5 ("entryNumber": 1..5, "badgeLabel": "NUMBER 1".."NUMBER 5").
      * On EACH numbered beat, "onScreenVisual" MUST state the BOLD NUMBER pop-up FIRST followed by the exact image/video clip needed (e.g., "BOLD NUMBER 1 — Aerial drone shot of...").
      * On EACH numbered beat, "narration" ([VOICEOVER]) MUST be engaging, conversational, simple enough for a child, and explicitly announce the number transition (e.g., "Number one. The first...").
@@ -576,8 +594,8 @@ EXACT JSON SCHEMA:
       "badgeLabel": "THE HOOK",
       "stageTitle": "WAIT FOR NUMBER FOUR",
       "anchorPhrase": "five bizarre secrets",
-      "narration": "Octopuses hide five bizarre secrets... and number four breaks every ocean rule. Ready?",
-      "onScreenVisual": "Extreme close-up vertical shot of a glowing octopus shifting colors instantly over a sunlit coral reef.",
+      "narration": "Five Bizarre Octopus Secrets. Number four breaks every ocean rule. Ready?",
+      "onScreenVisual": "TITLE CARD pasted boldly front-center: 'Five Bizarre Octopus Secrets' FIRST as voiceover calls it out — then cut to: Extreme close-up vertical shot of a glowing octopus shifting colors instantly over a sunlit coral reef.",
       "onScreenText": "5 BIZARRE SECRETS",
       "searchQuery": "octopus color change reef",
       "fallbackQuery": "octopus underwater",
@@ -681,7 +699,7 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
             "chosen_topic": sample_topic,
             "title": "5 Ways Engineers Stop Rivers From Eroding Dams #shorts",
             "thumbnail_idea": "Huge turquoise river pouring over a glowing concrete dam — UNBREAKABLE DAM",
-            "hook_line": "Rushing rivers can chew through solid dams... wait until you see step four!",
+            "hook_line": "5 Ways Engineers Stop Rivers From Eroding Dams. Wait until you see step four!",
             "ending_takeaway": "Smart shapes calm rushing water way better than thick concrete alone.",
             "comment_prompt": "Which engineering step surprised you the most?",
             "loop_bridge": "And that is the exact reason rushing rivers can chew through solid dams.",
@@ -695,8 +713,8 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "badgeLabel": "THE HOOK",
                     "stageTitle": "WAIT FOR STEP FOUR",
                     "anchorPhrase": "chew through solid dams",
-                    "narration": "Rushing rivers can chew through solid dams... and step four solves it simply. Want to see how?",
-                    "onScreenVisual": "Wide dramatic vertical shot of rushing river water dropping straight over a tall concrete dam spillway.",
+                    "narration": "5 Ways Engineers Stop Rivers From Eroding Dams. How do they stop water from chewing through solid stone?",
+                    "onScreenVisual": "TITLE CARD pasted boldly front-center: '5 Ways Engineers Stop Rivers From Eroding Dams' FIRST as voiceover calls it out — then cut to: Wide dramatic vertical shot of rushing river water dropping straight over a tall concrete dam spillway.",
                     "onScreenText": "5 DAM SECRETS",
                     "statusStamp": "REAL",
                     "flowPrompt": "Wide view of clear river water flowing steadily over a tall sunlit concrete dam spillway.",

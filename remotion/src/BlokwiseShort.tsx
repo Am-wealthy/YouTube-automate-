@@ -558,6 +558,101 @@ const StatusStamp: React.FC<{
   );
 };
 
+const cleanDisplayTitle = (rawTitle: string): string =>
+  String(rawTitle || '')
+    .replace(/#\w+/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-|:—–]+|[\s\-|:—–]+$/g, '');
+
+const OpeningTitleCard: React.FC<{
+  title: string;
+  durationInFrames: number;
+  style: Required<ShortVisualStyle>;
+}> = ({title, durationInFrames, style}) => {
+  const frame = useCurrentFrame();
+  const {fps} = useVideoConfig();
+  const displayTitle = cleanDisplayTitle(title);
+  if (!displayTitle || frame >= durationInFrames) return null;
+
+  const pop = spring({
+    frame,
+    fps,
+    config: {damping: 16, stiffness: 220, mass: 0.7},
+  });
+  const fadeOut = interpolate(
+    frame,
+    [Math.max(1, durationInFrames - 10), durationInFrames],
+    [1, 0],
+    {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'},
+  );
+  const scale = interpolate(pop, [0, 1], [1.08, 1.0]);
+  const fontSize = displayTitle.length > 52 ? 64 : displayTitle.length > 36 ? 72 : 80;
+
+  return (
+    <AbsoluteFill
+      style={{
+        backgroundColor: 'rgba(5, 7, 13, 0.88)',
+        justifyContent: 'center',
+        alignItems: 'center',
+        padding: '0 72px',
+        opacity: fadeOut,
+        pointerEvents: 'none',
+        zIndex: 45,
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          maxWidth: 940,
+          transform: `scale(${scale.toFixed(4)})`,
+        }}
+      >
+        <div
+          style={{
+            fontFamily: "'Inter', 'Noto Sans', 'Helvetica Neue', Arial, sans-serif",
+            fontWeight: 800,
+            fontSize: 28,
+            letterSpacing: '0.24em',
+            textTransform: 'uppercase',
+            color: style.accentColor,
+            marginBottom: 24,
+            textShadow: '0 4px 16px rgba(0, 0, 0, 0.85)',
+          }}
+        >
+          TODAY&apos;S TOPIC
+        </div>
+        <div
+          style={{
+            width: 148,
+            height: 6,
+            borderRadius: 999,
+            backgroundColor: style.accentColor,
+            marginBottom: 34,
+            boxShadow: `0 0 24px ${style.accentColor}66`,
+          }}
+        />
+        <div
+          style={{
+            fontFamily: "'Inter', 'Noto Sans', 'Helvetica Neue', Arial, sans-serif",
+            fontWeight: 900,
+            fontSize,
+            lineHeight: 1.1,
+            letterSpacing: '-0.025em',
+            textAlign: 'center',
+            color: '#FFFFFF',
+            textShadow: '0 10px 34px rgba(0, 0, 0, 0.92), 0 4px 12px rgba(0, 0, 0, 0.9)',
+            wordBreak: 'break-word',
+          }}
+        >
+          {displayTitle}
+        </div>
+      </div>
+    </AbsoluteFill>
+  );
+};
+
 const SoloNumberCard: React.FC<{
   entryNumber: number;
   durationInFrames: number;
@@ -761,6 +856,7 @@ interface SequencedBeat {
 }
 
 export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
+  title = '',
   voiceUrl,
   musicUrl,
   visualStyle,
@@ -856,6 +952,22 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
           localProgress={localProgress}
           style={style}
         />
+      ) : null}
+
+      {/* Bold Clickable Title pasted front-center at 0:00 while voiceover calls it out */}
+      {sequencedBeats.length > 0 && cleanDisplayTitle(title) ? (
+        <Sequence
+          key="opening-title-card"
+          from={sequencedBeats[0].from}
+          durationInFrames={Math.min(82, Math.max(48, Math.round(sequencedBeats[0].durationFrames * 0.62)))}
+          name="Opening Title Card"
+        >
+          <OpeningTitleCard
+            title={title}
+            durationInFrames={Math.min(82, Math.max(48, Math.round(sequencedBeats[0].durationFrames * 0.62)))}
+            style={style}
+          />
+        </Sequence>
       ) : null}
 
       {/* Full-screen bold number reveal card FIRST (alone on screen before visuals/HUD/captions) */}
