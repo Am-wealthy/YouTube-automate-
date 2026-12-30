@@ -2,10 +2,10 @@
 """
 Anti-repeat topic engine for YouTube Shorts.
 
-Guarantees every Short covers a genuinely DIFFERENT topic AND rotates across
-12 completely distinct categories (wild animals, deep ocean, outer space,
-ancient history, human body, weird physics, lost cities, engineering,
-weather extremes, psychology/mind, inventions, bizarre Earth).
+Guarantees every Short covers a genuinely DIFFERENT topic AND randomly rotates
+across the exact 5 channel niches — ONE niche per video, never blended:
+Nature, Psychology, Earth, Animals, Mysteries.
+Every topic is grounded in newer/recent research or updated scientific findings.
 
 Persistence:
   - Reads used history from:
@@ -40,107 +40,81 @@ TOPIC_STOPWORDS: frozenset[str] = frozenset({
     "shorts", "short", "most", "more", "some", "many", "very", "never", "still", "even",
 })
 
+LEGACY_CATEGORY_TO_NICHE: dict[str, str] = {
+    "wild_animals": "Animals",
+    "deep_ocean": "Animals",
+    "psychology_mind": "Psychology",
+    "human_body": "Psychology",
+    "bizarre_earth": "Earth",
+    "weather_extremes": "Nature",
+    "lost_cities": "Mysteries",
+    "ancient_history": "Mysteries",
+    "nature/geology": "Earth",
+    "history": "Mysteries",
+    "science": "Earth",
+}
+
 SHORT_TOPIC_CATEGORIES: dict[str, tuple[str, ...]] = {
-    "wild_animals": (
-        "Why Octopuses Have Three Hearts And Blue Blood",
-        "How Peregrine Falcons Dive Faster Than A Race Car",
-        "Why Axolotls Can Regrow Their Own Brain And Limbs",
-        "How Archerfish Shoot Water Bullets To Knock Bugs Down",
-        "Why Honey Badgers Walk Away From Venomous Snake Bites",
+    "Nature": (
+        "How Underground Fungal Networks Redistribute Nutrients Across Living Forests",
+        "Why Coral Reefs Recover Faster When Reef Soundscapes Are Restored",
+        "How Deep Ocean Kelp Forests Lock Carbon Beneath Cold Coastal Currents",
+        "Why Bioluminescent Ocean Blooms Surge After Coastal Nutrient Upwelling",
+        "How Atmospheric Rivers Carry More Water Vapor Than Major Rivers",
+        "Why Older Rainforest Trees Anchor Moisture Cycles Far Inland",
     ),
-    "deep_ocean": (
-        "What Lives Near Boiling Volcanic Vents In Total Darkness",
-        "How The Immortal Jellyfish Resets Its Own Age Back To Zero",
-        "Why Sperm Whales Sleep Standing Straight Up In The Ocean",
-        "How Giant Squids Grow Eyes As Big As Dinner Plates",
-        "Why Deep Sea Anglerfish Glow Like Living Lanterns",
+    "Psychology": (
+        "How Sleep Quietly Replays And Strengthens New Motor Memories Overnight",
+        "Why Brief Screen Breaks Measurably Restore Sustained Attention In Working Adults",
+        "How Working Memory Drops When Phone Notifications Interrupt Focused Tasks",
+        "Why The Zeigarnik Effect Keeps Unfinished Tasks Active In Attention",
+        "How Slow Exhalations Increase Heart Rate Variability And Calm Stress",
+        "Why Memory Recall Shifts Subtle Details Each Time You Retell A Story",
     ),
-    "outer_space": (
-        "Why It Literally Rains Solid Diamonds On Neptune",
-        "How One Day On Venus Lasts Longer Than Its Entire Year",
-        "Why Astronauts Grow Two Inches Taller In Outer Space",
-        "How A Single Teaspoon Of Neutron Star Weighs Billions Of Tons",
-        "Why Footprints On The Moon Will Last Millions Of Years",
+    "Earth": (
+        "How Seismic Waves Reveal A Shifting Solid Core Inside Earth",
+        "Why Blood Falls Keeps Oxidizing Crimson Beneath Antarctic Glacier Ice",
+        "How Satellite Radar Detected Hidden Meltwater Lakes Under Greenland Ice",
+        "Why Slow-Slip Earthquakes Release Tectonic Stress Without Violent Shaking",
+        "How Deep Mantle Plumes Leave Chains Of Volcanic Islands Across Oceans",
+        "Why Thawing Arctic Permafrost Reshapes River Channels Each Summer",
     ),
-    "ancient_history": (
-        "How Ancient Romans Made Concrete That Heals Itself Underwater",
-        "Why Egypts Great Pyramid Was Once Pure Mirror-White",
-        "How The Incas Sent Messages Across Mountains Using Knotted Strings",
-        "Why Viking Navigators Used Crystal Sunstones In Thick Fog",
-        "How Ancient Greeks Built A Bronze Sky Computer Two Thousand Years Ago",
+    "Animals": (
+        "How Giant Pacific Octopuses Control Skin Patterns With Direct Nerve Wiring",
+        "Why Sperm Whales Coordinate Deep-Sea Dives Using Distinct Acoustic Codas",
+        "How Migrating Songbirds Read Earths Magnetic Field With Quantum Eye Proteins",
+        "Why Axolotls Rebuild Complex Limb Tissue Without Forming Thick Scars",
+        "How Deep-Sea Anglerfish Use Symbiotic Bacteria To Generate Cold Light",
+        "Why Honey Badgers Neutralize Lethal Snake Venom Through Receptor Mutations",
     ),
-    "human_body": (
-        "Why Your Stomach Acid Is Strong Enough To Dissolve Metal",
-        "How Your Eyes Actually Flip Every Image Upside Down",
-        "Why Human Bones Are Stronger Ounce For Ounce Than Steel",
-        "How Your Brain Deletes Memories While You Sleep Every Night",
-        "Why You Cannot Tickle Yourself No Matter How Hard You Try",
-    ),
-    "weird_physics": (
-        "Why Hot Water Sometimes Freezes Faster Than Cold Water",
-        "How Sound Waves Can Levitate Real Water Drops In Mid-Air",
-        "Why A Spinning Top Refuses To Fall Until It Slows Down",
-        "How Glass Can Drop On Concrete Yet Shatter From One Tiny Scratch",
-        "Why Space Is Completely Silent Even Next To Exploding Stars",
-    ),
-    "lost_cities": (
-        "How Engineers Moved An Entire Ancient Temple Above A Rising Lake",
-        "Why Petra Was Carved Straight Into Solid Rose-Red Desert Cliffs",
-        "How Derinkuyu Hid Twenty Thousand People Eighteen Floors Underground",
-        "Why Angkor Wat Was Swallowed By Jungle Roots For Centuries",
-        "How Nan Madol Was Built On Artificial Coral Islands In The Pacific",
-    ),
-    "engineering": (
-        "How Japan Built Skyscrapers That Bend Instead Of Breaking In Quakes",
-        "Why Airplane Windows Are Never Square And Always Rounded",
-        "How The Panama Canal Lifts Giant Cargo Ships Over A Mountain",
-        "Why Bridges Have Tiny Metal Teeth Cut Right Across The Road",
-        "How Submarines Crush Ocean Pressure Thousands Of Feet Down",
-    ),
-    "weather_extremes": (
-        "Why Lightning Is Five Times Hotter Than The Surface Of The Sun",
-        "How One Desert Lake Turns Pink Like Strawberry Milk Every Summer",
-        "Why Catatumbo Gets Nearly Three Hundred Lightning Storms A Year",
-        "How Hailstones Grow As Big As Grapefruits Inside Thunderclouds",
-        "Why Antarctica Is Technically The Driest Desert On Planet Earth",
-    ),
-    "psychology_mind": (
-        "Why Your Brain Hears Your Name Called In A Completely Empty Room",
-        "How One Song Gets Stuck Looping Inside Your Head For Hours",
-        "Why Time Feels Much Faster As You Get Older",
-        "How Deja Vu Tricks Your Brain Into Replaying The Present",
-        "Why People Instantly Mirror The Posture Of Friends They Trust",
-    ),
-    "inventions": (
-        "How Velcro Was Invented After A Dog Walk Full Of Sticky Burrs",
-        "Why The Microwave Oven Was Discovered By A Melted Chocolate Bar",
-        "How Post-It Notes Started As A Failed Super-Weak Glue Experiment",
-        "Why Bubbles On Bubble Wrap Were Originally Meant To Be Wallpaper",
-        "How Penicillin Was Saved Because One Scientist Left A Window Open",
-    ),
-    "bizarre_earth": (
-        "Why Some Ocean Beaches Suddenly Glow Electric Blue At Night",
-        "How Heavy Boulders Slide Across Death Valley Leaving Tracks Alone",
-        "Why Blood Falls In Antarctica Pours Bright Red Out Of White Ice",
-        "How One Crater In Turkmenistan Has Burned Nonstop For Fifty Years",
-        "Why Rainbows Look Like Full Circles When Seen From An Airplane",
+    "Mysteries": (
+        "How Laser LiDAR Revealed Hidden Settlement Grids Beneath Dense Maya Jungle",
+        "Why The Antikythera Mechanism Modeled Lunar Orbits With Precision Gears",
+        "How Modern Ice-Core Dating Narrowed The Mystery Of Derinkuyu Expansion",
+        "Why Scientists Re-Examined The Famous 1977 Wow Radio Signal Data",
+        "How New Imaging Unlocked Faint Astronomical Tables Inside Ancient Scrolls",
+        "Why Subsea Sonar Continues Mapping Unexplained Stone Ridges Near Nan Madol",
     ),
 }
 
 CATEGORY_LABELS: dict[str, str] = {
-    "wild_animals": "wild animals & surprising wildlife abilities",
-    "deep_ocean": "deep ocean creatures & underwater mysteries",
-    "outer_space": "planets, stars, space & astronaut facts",
-    "ancient_history": "ancient civilizations & forgotten engineering",
-    "human_body": "amazing human body & biology secrets",
-    "weird_physics": "mind-bending everyday physics experiments",
-    "lost_cities": "hidden ancient cities & underground worlds",
-    "engineering": "genius modern engineering & giant machines",
-    "weather_extremes": "extreme weather, lightning & rare climates",
-    "psychology_mind": "brain illusions, memory & everyday psychology",
-    "inventions": "accidental inventions that changed daily life",
-    "bizarre_earth": "rare natural phenomena & bizarre Earth places",
+    "Nature": "living ecosystems, plants, fungi, oceans, weather cycles, and recent ecological discoveries",
+    "Psychology": "human brain science, memory, attention, perception, sleep, and recent neuroscience/psychology research",
+    "Earth": "geology, tectonic plates, Earth's core, glaciers, volcanoes, and recent satellite/seismic discoveries",
+    "Animals": "animal biology, anatomy, adaptations, sensory systems, and recent wildlife/genomic discoveries",
+    "Mysteries": "documented unexplained phenomena, archaeological enigmas, and recent forensic/LiDAR/imaging evidence",
 }
+
+
+def _canonical_short_niche(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    for niche in SHORT_TOPIC_CATEGORIES:
+        if niche.lower() == low:
+            return niche
+    return LEGACY_CATEGORY_TO_NICHE.get(low, "")
 
 
 def _norm_tokens(text: str) -> set[str]:
@@ -253,32 +227,36 @@ def record_short_topic(
 
 
 def pick_next_category(entries: list[dict[str, Any]], rng: random.Random | None = None) -> str:
-    """Pick a category NOT used in the last 4 Shorts (preferring the least-used overall)."""
+    """Randomly pick ONE single niche from [Nature, Psychology, Earth, Animals, Mysteries],
+    avoiding the last 2 used niches so consecutive Shorts never repeat or blend categories."""
     all_cats = list(SHORT_TOPIC_CATEGORIES.keys())
-    recent_cats = [str(e.get("category") or "") for e in entries[-4:] if e.get("category")]
-    counts = {c: 0 for c in all_cats}
-    for e in entries:
-        c = str(e.get("category") or "")
-        if c in counts:
-            counts[c] += 1
+    recent_cats: list[str] = []
+    for e in reversed(entries):
+        canon = _canonical_short_niche(str(e.get("category") or ""))
+        if canon and canon not in recent_cats:
+            recent_cats.append(canon)
+        if len(recent_cats) >= 2:
+            break
     eligible = [c for c in all_cats if c not in recent_cats] or all_cats
-    min_count = min(counts[c] for c in eligible)
-    best = [c for c in eligible if counts[c] == min_count]
     chooser = rng or random.SystemRandom()
-    return chooser.choice(best)
+    return chooser.choice(eligible)
 
 
 def _generate_topic_with_ai(category: str, used_topics: list[str]) -> str:
-    """Ask Gemini (or Groq fallback) for one totally fresh, kid-clear, never-repeated Short topic."""
-    cat_desc = CATEGORY_LABELS.get(category, category.replace("_", " "))
+    """Ask Gemini (or Groq fallback) for ONE fresh, professionally framed topic inside a single niche
+    with a real recent discovery or updated scientific finding attached."""
+    canon = _canonical_short_niche(category) or "Earth"
+    cat_desc = CATEGORY_LABELS.get(canon, canon)
     avoid_list = "\n".join(f"- {t}" for t in used_topics[-60:]) or "- (none yet)"
-    prompt = f"""Invent ONE brand-new, ultra-interesting YouTube Short topic strictly inside this category:
-CATEGORY: {cat_desc}
+    prompt = f"""Invent ONE brand-new, authoritative documentary Short topic locked 100% inside this SINGLE niche:
+NICHE (LOCKED): {canon} — {cat_desc}
 
 STRICT RULES:
-- Return ONLY the single topic sentence (8 to 14 words max). No quotes, no numbering, no hashtags, no extra commentary.
-- Must be concrete, easy for a child to understand, visually rich (real stock videos exist), and spark instant curiosity.
-- Must be 100% DIFFERENT from every topic, animal, city, invention, or phenomenon listed below:
+- Return ONLY the single topic sentence (8 to 15 words max). No quotes, no numbering, no hashtags, no extra commentary.
+- Lock 100% inside {canon} — NEVER combine or blend it with the other niches (Nature, Psychology, Earth, Animals, Mysteries).
+- Attach a real NEW / RECENT scientific angle (e.g., newer research finding, satellite/LiDAR/sonar mapping, neuroimaging, DNA/isotope study, or updated field evidence) — never invent fake study years or fake claims.
+- Keep the tone professional, concrete, and visually filmable (real documentary footage exists).
+- Must be 100% DIFFERENT from every topic listed below:
 {avoid_list}"""
 
     gemini_key = os.getenv("GEMINI_API_KEY", "").strip()

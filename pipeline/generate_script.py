@@ -40,6 +40,7 @@ from longform_qa import (  # noqa: E402
     CHANNEL_NICHES,
     GENERIC_PLACEHOLDER_PATTERNS,
     build_niche_isolation_block,
+    canonicalize_niche,
     detect_primary_niche,
     extract_listicle_count,
     find_generic_placeholders,
@@ -53,6 +54,7 @@ from edge_tts_director import (  # noqa: E402
     DEFAULT_TTS_RATE,
     LONG_SCRIPT_STRUCTURE_RULES,
     PRIMARY_VOICE,
+    RECENT_KNOWLEDGE_PROFESSIONAL_RULES,
     call_groq_chat_completion,
     clean_display_title,
     ensure_hook_calls_out_title,
@@ -159,7 +161,8 @@ OUTLINE_SYSTEM_INSTRUCTION = """You are a senior documentary fact-checker and st
 Before ANY narration is written, lock a strict JSON outline of REAL, distinct, named world locations or subjects ALL strictly inside ONE single PRIMARY NICHE.
 
 RULES:
-- NICHE ISOLATION (CRITICAL): Every single entry MUST belong 100% to the locked `primary_niche` from [Animals | Nature/Geology | Psychology | History | Science]. NEVER mix categories (for example, if locked to Nature/Geology, pick geology/volcano/glacier/sinkhole/landform sites — NOT snake islands or animal trivia; if locked to Psychology, pick human brain/perception/bias studies — NOT volcanoes or animal metaphors).
+- NICHE ISOLATION (CRITICAL): Every single entry MUST belong 100% to the locked `primary_niche` from [Nature | Psychology | Earth | Animals | Mysteries]. NEVER mix or combine niches (for example, if locked to Earth, pick geology/volcano/glacier/core/tectonic subjects — NOT animal trivia or psychology; if locked to Psychology, pick human brain/memory/perception research — NOT volcanoes or animal metaphors).
+- RECENT KNOWLEDGE & PROFESSIONAL DEPTH: Attach a real, newer scientific finding, contemporary study, modern measurement, satellite/LiDAR/sonar survey, or updated consensus to each topic (never fabricate fake study dates, fake authors, or invented numbers).
 - Return exact count N entries when requested.
 - Every entry MUST have:
   - `id`: integer 1..N
@@ -174,7 +177,8 @@ RULES:
 
 Output valid JSON ONLY (no markdown fences, no commentary):
 {
-  "primary_niche": "Nature/Geology",
+  "primary_niche": "Earth",
+  "recent_knowledge": "1-sentence summary of the newer research/measurement framing this episode",
   "outline": [
     {
       "id": 1,
@@ -194,7 +198,8 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 
 === 1. CHANNEL IDENTITY & TONE ===
 - Format: Atmospheric, cinematic documentary videos (8-10 min long-form episodes).
-- SINGLE-NICHE ISOLATION (CRITICAL): Each video belongs to EXACTLY ONE locked primary niche from [Animals | Nature/Geology | Psychology | History | Science]. One video = one niche = one central premise. NEVER blend, stitch, or cross-reference other channel categories inside a script.
+- SINGLE-NICHE ISOLATION (CRITICAL): Each video belongs to EXACTLY ONE randomly chosen locked primary niche from [Nature | Psychology | Earth | Animals | Mysteries]. One video = one niche = one central premise. NEVER blend, stitch, or combine multiple niches in one script.
+- RECENT KNOWLEDGE & PROFESSIONAL EXPLANATION: Anchor every episode in real newer research, updated field measurements, satellite/LiDAR/sonar surveys, or contemporary studies (never invent fake study years or fake citations). Explain cause -> effect with calm, authoritative, journalistic precision.
 - Tone: Solemn, curious, calm, and suspenseful—like a late-night BBC/National Geographic documentary. Never loud, hypey, or clickbaity.
 - Voiceover target: Natural, warm storytelling ("en-US-AndrewMultilingualNeural" at "+0%" rate, "+0Hz" pitch). Write short, punchy natural spoken sentences (6-12 words max) with NO brackets, parentheses, asterisks, speaker tags, or stage cues.
 - BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
@@ -240,7 +245,8 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 
 Return ONLY valid JSON matching this schema (no markdown fences, no trailing commas, no commentary):
 {
-  "primary_niche": "Nature/Geology",
+  "primary_niche": "Earth",
+  "recent_knowledge": "1-sentence summary of the newer scientific finding, survey, or modern consensus anchored in this episode",
   "chosen_topic": "Exact single topic in 1 line",
   "title": "Clickable calm documentary title (max 65 chars)",
   "thumbnail_idea": "Simple high-contrast visual concept",
@@ -1188,12 +1194,16 @@ def normalize_script(
     ending_takeaway = scrub_banned_fillers(str(raw.get("ending_takeaway") or "")).strip()[:200]
     comment_prompt = scrub_banned_fillers(str(raw.get("comment_prompt") or "")).strip()[:180]
 
-    locked_niche = primary_niche if (primary_niche in CHANNEL_NICHES) else str(raw.get("primary_niche") or "").strip()
+    locked_niche = canonicalize_niche(primary_niche) or canonicalize_niche(str(raw.get("primary_niche") or ""))
     if locked_niche not in CHANNEL_NICHES:
         locked_niche = detect_primary_niche(chosen_topic or title or topic)
+    recent_knowledge = scrub_banned_fillers(
+        str(raw.get("recent_knowledge") or raw.get("recent_knowledge_anchor") or "")
+    ).strip()[:280]
 
     return {
         "primary_niche": locked_niche,
+        "recent_knowledge": recent_knowledge,
         "chosen_topic": chosen_topic,
         "title": title,
         "video_title": title,  # backward compatibility
@@ -1242,17 +1252,23 @@ def load_recent_niches(niche_history_path: Path) -> list[str]:
     try:
         data = json.loads(niche_history_path.read_text(encoding="utf-8"))
         if isinstance(data, list):
-            return [str(item).strip() for item in data if str(item).strip() in CHANNEL_NICHES]
+            out: list[str] = []
+            for item in data:
+                canon = canonicalize_niche(str(item))
+                if canon:
+                    out.append(canon)
+            return out
     except Exception:
         return []
     return []
 
 
 def save_recent_niche(niche_history_path: Path, niche: str, max_items: int = 20) -> None:
-    if niche not in CHANNEL_NICHES:
+    canon = canonicalize_niche(niche)
+    if not canon:
         return
     recent = load_recent_niches(niche_history_path)
-    recent.append(niche)
+    recent.append(canon)
     recent = recent[-max_items:]
     niche_history_path.parent.mkdir(parents=True, exist_ok=True)
     niche_history_path.write_text(json.dumps(recent, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -1483,10 +1499,10 @@ def generate_outline(
 
 
 CHAPTER_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director writing ONE compact chapter JSON object for Edge-TTS + FFmpeg documentary assembly (solemn late-night BBC/NatGeo documentary tone).
-CORE RETENTION & NICHE ISOLATION RULES (DO NOT SKIP ANY):
-- NICHE ISOLATION (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Animals | Nature/Geology | Psychology | History | Science]. One video = one niche = one central premise. NEVER blend unrelated animal trivia, geology tangents, psychology jargon, or history detours.
+CORE RETENTION, RECENT KNOWLEDGE & NICHE ISOLATION RULES (DO NOT SKIP ANY):
+- NICHE ISOLATION (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Nature | Psychology | Earth | Animals | Mysteries]. One video = one niche = one central premise. NEVER blend or combine niches.
+- RECENT KNOWLEDGE & PROFESSIONAL EXPLANATION: Incorporate a concrete newer finding, modern measurement, or contemporary research consensus (never invent fake citations/dates) and explain cause -> effect calmly and professionally.
 - Lock onto the single chosen topic from first word to last — NEVER drift, ramble, or repeat points in circles.
-- Explain every idea so simply and clearly that even a child can understand it, while giving real useful value.
 - Every single sentence must add NEW information tied directly to the topic — ZERO fluff, filler, or vague intros.
 - Use Curiosity Gap (Open Loops): tease a payoff early (e.g., "The third one is the most surprising" or "And the reason why happens at the very end").
 - Change the visual or camera action every 3 to 5 seconds so every beat matches its exact spoken words.
@@ -1526,10 +1542,11 @@ Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no comm
 }"""
 
 META_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director for a solemn documentary channel (Edge-TTS at "+0%" rate, "+0Hz" pitch using "en-US-AndrewMultilingualNeural").
-CORE RETENTION & NICHE ISOLATION RULES:
-- NICHE ISOLATION (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Animals | Nature/Geology | Psychology | History | Science]. One video = one niche = one central premise. NEVER blend unrelated channel categories in title, hook, description, or hashtags.
+CORE RETENTION, RECENT KNOWLEDGE & NICHE ISOLATION RULES:
+- NICHE ISOLATION (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Nature | Psychology | Earth | Animals | Mysteries]. One video = one niche = one central premise. NEVER blend or combine niches in title, hook, description, or hashtags.
+- RECENT KNOWLEDGE & PROFESSIONAL EXPLANATION: Anchor the premise in newer verified knowledge or modern research methods (no fake dates/citations) and present it with calm, authoritative clarity.
 - Lock onto the single chosen topic from first word to last (zero drift, fluff, or rambling).
-- Explain simply enough for a child while delivering real value. Every sentence adds new info.
+- Every sentence adds new evidence or explanation.
 - Write a punchy 5-SECOND HOOK: paste the Clickable Title boldly front-center at 0:00 as Beat 1's voiceover calls out that title FIRST, immediately followed by a compelling question or Curiosity Gap tease (e.g., "The third one is the most surprising").
 - Use short 6-12 word sentences, ellipses "..." before big reveals, periods instead of commas for crisp breath breaks, spell out tricky numbers.
 - Provide `thumbnail_idea` (simple high-contrast visual concept), `thumbnail_text` (2-3 bold words), `ending_takeaway` (1-sentence main takeaway), `comment_prompt` (1 easy question), and `hashtags` (3-5 exact topic hashtags).
@@ -2153,6 +2170,7 @@ def generate_script(
     base_prompt = (
         f"Topic / Niche Input: {topic_or_niche}\n"
         f"{niche_lock}\n"
+        f"{RECENT_KNOWLEDGE_PROFESSIONAL_RULES}\n"
         f"LOCKED OUTLINE ({len(outline)} entries — MUST match count exactly and use every `proper_name` explicitly):\n"
         f"{outline_json_str}\n\n"
         f"Target duration: {target_minutes} minutes (~{target_words} spoken words across 3-4 `hook_beats` + ~{target_beats} fast 2-4.5 second `beats`, ~5-10 spoken words per beat).\n"
@@ -2362,6 +2380,7 @@ def generate_script(
                                     topic=topic_or_niche,
                                     outline=outline,
                                     expected_count=expected_count,
+                                    primary_niche=locked_niche,
                                 )
                                 expanded_any = True
                                 round_changed = True
@@ -2376,7 +2395,13 @@ def generate_script(
                 if not round_changed:
                     break
                 _repair_generic_placeholders(script)
-                validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
+                validation = validate_script_against_outline(
+                    script,
+                    outline=outline,
+                    expected_count=expected_count,
+                    primary_niche=locked_niche,
+                    topic=topic_or_niche,
+                )
                 if validation["valid"]:
                     break
                 short_sections = _find_short_sections(validation)

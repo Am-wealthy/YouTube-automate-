@@ -53,6 +53,7 @@ from edge_tts_director import (  # noqa: E402
     HUMAN_PACING_RULES,
     MAX_SENTENCE_GUARD_WORDS,
     PRIMARY_VOICE,
+    RECENT_KNOWLEDGE_PROFESSIONAL_RULES,
     SHORT_ARC_STAGES,
     SHORT_SCRIPT_STRUCTURE_RULES,
     SHORT_STAGE_BADGES,
@@ -88,6 +89,7 @@ from short_topic_engine import (  # noqa: E402
 from longform_qa import (  # noqa: E402
     CHANNEL_NICHES,
     build_niche_isolation_block,
+    canonicalize_niche,
     detect_primary_niche,
 )
 
@@ -306,17 +308,22 @@ def _normalize_forbidden_domains(raw_val: Any, domain: str) -> list[str]:
     return out[:10]
 
 
-def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dict[str, Any]:
+def normalize_plan(
+    raw_data: dict[str, Any],
+    topic: str,
+    media_dir: Path,
+    primary_niche: str | None = None,
+) -> dict[str, Any]:
     raw_title = str(raw_data.get("title") or topic).strip()
     if "#shorts" not in raw_title.lower():
         raw_title = f"{raw_title[:88].rstrip()} #shorts"
     title = raw_title[:100]
 
     chosen_topic_str = clean_spoken_text(raw_data.get("chosen_topic") or raw_data.get("chosenTopic") or topic)[:140]
-    raw_niche = str(raw_data.get("primary_niche") or raw_data.get("primaryNiche") or "").strip()
-    primary_niche = raw_niche if raw_niche in CHANNEL_NICHES else detect_primary_niche(chosen_topic_str or topic)
+    raw_niche = str(primary_niche or raw_data.get("primary_niche") or raw_data.get("primaryNiche") or "").strip()
+    locked_niche = canonicalize_niche(raw_niche) or detect_primary_niche(chosen_topic_str or topic)
     raw_domain = str(raw_data.get("domain") or "").strip().lower()
-    domain = re.sub(r"[^a-z0-9_]+", "_", raw_domain).strip("_") if raw_domain else infer_short_domain(chosen_topic_str or topic, primary_niche)
+    domain = re.sub(r"[^a-z0-9_]+", "_", raw_domain).strip("_") if raw_domain else infer_short_domain(chosen_topic_str or topic, locked_niche)
     required_entity = clean_spoken_text(
         raw_data.get("required_entity") or raw_data.get("main_subject") or raw_data.get("mainSubject") or ""
     )[:60]
@@ -518,7 +525,8 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
         beats[-1]["anchorPhrase"] = " ".join(tail_words[: min(3, len(tail_words))])
 
     return {
-        "primaryNiche": primary_niche,
+        "primaryNiche": locked_niche,
+        "recentKnowledge": clean_spoken_text(raw_data.get("recent_knowledge") or raw_data.get("recentKnowledge") or "")[:240],
         "domain": domain,
         "required_entity": required_entity,
         "mainSubject": required_entity,
@@ -555,6 +563,7 @@ def generate_script_with_gemini(
     topic: str,
     media_dir: Path,
     story_angle: dict[str, str] | None = None,
+    primary_niche: str | None = None,
 ) -> dict[str, Any]:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -579,17 +588,19 @@ def generate_script_with_gemini(
             f"- {story_angle['instruction']}\n"
         )
 
-    primary_niche = detect_primary_niche(topic)
-    niche_lock = build_niche_isolation_block(primary_niche, topic)
+    locked_niche = canonicalize_niche(primary_niche) or detect_primary_niche(topic)
+    niche_lock = build_niche_isolation_block(locked_niche, topic)
 
-    prompt_domain = infer_short_domain(topic, primary_niche)
+    prompt_domain = infer_short_domain(topic, locked_niche)
     prompt_forbidden = default_forbidden_domains(prompt_domain)
 
-    prompt = f"""You are a senior short-form documentary writer and visual director locked strictly inside ONE niche: {primary_niche} (domain: {prompt_domain}).
+    prompt = f"""You are a senior short-form documentary writer and visual director locked strictly inside ONE niche from [Nature | Psychology | Earth | Animals | Mysteries]: {locked_niche} (domain: {prompt_domain}).
 Produce a cohesive 45–60 second vertical documentary script that builds real authority—never a rushed, disconnected trivia list—about:
 "{topic}"
 {angle_block}
 {niche_lock}
+
+{RECENT_KNOWLEDGE_PROFESSIONAL_RULES}
 
 {HUMAN_PACING_RULES}
 
@@ -684,7 +695,7 @@ EXACT JSON SCHEMA:
                 )
                 raw = strip_json_fences(getattr(resp, "text", "") or "")
                 parsed = json.loads(raw)
-                return normalize_plan(parsed, topic, media_dir)
+                return normalize_plan(parsed, topic, media_dir, primary_niche=locked_niche)
             except Exception as exc:
                 gemini_err = exc
                 log(f"  Gemini attempt failed ({model_name}): {str(exc)[:200]}")
@@ -708,7 +719,7 @@ EXACT JSON SCHEMA:
             )
             log(f"  Groq fallback succeeded using model '{used_model}'.")
             parsed = json.loads(strip_json_fences(raw_groq))
-            return normalize_plan(parsed, topic, media_dir)
+            return normalize_plan(parsed, topic, media_dir, primary_niche=locked_niche)
         except Exception as exc:
             groq_err = exc
             log(f"  Groq fallback failed: {str(exc)[:260]}")
@@ -1521,13 +1532,19 @@ def main() -> int:
         f"thumb={style_bundle['thumbnail']['id']} ({style_bundle['thumbnail']['kicker']}), "
         f"angle={style_bundle['storyAngle']['id']}, voice={chosen_voice} ({chosen_rate}/{chosen_pitch})"
     )
+    chosen_niche = canonicalize_niche(topic_category)
     plan = (
         build_sample_plan(topic, media_dir)
         if args.sample
-        else generate_script_with_gemini(topic, media_dir, story_angle=style_bundle["storyAngle"])
+        else generate_script_with_gemini(
+            topic,
+            media_dir,
+            story_angle=style_bundle["storyAngle"],
+            primary_niche=chosen_niche or None,
+        )
     )
     if not args.sample:
-        record_short_topic(topic, category=topic_category, title=plan["title"])
+        record_short_topic(topic, category=plan.get("primaryNiche") or topic_category, title=plan["title"])
 
     log("Synthesizing SFX pack & topic-matched music bed...")
     synthesize_sfx_pack(out_dir / "public" / "sfx")
@@ -1611,6 +1628,7 @@ def main() -> int:
 
     manifest = {
         "primaryNiche": plan.get("primaryNiche", ""),
+        "recentKnowledge": plan.get("recentKnowledge", ""),
         "domain": plan.get("domain", ""),
         "required_entity": plan.get("required_entity", plan.get("mainSubject", "")),
         "mainSubject": plan.get("mainSubject", plan.get("required_entity", "")),

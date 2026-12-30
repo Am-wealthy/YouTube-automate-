@@ -98,7 +98,13 @@ CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICT
 8. For Short-Form: ensure the final spoken sentence ends on a COMPLETE, satisfying payoff line. NEVER append or repeat the opening hook sentence at the end of the script, and NEVER cut off mid-sentence.
 9. Close with a 1-sentence main takeaway ending on a complete payoff AND 1 simple question to spark comments.
 10. Include 3 to 5 specific hashtags matching the exact topic.
-11. NICHE ISOLATION (CRITICAL): One video = one niche ([Animals | Nature/Geology | Psychology | History | Science]) = one central premise. Lock 100% of the script inside the single primary niche — NEVER blend unrelated animal trivia, geology tangents, psychology jargon, history detours, or other channel categories."""
+11. NICHE ISOLATION (CRITICAL): One video = one niche ([Nature | Psychology | Earth | Animals | Mysteries]) = one central premise. Lock 100% of the script inside the single randomly chosen primary niche — NEVER blend or combine multiple niches in one video."""
+
+RECENT_KNOWLEDGE_PROFESSIONAL_RULES = """### RECENT KNOWLEDGE & PROFESSIONAL EXPLANATION RULES (REQUIRED FOR EVERY VIDEO):
+1. Attach REAL recent knowledge to every topic: anchor the video in at least one newer scientific finding, contemporary study, modern measurement, updated field survey (e.g., satellite, LiDAR, deep-sea sonar, neuroimaging, DNA/isotope analysis), or current expert consensus — clearly contrast what people used to assume with what newer evidence shows.
+2. NEVER fabricate fake study years, fake universities, fake author names, or invented statistics. When an exact date or citation is not verified, describe the modern research finding and method accurately without inventing specifics.
+3. Explain professionally: use calm, clear, authoritative documentary language with precise cause -> effect logic (no hype, no slang, no exaggerated clickbait claims, no filler adjectives).
+4. Clarify real boundaries: distinguish established evidence from what scientists or investigators still actively debate or cannot yet measure."""
 
 SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT-FORM DOCUMENTARY STRUCTURE (45–60 SECONDS, 4–5 CONNECTED BEATS — NO ROBOTIC "NUMBER 1, 2, 3" CARDS):
 After the Clickable Title card display and spoken callout:
@@ -1268,6 +1274,8 @@ DOMAIN_FORBIDDEN_DEFAULTS: dict[str, tuple[str, ...]] = {
     "paleontology": ("modern_cars", "smartphones", "city", "space"),
     "meteorology": ("marine_biology", "land_mammals", "food", "fashion"),
     "microbiology": ("space", "planets", "land_mammals", "city"),
+    "mysteries": ("food", "fashion", "smartphones", "modern_cars"),
+    "nature": ("space", "planets", "city", "modern_cars"),
 }
 
 DOMAIN_FORBIDDEN_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -1315,13 +1323,15 @@ def infer_short_domain(topic: str, niche: str = "") -> str:
     n_low = str(niche or "").lower()
     if "animal" in n_low:
         return "terrestrial_wildlife"
-    if "geo" in n_low or "nature" in n_low:
+    if "earth" in n_low or "geo" in n_low:
         return "geology"
+    if "nature" in n_low:
+        return "botany"
     if "psych" in n_low:
         return "psychology"
-    if "hist" in n_low:
-        return "ancient_history"
-    return "physics"
+    if "myster" in n_low or "hist" in n_low:
+        return "mysteries"
+    return "geology"
 
 
 def default_forbidden_domains(domain: str) -> list[str]:
