@@ -53,6 +53,7 @@ from edge_tts_director import (  # noqa: E402
     HUMAN_PACING_RULES,
     MAX_SENTENCE_GUARD_WORDS,
     PRIMARY_VOICE,
+    SHORT_SCRIPT_STRUCTURE_RULES,
     SHORT_VOICE as DIRECTOR_SHORT_VOICE,
     TARGET_LOUDNORM_FILTER,
     build_voice_candidate_chain,
@@ -60,6 +61,8 @@ from edge_tts_director import (  # noqa: E402
     clamp_word_timings,
     ensure_spoken_number_lead,
     format_human_tts_narration,
+    format_structured_short_script,
+    infer_item_label,
     master_video_audio_loudnorm,
     split_short_sentences_guard,
     stitch_audio_48k_stereo,
@@ -284,12 +287,56 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
     clip_map = discover_flow_clips(media_dir)
     beats: list[dict[str, Any]] = []
 
+    # First pass: determine explicit/detected entry numbers and normalize them to strict ascending 1, 2, 3, ...
+    detected_nums: list[int] = []
+    has_explicit_flags: list[bool] = []
+    for raw_b in raw_beats[:MAX_BEATS]:
+        if not isinstance(raw_b, dict):
+            continue
+        narr_peek = format_human_tts_narration(clean_spoken_text(raw_b.get("narration") or ""))
+        if not narr_peek:
+            continue
+        b_label_peek = clean_spoken_text(raw_b.get("badgeLabel") or raw_b.get("badge_label") or "").upper()[:18]
+        has_exp = ("entryNumber" in raw_b) or ("entry_number" in raw_b)
+        raw_en = raw_b.get("entryNumber") if "entryNumber" in raw_b else raw_b.get("entry_number")
+        en_val = 0
+        if raw_en not in (None, ""):
+            try:
+                en_val = max(0, min(20, int(raw_en)))
+            except (TypeError, ValueError):
+                en_val = 0
+        is_bookend = any(k in b_label_peek for k in ("HOOK", "INTRO", "TAKEAWAY", "ENDING", "OUTRO", "LOOP", "CTA"))
+        if not has_exp and en_val == 0 and not is_bookend:
+            m_nb = re.search(
+                r"(?:^|\b)(?:#|NUMBER\s+|NO\.?\s*|PLACE\s+|ITEM\s+|STOP\s+|WONDER\s+|TOP\s+|FACT\s+|CLUE\s+|SECRET\s+)(\d{1,2})\b",
+                f"{b_label_peek} {narr_peek[:45].upper()}",
+            )
+            if m_nb:
+                en_val = max(0, min(20, int(m_nb.group(1))))
+        detected_nums.append(en_val)
+        has_explicit_flags.append(has_exp)
+
+    seq_nums: list[int] = []
+    seq_counter = 0
+    for en_val in detected_nums:
+        if en_val >= 1:
+            seq_counter += 1
+            seq_nums.append(seq_counter)
+        else:
+            seq_nums.append(0)
+
+    valid_idx = 0
     for idx, b in enumerate(raw_beats[:MAX_BEATS], start=1):
         if not isinstance(b, dict):
             continue
         narration = format_human_tts_narration(clean_spoken_text(b.get("narration") or ""))
         if not narration:
             continue
+
+        entry_num = seq_nums[valid_idx]
+        orig_entry_num = detected_nums[valid_idx]
+        has_explicit_entry_num = has_explicit_flags[valid_idx]
+        valid_idx += 1
 
         anchor = clean_spoken_text(b.get("anchorPhrase") or b.get("anchor_phrase") or "")
         if not anchor or anchor.lower() not in narration.lower():
@@ -307,7 +354,9 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
 
         badge_label = clean_spoken_text(b.get("badgeLabel") or b.get("badge_label") or "").upper()[:18]
         if not badge_label:
-            badge_label = f"FACT {attempt_num}"
+            badge_label = f"NUMBER {entry_num}" if entry_num >= 1 else f"FACT {attempt_num}"
+        elif entry_num >= 1 and entry_num != orig_entry_num and re.match(r"^(?:NUMBER|#)\s*\d+$", badge_label, flags=re.IGNORECASE):
+            badge_label = f"NUMBER {entry_num}"
 
         stamp = clean_spoken_text(b.get("statusStamp") or "").upper()[:14]
         sfx_raw = str(b.get("sfx") or b.get("sfxTag") or "whoosh").strip().lower()
@@ -343,29 +392,40 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
         if media_pref not in ("video", "image", "ai"):
             media_pref = "video"
 
-        raw_entry_num = b.get("entryNumber") or b.get("entry_number")
-        entry_num = 0
-        if raw_entry_num not in (None, "", 0, "0"):
-            try:
-                entry_num = max(0, min(20, int(raw_entry_num)))
-            except (TypeError, ValueError):
-                entry_num = 0
-        if entry_num == 0:
-            m_num_badge = re.search(r"(?:^|\b)(?:#|NUMBER\s+|NO\.?\s*|PLACE\s+|ITEM\s+|STOP\s+|WONDER\s+|TOP\s+|FACT\s+|CLUE\s+|SECRET\s+)(\d{1,2})\b", f"{badge_label} {narration[:45].upper()}")
-            if m_num_badge:
-                entry_num = max(0, min(20, int(m_num_badge.group(1))))
         if entry_num >= 1 and (idx == 1 or entry_num != (beats[-1].get("entryNumber") if beats else 0)):
-            item_lbl = "place" if any(k in topic.lower() for k in ("place", "city", "island", "country", "destination", "wonder", "travel")) else "one"
+            item_lbl = infer_item_label(topic)
             narration = ensure_spoken_number_lead(narration, entry_num, item_label=item_lbl)
+
+        on_screen_visual = clean_spoken_text(b.get("onScreenVisual") or b.get("on_screen_visual") or "")[:280]
+        if entry_num >= 1 and orig_entry_num != entry_num and on_screen_visual:
+            on_screen_visual = re.sub(
+                r"\bBOLD\s+NUMBER\s+\d+\b",
+                f"BOLD NUMBER {entry_num}",
+                on_screen_visual,
+                flags=re.IGNORECASE,
+            )
+        if not on_screen_visual:
+            vis_core = ai_prompt or search_query or flow_prompt or stage_title
+            on_screen_visual = (
+                f"BOLD NUMBER {entry_num} pops up alone on screen FIRST — then cut to: {vis_core}"
+                if entry_num >= 1
+                else vis_core
+            )[:280]
+        on_screen_text = clean_spoken_text(b.get("onScreenText") or b.get("on_screen_text") or "")[:40]
+        if not on_screen_text:
+            on_screen_text = stage_title
+        music_cue = clean_spoken_text(b.get("musicCue") or b.get("music_cue") or "")[:90]
 
         entry: dict[str, Any] = {
             "id": idx,
-            "durationSec": round(_clamp_float(b.get("durationSec"), 3.2, 10.5, 6.0), 2),
+            "durationSec": round(_clamp_float(b.get("durationSec"), 3.2, 10.5, 5.0), 2),
             "attemptNumber": attempt_num,
             "badgeLabel": badge_label,
             "stageTitle": stage_title,
             "anchorPhrase": anchor,
             "narration": narration,
+            "onScreenVisual": on_screen_visual,
+            "onScreenText": on_screen_text,
             "mediaType": media_type,
             "mediaUrl": media_url,
             "mediaSource": media_source,
@@ -376,10 +436,15 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
             "flowPrompt": flow_prompt,
             "cameraMotion": camera_motion,
             "overlay": overlay,
+            "sfxTag": sfx_tag,
             "sfxUrl": "" if sfx_tag == "none" else _resolve_preferred_sfx_url(sfx_tag),
         }
+        if music_cue:
+            entry["musicCue"] = music_cue
         if entry_num >= 1:
             entry["entryNumber"] = entry_num
+        elif has_explicit_entry_num:
+            entry["entryNumber"] = 0
         if stamp:
             entry["statusStamp"] = stamp
         if callouts:
@@ -402,6 +467,7 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
     return {
         "title": title,
         "chosenTopic": clean_spoken_text(raw_data.get("chosen_topic") or raw_data.get("chosenTopic") or topic)[:140],
+        "thumbnailIdea": clean_spoken_text(raw_data.get("thumbnail_idea") or raw_data.get("thumbnailIdea") or "")[:180],
         "hookLine": clean_spoken_text(raw_data.get("hook_line") or raw_data.get("hookLine") or (beats[0]["narration"] if beats else ""))[:180],
         "endingTakeaway": clean_spoken_text(raw_data.get("ending_takeaway") or raw_data.get("endingTakeaway") or "")[:180],
         "commentPrompt": clean_spoken_text(raw_data.get("comment_prompt") or raw_data.get("commentPrompt") or "")[:160],
@@ -463,35 +529,40 @@ Write ONE ultra-gripping, high-retention vertical Short about:
 
 {CORE_RETENTION_RULES}
 
+{SHORT_SCRIPT_STRUCTURE_RULES}
+
 STRICT RULES:
 1. Return ONLY valid JSON (no markdown fences, no commentary).
-2. Produce EXACTLY 6 fast-paced beats (3 to 5 seconds each — change visual or camera action every 3–5 seconds!) that build curiosity until the final twist/payoff.
-3. Lock onto the single chosen topic from the first word to the last. Never drift, ramble, or repeat points. Explain simply enough for a child while delivering real value. Every sentence adds NEW information.
-4. Total spoken duration MUST be between 30 and 48 seconds (~85 to 120 spoken words total; 14-20 words per beat using short 6-12 word sentences and "..." pauses).
-5. Beat 1 is the 3-SECOND HOOK: 1 punchy sentence delivering the title's promise + strongest visual right away.
-6. Tease a Curiosity Gap (Open Loop) early (e.g., "The third one is the most surprising" or "And the reason why happens at the very end").
-7. Beat 6 delivers the 1-sentence takeaway + smooth loop bridge that flows naturally BACK into Beat 1's opening hook, plus 1 simple comment question.
-8. "anchorPhrase" MUST be an exact 2-4 word substring copied from that beat's narration.
-9. "badgeLabel" MUST be a short natural label matching the story type (e.g. "FACT 1", "CLUE 2", "SECRET 3", "STAGE 4", or "ATTEMPT 1" only for engineering attempts).
-10. "stageTitle" MUST be 2-4 punchy uppercase words (e.g. "THREE BEATING HEARTS", "BURIED IN ASH").
-11. "searchQuery" MUST be a literal, concrete 2-5 word stock-video search query naming the exact physical subject shown on screen (e.g. "octopus underwater swimming", "mount vesuvius volcano ruins", "lion chasing savanna"). Never use abstract words.
-12. "fallbackQuery" MUST be a simpler 2-3 word backup query (e.g. "octopus ocean", "ancient ruins").
-13. "mediaPreference" MUST be "video" for real-world animals/nature/places/science, "image" for specific historical photos/artifacts/NASA space shots, or "ai" ONLY for impossible/unseen scenes (ancient cities alive, deep-sea mysteries, microscopic views).
-14. "aiPrompt" MUST describe ONE dynamic, action-oriented vertical 9:16 documentary scene (camera angle, lighting, mid-action motion, zero text).
-15. "cameraMotion" MUST be one of: "zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense".
-16. "overlay" MUST be one of: "embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none".
-17. "flowPrompt": 1 short, policy-safe single-action visual prompt (never use crash, explode, slam, smash, destroy, collapse, violent, fire, burn, kill, blood).
-18. "statusStamp" (optional, use on 2-4 beats): 1 short uppercase word (e.g. "SHOCKING", "RARE", "REAL", "HIDDEN", "PROVEN", "SOLVED", "CRACKS", "HOLDS").
-19. "callouts" (optional, include on 0-2 beats): array with 1 object {{"x": 0.5, "y": 0.48, "radius": 0.085}} (normalized 0..1 coordinates).
-20. "sfx" MUST be one of: "whoosh", "boom_impact", "roar_growl", "wind_ambience", "none".
-21. Include "chosen_topic", "hook_line", "ending_takeaway", "comment_prompt", "loop_bridge", and "hashtags" (3 to 5 specific topic hashtags).
-22. NUMBERED LIST / MULTI-ITEM RULE: Whenever the topic compares or lists multiple places, facts, animals, or steps (e.g., "Most Beautiful Places"), number them boldly in sequence (1, 2, 3, ...), include `"entryNumber": integer` on the beat introducing each new item, and clearly announce each transition in the narration (e.g., "Number one. The first place...", "Number two. The second place..."). On non-list beats, set `"entryNumber": 0` or omit it.
+2. Produce EXACTLY 7 fast-paced beats (3 to 5 seconds each — change visual or camera action every 3–5 seconds!) strictly in this editing order:
+   - Beat 1 (THE HOOK): State the topic clearly + immediately follow with a compelling question or intriguing Curiosity Gap open loop (e.g., "Number four is the most surprising."). Set "entryNumber": 0, "badgeLabel": "THE HOOK".
+   - Beats 2, 3, 4, 5, 6 (NUMBERED COUNTDOWN): Present 5 crisp, sequential points numbered 1, 2, 3, 4, 5 ("entryNumber": 1..5, "badgeLabel": "NUMBER 1".."NUMBER 5").
+     * On EACH numbered beat, "onScreenVisual" MUST state the BOLD NUMBER pop-up FIRST followed by the exact image/video clip needed (e.g., "BOLD NUMBER 1 — Aerial drone shot of...").
+     * On EACH numbered beat, "narration" ([VOICEOVER]) MUST be engaging, conversational, simple enough for a child, and explicitly announce the number transition (e.g., "Number one. The first...").
+   - Beat 7 (ENDING & ENGAGEMENT QUESTION): Deliver a 1-sentence takeaway whose final line loops smoothly back into Beat 1's opening hook, plus 1 simple comment question. Set "entryNumber": 0, "badgeLabel": "TAKEAWAY".
+3. Lock onto the single chosen topic from the first word to the last. Never drift, ramble, or repeat points in circles. Every sentence adds NEW information directly tied to the topic. Delete all fluff, filler, and vague intros.
+4. Total spoken duration MUST be between 32 and 52 seconds (~85 to 125 spoken words total; ~11–18 words per beat using short 6–12 word sentences and "..." dramatic pauses).
+5. "anchorPhrase" MUST be an exact 2-4 word substring copied from that beat's narration.
+6. "stageTitle" MUST be 2-4 punchy uppercase words (e.g. "THREE BEATING HEARTS", "BURIED IN ASH").
+7. "onScreenText" MUST be 2-4 bold uppercase highlight words to reinforce the spoken point.
+8. "searchQuery" MUST be a literal, concrete 2-5 word stock-video search query naming the exact physical subject shown on screen (e.g. "octopus underwater swimming", "mount vesuvius volcano ruins", "lion chasing savanna"). Never use abstract words.
+9. "fallbackQuery" MUST be a simpler 2-3 word backup query (e.g. "octopus ocean", "ancient ruins").
+10. "mediaPreference" MUST be "video" for real-world animals/nature/places/science, "image" for specific historical photos/artifacts/NASA space shots, or "ai" ONLY for impossible/unseen scenes (ancient cities alive, deep-sea mysteries, microscopic views).
+11. "aiPrompt" MUST describe ONE dynamic, action-oriented vertical 9:16 documentary scene (camera angle, lighting, mid-action motion, zero text).
+12. "cameraMotion" MUST be one of: "zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense".
+13. "overlay" MUST be one of: "embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none".
+14. "flowPrompt": 1 short, policy-safe single-action visual prompt (never use crash, explode, slam, smash, destroy, collapse, violent, fire, burn, kill, blood).
+15. "statusStamp" (optional, use on 2-4 beats): 1 short uppercase word (e.g. "SHOCKING", "RARE", "REAL", "HIDDEN", "PROVEN", "SOLVED", "CRACKS", "HOLDS").
+16. "callouts" (optional, include on 0-2 beats): array with 1 object {{"x": 0.5, "y": 0.48, "radius": 0.085}} (normalized 0..1 coordinates).
+17. "sfx" MUST be one of: "whoosh", "boom_impact", "roar_growl", "wind_ambience", "none".
+18. "musicCue": subtle 3–6 word background music energy cue (e.g. "soft curious pulse underneath").
+19. Include "chosen_topic", "title", "thumbnail_idea" (simple high-contrast visual + 2–3 bold words for Long-Form companion), "hook_line", "ending_takeaway", "comment_prompt", "loop_bridge", and "hashtags" (3 to 5 specific hashtags matching the exact topic).
 
 EXACT JSON SCHEMA:
 {{
   "chosen_topic": "Exact single topic in 1 line",
-  "title": "Curiosity-gap title under 70 chars #shorts",
-  "hook_line": "3-second punchy hook matching Beat 1",
+  "title": "Short clear clickable title with main keyword #shorts",
+  "thumbnail_idea": "High-contrast visual concept + 2-3 BOLD WORDS",
+  "hook_line": "Topic stated clearly + compelling curiosity-gap question matching Beat 1",
   "ending_takeaway": "1-sentence simple takeaway",
   "comment_prompt": "1 easy question to spark comments",
   "loop_bridge": "Final line phrased to loop straight back into the opening hook",
@@ -499,22 +570,46 @@ EXACT JSON SCHEMA:
   "beats": [
     {{
       "id": 1,
+      "durationSec": 4.2,
+      "attemptNumber": 1,
+      "entryNumber": 0,
+      "badgeLabel": "THE HOOK",
+      "stageTitle": "WAIT FOR NUMBER FOUR",
+      "anchorPhrase": "five bizarre secrets",
+      "narration": "Octopuses hide five bizarre secrets... and number four breaks every ocean rule. Ready?",
+      "onScreenVisual": "Extreme close-up vertical shot of a glowing octopus shifting colors instantly over a sunlit coral reef.",
+      "onScreenText": "5 BIZARRE SECRETS",
+      "searchQuery": "octopus color change reef",
+      "fallbackQuery": "octopus underwater",
+      "mediaPreference": "video",
+      "aiPrompt": "Close-up vertical shot of a glowing giant Pacific octopus drifting over a sunlit coral reef, crisp water detail, zero text.",
+      "cameraMotion": "zoom_in_slow",
+      "overlay": "light_rays",
+      "statusStamp": "HIDDEN",
+      "flowPrompt": "A Pacific octopus gliding calmly across a sunlit coral reef in clear blue ocean water.",
+      "sfx": "boom_impact",
+      "musicCue": "soft curious pulse builds"
+    }},
+    {{
+      "id": 2,
       "durationSec": 4.5,
       "attemptNumber": 1,
       "entryNumber": 1,
       "badgeLabel": "NUMBER 1",
       "stageTitle": "THREE BEATING HEARTS",
-      "anchorPhrase": "exact 2-4 words",
-      "narration": "Number one. The first secret is shocking.",
-      "searchQuery": "octopus swimming coral reef",
-      "fallbackQuery": "octopus underwater",
+      "anchorPhrase": "three hearts",
+      "narration": "Number one. The first secret is three hearts. Two pump blood to the gills... one feeds the body.",
+      "onScreenVisual": "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to translucent close-up of a swimming octopus showing rhythmic pulsing mantle.",
+      "onScreenText": "3 BEATING HEARTS",
+      "searchQuery": "octopus swimming close up",
+      "fallbackQuery": "octopus ocean",
       "mediaPreference": "video",
-      "aiPrompt": "Close-up vertical shot of a glowing giant Pacific octopus drifting over a sunlit coral reef, crisp water detail.",
-      "cameraMotion": "zoom_in_slow",
+      "aiPrompt": "Dramatic underwater close-up vertical shot of an octopus pulsing forward through sunlit blue water, zero text.",
+      "cameraMotion": "pan_right",
       "overlay": "light_rays",
-      "statusStamp": "HIDDEN",
-      "flowPrompt": "A Pacific octopus gliding calmly across a sunlit coral reef in clear blue ocean water.",
-      "sfx": "boom_impact"
+      "flowPrompt": "Close-up of a swimming octopus pulsing steadily through calm blue ocean water.",
+      "sfx": "whoosh",
+      "musicCue": "steady low rhythm"
     }}
   ]
 }}"""
@@ -579,83 +674,146 @@ EXACT JSON SCHEMA:
 
 
 def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
-    """Deterministic fixture strictly for --sample / offline smoke tests."""
-    sample_title = topic if "dam" in topic.lower() else "How Engineers Stopped A River From Eroding A Concrete Dam"
+    """Deterministic fixture strictly for --sample / offline smoke tests using Hook -> Number 1..5 -> Takeaway/Loop."""
+    sample_topic = topic if (topic and "dam" in topic.lower()) else "5 Engineering Steps That Stop A River From Eroding A Concrete Dam"
     return normalize_plan(
         {
-            "title": f"{sample_title[:62]} #shorts",
+            "chosen_topic": sample_topic,
+            "title": "5 Ways Engineers Stop Rivers From Eroding Dams #shorts",
+            "thumbnail_idea": "Huge turquoise river pouring over a glowing concrete dam — UNBREAKABLE DAM",
+            "hook_line": "Rushing rivers can chew through solid dams... wait until you see step four!",
+            "ending_takeaway": "Smart shapes calm rushing water way better than thick concrete alone.",
+            "comment_prompt": "Which engineering step surprised you the most?",
+            "loop_bridge": "And that is the exact reason rushing rivers can chew through solid dams.",
+            "hashtags": ["#Engineering", "#DamScience", "#HowItWorks", "#Shorts"],
             "beats": [
                 {
                     "id": 1,
-                    "durationSec": 5.6,
+                    "durationSec": 4.4,
                     "attemptNumber": 1,
-                    "stageTitle": "FLAT SPILLWAY DROP",
-                    "anchorPhrase": "carves away the base",
-                    "narration": "Attempt one lets water drop straight onto flat concrete, and it carves away the base.",
-                    "statusStamp": "LEAKS",
-                    "callouts": [{"x": 0.52, "y": 0.54, "radius": 0.09}],
-                    "flowPrompt": "Water flowing down a smooth concrete chute onto a flat stone apron with gentle ripples.",
-                    "sfx": "impact",
+                    "entryNumber": 0,
+                    "badgeLabel": "THE HOOK",
+                    "stageTitle": "WAIT FOR STEP FOUR",
+                    "anchorPhrase": "chew through solid dams",
+                    "narration": "Rushing rivers can chew through solid dams... and step four solves it simply. Want to see how?",
+                    "onScreenVisual": "Wide dramatic vertical shot of rushing river water dropping straight over a tall concrete dam spillway.",
+                    "onScreenText": "5 DAM SECRETS",
+                    "statusStamp": "REAL",
+                    "flowPrompt": "Wide view of clear river water flowing steadily over a tall sunlit concrete dam spillway.",
+                    "cameraMotion": "zoom_in_slow",
+                    "overlay": "fog_mist",
+                    "sfx": "boom_impact",
+                    "musicCue": "soft tense pulse starts",
                 },
                 {
                     "id": 2,
-                    "durationSec": 5.6,
-                    "attemptNumber": 2,
-                    "stageTitle": "THICKER CONCRETE FLOOR",
-                    "anchorPhrase": "still slips underneath",
-                    "narration": "Attempt two doubles the concrete floor thickness, yet rushing current still slips underneath.",
-                    "statusStamp": "CRACKS",
-                    "callouts": [{"x": 0.48, "y": 0.58, "radius": 0.085}],
-                    "flowPrompt": "Side view of a thick concrete slab model with clear water streaming steadily along the seam.",
+                    "durationSec": 4.5,
+                    "attemptNumber": 1,
+                    "entryNumber": 1,
+                    "badgeLabel": "NUMBER 1",
+                    "stageTitle": "FLAT CONCRETE APRON",
+                    "anchorPhrase": "carves away the base",
+                    "narration": "Number one. The first design drops water onto flat concrete... and it carves away the base.",
+                    "onScreenVisual": "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to water pouring down a smooth concrete chute onto a flat stone apron.",
+                    "onScreenText": "FLAT FLOOR FAILS",
+                    "statusStamp": "LEAKS",
+                    "callouts": [{"x": 0.52, "y": 0.54, "radius": 0.09}],
+                    "flowPrompt": "Water flowing down a smooth concrete chute onto a flat stone apron with gentle ripples.",
+                    "cameraMotion": "pan_right",
                     "sfx": "whoosh",
+                    "musicCue": "steady curious rhythm",
                 },
                 {
                     "id": 3,
-                    "durationSec": 5.6,
-                    "attemptNumber": 3,
-                    "stageTitle": "DEEP ROCK PILES",
-                    "anchorPhrase": "lifts the outer wall",
-                    "narration": "Attempt three drives deep rock piles below, but trapped pressure lifts the outer wall.",
-                    "statusStamp": "TILTS",
-                    "flowPrompt": "Architectural cutaway model showing vertical foundation columns beneath a concrete wall with water passing.",
-                    "sfx": "tick",
+                    "durationSec": 4.5,
+                    "attemptNumber": 2,
+                    "entryNumber": 2,
+                    "badgeLabel": "NUMBER 2",
+                    "stageTitle": "THICKER SLAB FLOOR",
+                    "anchorPhrase": "still slips underneath",
+                    "narration": "Number two. The second design doubles floor thickness... yet fast water still slips underneath.",
+                    "onScreenVisual": "BOLD NUMBER 2 pops up alone on screen FIRST — then cut to side cutaway view of a thick concrete slab with water streaming along the seam.",
+                    "onScreenText": "DOUBLE THICKNESS",
+                    "statusStamp": "CRACKS",
+                    "callouts": [{"x": 0.48, "y": 0.58, "radius": 0.085}],
+                    "flowPrompt": "Side view of a thick concrete slab model with clear water streaming steadily along the seam.",
+                    "cameraMotion": "zoom_out_slow",
+                    "sfx": "whoosh",
+                    "musicCue": "steady curious rhythm",
                 },
                 {
                     "id": 4,
-                    "durationSec": 5.6,
-                    "attemptNumber": 4,
-                    "stageTitle": "STEPPED STONE CHANNEL",
-                    "anchorPhrase": "cuts the speed down",
-                    "narration": "Attempt four adds a stepped stone channel, which slowly cuts the speed down.",
-                    "statusStamp": "SLOWS",
-                    "flowPrompt": "Water cascading calmly down a stepped concrete staircase channel in bright daylight.",
-                    "sfx": "pop",
+                    "durationSec": 4.5,
+                    "attemptNumber": 3,
+                    "entryNumber": 3,
+                    "badgeLabel": "NUMBER 3",
+                    "stageTitle": "DEEP ROCK PILES",
+                    "anchorPhrase": "lifts the outer wall",
+                    "narration": "Number three. The third design drives deep rock piles... but trapped pressure lifts the outer wall.",
+                    "onScreenVisual": "BOLD NUMBER 3 pops up alone on screen FIRST — then cut to architectural cutaway showing vertical foundation columns under a concrete wall.",
+                    "onScreenText": "TRAPPED PRESSURE",
+                    "statusStamp": "TILTS",
+                    "flowPrompt": "Architectural cutaway model showing vertical foundation columns beneath a concrete wall with water passing.",
+                    "cameraMotion": "pan_left",
+                    "sfx": "whoosh",
+                    "musicCue": "subtle riser tension",
                 },
                 {
                     "id": 5,
-                    "durationSec": 5.6,
-                    "attemptNumber": 5,
-                    "stageTitle": "BAFFLE BLOCK ROW",
-                    "anchorPhrase": "spreads the energy out",
-                    "narration": "Attempt five places raised baffle blocks across the floor, and spreads the energy out.",
-                    "callouts": [{"x": 0.5, "y": 0.5, "radius": 0.1}],
-                    "flowPrompt": "Even rows of concrete baffle blocks dividing flowing water into soft white foam inside a test flume.",
+                    "durationSec": 4.6,
+                    "attemptNumber": 4,
+                    "entryNumber": 4,
+                    "badgeLabel": "NUMBER 4",
+                    "stageTitle": "STEPPED STONE CHANNEL",
+                    "anchorPhrase": "cuts the speed down",
+                    "narration": "Number four. The fourth design adds stone steps... and each step cuts the speed down.",
+                    "onScreenVisual": "BOLD NUMBER 4 pops up alone on screen FIRST — then cut to water cascading calmly down a stepped concrete staircase channel.",
+                    "onScreenText": "STEPS SLOW WATER",
+                    "statusStamp": "SLOWS",
+                    "flowPrompt": "Water cascading calmly down a stepped concrete staircase channel in bright daylight.",
+                    "cameraMotion": "zoom_in_slow",
+                    "overlay": "light_rays",
                     "sfx": "whoosh",
+                    "musicCue": "warm lift underneath",
                 },
                 {
                     "id": 6,
-                    "durationSec": 5.8,
-                    "attemptNumber": 6,
+                    "durationSec": 4.8,
+                    "attemptNumber": 5,
+                    "entryNumber": 5,
+                    "badgeLabel": "NUMBER 5",
                     "stageTitle": "QUIET STILLING BASIN",
                     "anchorPhrase": "protects the whole dam",
-                    "narration": "Attempt six pools water inside a quiet stilling basin, and protects the whole dam for decades.",
+                    "narration": "Number five. The fifth design pools water in a stilling basin... and protects the whole dam for decades.",
+                    "onScreenVisual": "BOLD NUMBER 5 pops up alone on screen FIRST — then cut to calm turquoise water flowing gently out of a concrete spillway basin in sunlight.",
+                    "onScreenText": "STILLING BASIN WINS",
                     "statusStamp": "HOLDS",
+                    "callouts": [{"x": 0.5, "y": 0.5, "radius": 0.1}],
                     "flowPrompt": "Wide steady view of calm turquoise water flowing gently out of a concrete spillway basin in sunlight.",
-                    "sfx": "chime",
+                    "cameraMotion": "zoom_out_slow",
+                    "overlay": "light_rays",
+                    "sfx": "boom_impact",
+                    "musicCue": "warm resolving chord",
+                },
+                {
+                    "id": 7,
+                    "durationSec": 4.4,
+                    "attemptNumber": 6,
+                    "entryNumber": 0,
+                    "badgeLabel": "TAKEAWAY",
+                    "stageTitle": "WHICH ONE SURPRISED YOU",
+                    "anchorPhrase": "shapes beat brute thickness",
+                    "narration": "Smart shapes beat brute thickness every time. Which step surprised you most? Because rushing rivers...",
+                    "onScreenVisual": "Slow pull-back shot of calm sunlit river flowing away from the sturdy concrete dam matching the opening frame.",
+                    "onScreenText": "COMMENT BELOW",
+                    "flowPrompt": "Calm sunlit aerial pullback view of a sturdy concrete dam holding a quiet turquoise river.",
+                    "cameraMotion": "zoom_out_slow",
+                    "sfx": "whoosh",
+                    "musicCue": "soft fade into loop",
                 },
             ],
         },
-        topic,
+        sample_topic,
         media_dir,
     )
 
@@ -1224,7 +1382,17 @@ def main() -> int:
                 log(f"Warning: Short thumbnail generation skipped ({exc}).")
                 thumb_path = None
         desc_path = out_dir / "description.txt"
-        desc = desc_path.read_text(encoding="utf-8") if desc_path.is_file() else build_engaging_short_description(title, manifest.get("beats"))
+        desc = (
+            desc_path.read_text(encoding="utf-8")
+            if desc_path.is_file()
+            else build_engaging_short_description(
+                title,
+                manifest.get("beats"),
+                comment_prompt=str(manifest.get("commentPrompt") or ""),
+                hashtags=manifest.get("hashtags"),
+                ending_takeaway=str(manifest.get("endingTakeaway") or ""),
+            )
+        )
         res = upload_short_to_youtube(mp4, title=title, privacy=args.privacy, description=desc, thumbnail_path=thumb_path)
         log(f"Uploaded Short -> {res}")
         summary_path = os.getenv("GITHUB_STEP_SUMMARY", "").strip()
@@ -1316,6 +1484,7 @@ def main() -> int:
     manifest = {
         "title": plan["title"],
         "chosenTopic": plan.get("chosenTopic", ""),
+        "thumbnailIdea": plan.get("thumbnailIdea", ""),
         "hookLine": plan.get("hookLine", ""),
         "endingTakeaway": plan.get("endingTakeaway", ""),
         "commentPrompt": plan.get("commentPrompt", ""),
@@ -1330,12 +1499,24 @@ def main() -> int:
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
 
+    short_script_path = out_dir / "short_script.txt"
+    short_script_text = format_structured_short_script(manifest)
+    short_script_path.write_text(short_script_text, encoding="utf-8")
+
     flow_prompts_path = out_dir / "flow_prompts.txt"
     write_flow_prompts(flow_prompts_path, manifest["title"], beats)
 
     desc_path = out_dir / "description.txt"
     desc_path.write_text(
-        build_engaging_short_description(manifest["title"], beats, desc_seed=style_bundle["descVariantIndex"]) + "\n",
+        build_engaging_short_description(
+            manifest["title"],
+            beats,
+            desc_seed=style_bundle["descVariantIndex"],
+            comment_prompt=manifest.get("commentPrompt", ""),
+            hashtags=manifest.get("hashtags", []),
+            ending_takeaway=manifest.get("endingTakeaway", ""),
+        )
+        + "\n",
         encoding="utf-8",
     )
 
@@ -1355,7 +1536,7 @@ def main() -> int:
         log(f"Warning: Short thumbnail generation skipped ({exc}).")
 
     validate_and_repair_manifest(out_dir)
-    log(f"Wrote {manifest_path}, {flow_prompts_path}, and {desc_path}.")
+    log(f"Wrote {manifest_path}, {short_script_path}, {flow_prompts_path}, and {desc_path}.")
     return 0
 
 

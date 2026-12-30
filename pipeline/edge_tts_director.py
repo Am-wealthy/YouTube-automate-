@@ -99,6 +99,25 @@ CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICT
 9. Close with a 1-sentence main takeaway (+ smooth loop bridge for Shorts) AND 1 simple question to spark comments.
 10. Include 3 to 5 specific hashtags matching the exact topic."""
 
+SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT VIDEO EDITING STRUCTURE (STRICT ORDER — DO NOT SKIP ANY):
+1. THE HOOK (Beat 1, 3–5 seconds):
+   - Start by stating the topic clearly.
+   - Immediately follow with a compelling question or intriguing statement (Curiosity Gap / Open Loop) that makes viewers watch until the very end (e.g., "Number four is the most surprising.").
+   - Pair with the strongest [ON-SCREEN VISUAL] right away. Set "entryNumber": 0 and "badgeLabel": "THE HOOK".
+2. NUMBERED COUNTDOWN (Beats 2..N-1, ascending order: Number 1, Number 2, Number 3, ...):
+   - Present every point in a clear, bold, numbered sequence (1, 2, 3, ...).
+   - Set "entryNumber" to the exact integer (1, 2, 3, ...) and "badgeLabel" to "NUMBER 1", "NUMBER 2", etc.
+   - Format each numbered point into two explicit editing cues:
+     * [ON-SCREEN VISUAL] ("onScreenVisual"): State the BOLD NUMBER that pops up alone on screen FIRST (e.g., "BOLD NUMBER 1 — ..."), followed by a specific description of the exact image or video clip needed for that point.
+     * [VOICEOVER] ("narration"): Write the spoken narration explaining that point in an engaging, conversational tone, explicitly opening with the number transition (e.g., "Number one. The first...").
+   - Also include a short punchy "onScreenText" highlight (2–4 words), "cameraMotion", "overlay", subtle "sfx", and subtle "musicCue".
+3. ENDING & ENGAGEMENT QUESTION + SEAMLESS LOOP (Final beat):
+   - Deliver a 1-sentence main takeaway whose final line loops smoothly straight back into Beat 1's opening hook.
+   - Include 1 simple comment question ("commentPrompt") to spark comments.
+   - Set "entryNumber": 0 and "badgeLabel": "TAKEAWAY".
+4. METADATA & PACKAGING:
+   - Include "chosen_topic" (1 line), "title" (short, clear keyword title), "thumbnail_idea" (simple high-contrast visual + 2–3 bold words for companion Long-Form), "hook_line", "ending_takeaway", "comment_prompt", "loop_bridge", and "hashtags" (3–5 specific topic hashtags)."""
+
 WIKIMEDIA_SFX_QUERIES: dict[str, tuple[str, ...]] = {
     "roar_growl": ("lion roar", "tiger roar", "growl", "roar"),
     "wind_ambience": ("wind", "howling wind", "blizzard wind", "storm wind"),
@@ -821,6 +840,152 @@ def ensure_spoken_number_lead(narration: str, entry_num: int, item_label: str = 
     else:
         lead = f"Number {num_w}. The {ord_w} {item_label}."
     return f"{lead} {clean}"
+
+
+def infer_item_label(topic: str) -> str:
+    """Choose a natural singular label for spoken countdown transitions based on topic keywords."""
+    low = str(topic or "").lower()
+    mapping = (
+        (("place", "city", "island", "country", "destination", "wonder", "lake", "beach", "travel", "spot"), "place"),
+        (("animal", "creature", "beast", "predator", "species", "fish", "bird", "shark", "whale"), "animal"),
+        (("secret", "mystery", "clue", "enigma", "anomaly"), "secret"),
+        (("fact", "truth", "detail", "discovery"), "fact"),
+        (("reason", "cause", "why"), "reason"),
+        (("rule", "law", "sign", "warning", "habit"), "rule"),
+        (("invention", "machine", "bridge", "tower", "building", "dam"), "design"),
+    )
+    for keywords, label in mapping:
+        if any(kw in low for kw in keywords):
+            return label
+    return "one"
+
+
+def format_structured_short_script(plan: dict[str, Any]) -> str:
+    """Format a normalized Short plan strictly in editing-ready order:
+    Header -> THE HOOK -> NUMBERED COUNTDOWN ([ON-SCREEN VISUAL] / [VOICEOVER]) -> ENDING & ENGAGEMENT QUESTION -> Hashtags.
+    """
+    chosen_topic = str(plan.get("chosenTopic") or plan.get("chosen_topic") or plan.get("title") or "").strip()
+    title = str(plan.get("title") or chosen_topic).strip()
+    thumb_idea = str(plan.get("thumbnailIdea") or plan.get("thumbnail_idea") or "").strip()
+    hook_line = str(plan.get("hookLine") or plan.get("hook_line") or "").strip()
+    takeaway = str(plan.get("endingTakeaway") or plan.get("ending_takeaway") or "").strip()
+    comment_q = str(plan.get("commentPrompt") or plan.get("comment_prompt") or "").strip()
+    loop_bridge = str(plan.get("loopBridge") or plan.get("loop_bridge") or "").strip()
+    raw_tags = plan.get("hashtags") or []
+    hashtags = [str(t).strip() for t in raw_tags if str(t).strip()]
+    beats = list(plan.get("beats") or [])
+
+    lines: list[str] = [
+        f"Chosen Topic: {chosen_topic}",
+        f"Clickable Title: {title}",
+    ]
+    if thumb_idea:
+        lines.append(f"Thumbnail Idea (for Long-Form): {thumb_idea}")
+    lines.append("")
+
+    # Separate beats strictly into Hook, Numbered Countdown, and Ending/Takeaway
+    hook_beats: list[dict[str, Any]] = []
+    countdown_beats: list[dict[str, Any]] = []
+    ending_beats: list[dict[str, Any]] = []
+
+    for idx, b in enumerate(beats):
+        badge = str(b.get("badgeLabel") or "").upper()
+        try:
+            en = int(b.get("entryNumber") or 0)
+        except (TypeError, ValueError):
+            en = 0
+        if idx == 0 and en == 0:
+            hook_beats.append(b)
+        elif en >= 1:
+            countdown_beats.append(b)
+        elif idx == len(beats) - 1 or any(k in badge for k in ("TAKEAWAY", "ENDING", "OUTRO", "LOOP", "CTA")):
+            ending_beats.append(b)
+        elif not hook_beats and not countdown_beats:
+            hook_beats.append(b)
+        else:
+            ending_beats.append(b)
+
+    def _visual_desc(beat: dict[str, Any], bold_num: int = 0) -> str:
+        raw_vis = str(beat.get("onScreenVisual") or "").strip()
+        if not raw_vis:
+            raw_vis = str(beat.get("aiPrompt") or beat.get("flowPrompt") or beat.get("searchQuery") or beat.get("stageTitle") or "").strip()
+        cam = str(beat.get("cameraMotion") or "").strip()
+        ov = str(beat.get("overlay") or "none").strip()
+        on_txt = str(beat.get("onScreenText") or beat.get("stageTitle") or "").strip()
+        sfx_raw = str(beat.get("sfxTag") or Path(str(beat.get("sfxUrl") or "")).stem or "none").strip()
+        music_cue = str(beat.get("musicCue") or "").strip()
+
+        parts: list[str] = []
+        if bold_num >= 1:
+            prefix = f"BOLD NUMBER {bold_num}"
+            if raw_vis.upper().startswith(prefix):
+                parts.append(raw_vis)
+            else:
+                parts.append(f"{prefix} pops up alone on screen FIRST — then cut to: {raw_vis}")
+        else:
+            parts.append(raw_vis)
+        meta_bits: list[str] = []
+        if cam:
+            meta_bits.append(f"camera: {cam}")
+        if ov and ov != "none":
+            meta_bits.append(f"overlay: {ov}")
+        if on_txt:
+            meta_bits.append(f"[ON-SCREEN TEXT]: {on_txt}")
+        sfx_music: list[str] = []
+        if sfx_raw and sfx_raw != "none":
+            sfx_music.append(f"SFX={sfx_raw}")
+        if music_cue:
+            sfx_music.append(f"Music={music_cue}")
+        if sfx_music:
+            meta_bits.append(f"[SFX / MUSIC]: {', '.join(sfx_music)}")
+        if meta_bits:
+            parts.append("(" + " | ".join(meta_bits) + ")")
+        return " ".join(parts).strip()
+
+    # 1. THE HOOK
+    lines.append("=== THE HOOK (0–5 SECONDS) ===")
+    if hook_beats:
+        hb = hook_beats[0]
+        lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(hb, bold_num=0)}")
+        lines.append(f"[VOICEOVER]: {str(hb.get('narration') or hook_line).strip()}")
+        for extra_hb in hook_beats[1:]:
+            lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(extra_hb, bold_num=0)}")
+            lines.append(f"[VOICEOVER]: {str(extra_hb.get('narration') or '').strip()}")
+    else:
+        lines.append(f"[ON-SCREEN VISUAL]: Strongest opening B-roll matching '{chosen_topic}'")
+        lines.append(f"[VOICEOVER]: {hook_line}")
+    lines.append("")
+
+    # 2. NUMBERED COUNTDOWN
+    lines.append("=== NUMBERED COUNTDOWN ===")
+    for pos, cb in enumerate(countdown_beats, start=1):
+        try:
+            num = int(cb.get("entryNumber") or pos)
+        except (TypeError, ValueError):
+            num = pos
+        stage = str(cb.get("stageTitle") or "").strip()
+        heading = f"Number {num}: {stage}" if stage else f"Number {num}"
+        lines.append(heading)
+        lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(cb, bold_num=num)}")
+        lines.append(f"[VOICEOVER]: {str(cb.get('narration') or '').strip()}")
+        lines.append("")
+
+    # 3. ENDING & ENGAGEMENT QUESTION (LOOPS BACK TO HOOK)
+    lines.append("=== ENDING & ENGAGEMENT QUESTION ===")
+    for eb in ending_beats:
+        lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(eb, bold_num=0)}")
+        lines.append(f"[VOICEOVER]: {str(eb.get('narration') or '').strip()}")
+    if takeaway:
+        lines.append(f"Takeaway: {takeaway}")
+    if loop_bridge:
+        lines.append(f"Loop Bridge (flows back into Hook): {loop_bridge}")
+    if comment_q:
+        lines.append(f"Engagement Question: {comment_q}")
+    lines.append("")
+
+    if hashtags:
+        lines.append(f"Hashtags: {' '.join(hashtags[:5])}")
+    return "\n".join(lines).strip() + "\n"
 
 
 def main() -> int:

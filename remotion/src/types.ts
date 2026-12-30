@@ -21,6 +21,10 @@ export interface BlokwiseBeat {
   stageTitle: string;
   anchorPhrase: string;
   narration: string;
+  onScreenVisual?: string;
+  onScreenText?: string;
+  musicCue?: string;
+  sfxTag?: string;
   words?: WordTiming[];
   mediaType: 'video' | 'image';
   mediaUrl: string;
@@ -54,6 +58,13 @@ export interface ShortVisualStyle {
 
 export type BlokwiseShortManifest = {
   title: string;
+  chosenTopic?: string;
+  thumbnailIdea?: string;
+  hookLine?: string;
+  endingTakeaway?: string;
+  commentPrompt?: string;
+  loopBridge?: string;
+  hashtags?: string[];
   voiceUrl: string;
   musicUrl: string;
   visualStyle?: ShortVisualStyle;

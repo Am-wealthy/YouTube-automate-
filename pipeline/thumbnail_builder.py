@@ -798,6 +798,9 @@ def build_engaging_short_description(
     title: str,
     beats: list[dict[str, Any]] | None = None,
     desc_seed: int | None = None,
+    comment_prompt: str = "",
+    hashtags: list[str] | None = None,
+    ending_takeaway: str = "",
 ) -> str:
     """Create a varied, high-retention YouTube Shorts description matching the specific video topic."""
     clean_title = re.sub(r"#\w+", "", str(title or "")).strip()
@@ -807,30 +810,47 @@ def build_engaging_short_description(
         first_line = str(beats[0].get("narration") or "").strip()
         if first_line:
             teaser = first_line
-    cta_line = _SHORT_CTAS[seed % len(_SHORT_CTAS)]
+    cta_line = str(comment_prompt or "").strip() or _SHORT_CTAS[seed % len(_SHORT_CTAS)]
+    takeaway_line = str(ending_takeaway or "").strip()
 
-    # Build topic-relevant hashtags rather than the exact same static string every upload
-    topic_words = [
-        re.sub(r"[^a-zA-Z0-9]", "", w).lower()
-        for w in clean_title.split()
-        if len(w) >= 4 and w.lower() not in STOP_WORDS
-    ]
-    tags = ["#shorts"]
-    for w in topic_words:
-        tag = f"#{w}"
-        if tag not in tags and len(tags) < 6:
-            tags.append(tag)
-    for fallback_tag in ("#facts", "#science", "#mystery", "#nature"):
-        if fallback_tag not in tags and len(tags) < 6:
-            tags.append(fallback_tag)
+    # Prefer the exact 3-5 topic-specific hashtags generated with the script
+    tags: list[str] = []
+    if hashtags:
+        for raw_t in hashtags:
+            slug = re.sub(r"[^a-zA-Z0-9_]", "", str(raw_t or "").strip().lstrip("#"))
+            if slug:
+                tag = f"#{slug}"
+                if tag.lower() not in {t.lower() for t in tags}:
+                    tags.append(tag)
+            if len(tags) >= 5:
+                break
+    if not any(t.lower() == "#shorts" for t in tags):
+        tags.insert(0, "#shorts")
+    if len(tags) < 4:
+        topic_words = [
+            re.sub(r"[^a-zA-Z0-9]", "", w).lower()
+            for w in clean_title.split()
+            if len(w) >= 4 and w.lower() not in STOP_WORDS
+        ]
+        for w in topic_words:
+            tag = f"#{w}"
+            if tag.lower() not in {t.lower() for t in tags} and len(tags) < 5:
+                tags.append(tag)
+        for fallback_tag in ("#facts", "#science", "#mystery", "#nature"):
+            if fallback_tag.lower() not in {t.lower() for t in tags} and len(tags) < 5:
+                tags.append(fallback_tag)
 
     lines = [
         clean_title or "Wait until the final second...",
         "",
         teaser or "Watch closely as the story unfolds to a surprising reveal.",
+    ]
+    if takeaway_line:
+        lines.extend(["", takeaway_line])
+    lines.extend([
         "",
         cta_line,
         "",
-        " ".join(tags),
-    ]
+        " ".join(tags[:5]),
+    ])
     return "\n".join(lines).strip()[:5000]
