@@ -23,6 +23,9 @@ export interface BlokwiseBeat {
   narration: string;
   onScreenVisual?: string;
   onScreenText?: string;
+  visualQuery?: string;
+  fallbackVisual?: string;
+  matchCheck?: string;
   musicCue?: string;
   sfxTag?: string;
   words?: WordTiming[];
@@ -59,6 +62,7 @@ export interface ShortVisualStyle {
 export type BlokwiseShortManifest = {
   title: string;
   primaryNiche?: string;
+  mainSubject?: string;
   chosenTopic?: string;
   thumbnailIdea?: string;
   hookLine?: string;

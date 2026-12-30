@@ -60,11 +60,15 @@ from edge_tts_director import (  # noqa: E402
     check_audio_health_gate,
     clamp_word_timings,
     clean_display_title,
+    ensure_complete_payoff_ending,
     ensure_hook_calls_out_title,
     ensure_spoken_number_lead,
+    ensure_subject_locked_query,
     format_human_tts_narration,
     format_structured_short_script,
     infer_item_label,
+    infer_main_subject,
+    is_vague_query,
     master_video_audio_loudnorm,
     split_short_sentences_guard,
     stitch_audio_48k_stereo,
@@ -287,6 +291,13 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
         raw_title = f"{raw_title[:88].rstrip()} #shorts"
     title = raw_title[:100]
 
+    chosen_topic_str = clean_spoken_text(raw_data.get("chosen_topic") or raw_data.get("chosenTopic") or topic)[:140]
+    raw_niche = str(raw_data.get("primary_niche") or raw_data.get("primaryNiche") or "").strip()
+    primary_niche = raw_niche if raw_niche in CHANNEL_NICHES else detect_primary_niche(chosen_topic_str or topic)
+    main_subject = clean_spoken_text(raw_data.get("main_subject") or raw_data.get("mainSubject") or "")[:60]
+    if not main_subject:
+        main_subject = infer_main_subject(chosen_topic_str, title)
+
     raw_beats = raw_data.get("beats") or []
     if not isinstance(raw_beats, list) or not raw_beats:
         raise ValueError("Script output contained no beats.")
@@ -392,9 +403,23 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
             media_source = "pending"
 
         flow_prompt = sanitize_flow_prompt(str(b.get("flowPrompt") or b.get("aiPrompt") or b.get("image_prompt") or ""), stage_title)
-        search_query = clean_spoken_text(b.get("searchQuery") or b.get("search_query") or "")[:90]
-        fallback_query = clean_spoken_text(b.get("fallbackQuery") or b.get("fallback_query") or "")[:70]
+        raw_sq = clean_spoken_text(b.get("searchQuery") or b.get("search_query") or b.get("visualQuery") or b.get("visual_query") or "")[:90]
+        raw_fq = clean_spoken_text(b.get("fallbackQuery") or b.get("fallback_query") or "")[:70]
+        action_hint = f"{stage_title} {narration}"
+        search_query = ensure_subject_locked_query(raw_sq, main_subject, action_hint=action_hint)
+        fallback_query = ensure_subject_locked_query(raw_fq or raw_sq, main_subject, action_hint=action_hint, fallback_mode=True)
         ai_prompt = clean_spoken_text(b.get("aiPrompt") or b.get("ai_prompt") or b.get("image_prompt") or b.get("flowPrompt") or "")[:240]
+        if main_subject and main_subject.lower() not in ai_prompt.lower():
+            ai_prompt = f"{main_subject} — {ai_prompt}"[:240]
+        fallback_visual = clean_spoken_text(b.get("fallbackVisual") or b.get("fallback_visual") or "")[:220]
+        if not fallback_visual:
+            fallback_visual = (
+                f"Reuse a clean verified daylight shot of {main_subject or stage_title} with subtle zoom, "
+                f"or display a labeled diagram highlighting {stage_title.lower()}."
+            )[:220]
+        match_check = clean_spoken_text(b.get("matchCheck") or b.get("match_check") or "")[:180]
+        if not match_check:
+            match_check = f"Directly shows {main_subject or 'the exact subject'} performing or revealing {stage_title.lower()}."[:180]
         media_pref = str(b.get("mediaPreference") or b.get("media_preference") or "video").strip().lower()
         if media_pref not in ("video", "image", "ai"):
             media_pref = "video"
@@ -453,7 +478,10 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
             "mediaUrl": media_url,
             "mediaSource": media_source,
             "searchQuery": search_query,
+            "visualQuery": search_query,
             "fallbackQuery": fallback_query,
+            "fallbackVisual": fallback_visual,
+            "matchCheck": match_check,
             "aiPrompt": ai_prompt,
             "mediaPreference": media_pref,
             "flowPrompt": flow_prompt,
@@ -487,19 +515,26 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
             if len(hashtags) >= 5:
                 break
 
-    chosen_topic_str = clean_spoken_text(raw_data.get("chosen_topic") or raw_data.get("chosenTopic") or topic)[:140]
-    raw_niche = str(raw_data.get("primary_niche") or raw_data.get("primaryNiche") or "").strip()
-    primary_niche = raw_niche if raw_niche in CHANNEL_NICHES else detect_primary_niche(chosen_topic_str or topic)
+    ending_takeaway = clean_spoken_text(raw_data.get("ending_takeaway") or raw_data.get("endingTakeaway") or "")[:180]
+    beats[-1]["narration"] = ensure_complete_payoff_ending(
+        beats[-1]["narration"],
+        hook_narration=beats[0]["narration"],
+        takeaway=ending_takeaway,
+    )
+    if beats[-1]["anchorPhrase"].lower() not in beats[-1]["narration"].lower():
+        tail_words = beats[-1]["narration"].split()
+        beats[-1]["anchorPhrase"] = " ".join(tail_words[: min(3, len(tail_words))])
 
     return {
         "primaryNiche": primary_niche,
+        "mainSubject": main_subject,
         "title": title,
         "chosenTopic": chosen_topic_str,
         "thumbnailIdea": clean_spoken_text(raw_data.get("thumbnail_idea") or raw_data.get("thumbnailIdea") or "")[:180],
         "hookLine": clean_spoken_text(beats[0]["narration"] if beats else (raw_data.get("hook_line") or raw_data.get("hookLine") or ""))[:220],
-        "endingTakeaway": clean_spoken_text(raw_data.get("ending_takeaway") or raw_data.get("endingTakeaway") or "")[:180],
+        "endingTakeaway": ending_takeaway,
         "commentPrompt": clean_spoken_text(raw_data.get("comment_prompt") or raw_data.get("commentPrompt") or "")[:160],
-        "loopBridge": clean_spoken_text(raw_data.get("loop_bridge") or raw_data.get("loopBridge") or "")[:180],
+        "loopBridge": "",
         "hashtags": hashtags,
         "beats": beats,
     }
@@ -571,35 +606,37 @@ STRICT RULES:
    - Beats 2, 3, 4, 5, 6 (NUMBERED COUNTDOWN): Present 5 crisp, sequential points numbered 1, 2, 3, 4, 5 ("entryNumber": 1..5, "badgeLabel": "NUMBER 1".."NUMBER 5").
      * On EACH numbered beat, "onScreenVisual" MUST state the BOLD NUMBER pop-up FIRST followed by the exact image/video clip needed (e.g., "BOLD NUMBER 1 — Aerial drone shot of...").
      * On EACH numbered beat, "narration" ([VOICEOVER]) MUST be engaging, conversational, simple enough for a child, and explicitly announce the number transition (e.g., "Number one. The first...").
-   - Beat 7 (ENDING & ENGAGEMENT QUESTION): Deliver a 1-sentence takeaway whose final line loops smoothly back into Beat 1's opening hook, plus 1 simple comment question. Set "entryNumber": 0, "badgeLabel": "TAKEAWAY".
-3. Lock onto the single chosen topic from the first word to the last. Never drift, ramble, or repeat points in circles. Every sentence adds NEW information directly tied to the topic. Delete all fluff, filler, and vague intros.
+   - Beat 7 (ENDING & ENGAGEMENT QUESTION — COMPLETE PAYOFF): Deliver a 1-sentence takeaway ending on a COMPLETE, satisfying payoff line, plus 1 simple comment question. Do NOT repeat or append Beat 1's opening hook sentence, and NEVER cut off mid-sentence. Set "entryNumber": 0, "badgeLabel": "TAKEAWAY".
+3. Lock onto the single chosen topic and ONE exact main subject from the first word to the last. Never drift, ramble, exaggerate beyond what is visible, or repeat points in circles. Every sentence adds NEW information directly tied to the topic.
 4. Total spoken duration MUST be between 32 and 52 seconds (~85 to 125 spoken words total; ~11–18 words per beat using short 6–12 word sentences and "..." dramatic pauses).
 5. "anchorPhrase" MUST be an exact 2-4 word substring copied from that beat's narration.
 6. "stageTitle" MUST be 2-4 punchy uppercase words (e.g. "THREE BEATING HEARTS", "BURIED IN ASH").
 7. "onScreenText" MUST be 2-4 bold uppercase highlight words to reinforce the spoken point.
-8. "searchQuery" MUST be a literal, concrete 2-5 word stock-video search query naming the exact physical subject shown on screen (e.g. "octopus underwater swimming", "mount vesuvius volcano ruins", "lion chasing savanna"). Never use abstract words.
-9. "fallbackQuery" MUST be a simpler 2-3 word backup query (e.g. "octopus ocean", "ancient ruins").
-10. "mediaPreference" MUST be "video" for real-world animals/nature/places/science, "image" for specific historical photos/artifacts/NASA space shots, or "ai" ONLY for impossible/unseen scenes (ancient cities alive, deep-sea mysteries, microscopic views).
-11. "aiPrompt" MUST describe ONE dynamic, action-oriented vertical 9:16 documentary scene (camera angle, lighting, mid-action motion, zero text).
-12. "cameraMotion" MUST be one of: "zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense".
-13. "overlay" MUST be one of: "embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none".
-14. "flowPrompt": 1 short, policy-safe single-action visual prompt (never use crash, explode, slam, smash, destroy, collapse, violent, fire, burn, kill, blood).
-15. "statusStamp" (optional, use on 2-4 beats): 1 short uppercase word (e.g. "SHOCKING", "RARE", "REAL", "HIDDEN", "PROVEN", "SOLVED", "CRACKS", "HOLDS").
-16. "callouts" (optional, include on 0-2 beats): array with 1 object {{"x": 0.5, "y": 0.48, "radius": 0.085}} (normalized 0..1 coordinates).
-17. "sfx" MUST be one of: "whoosh", "boom_impact", "roar_growl", "wind_ambience", "none".
-18. "musicCue": subtle 3–6 word background music energy cue (e.g. "soft curious pulse underneath").
-19. Include "chosen_topic", "title", "thumbnail_idea" (simple high-contrast visual + 2–3 bold words for Long-Form companion), "hook_line", "ending_takeaway", "comment_prompt", "loop_bridge", and "hashtags" (3 to 5 specific hashtags matching the exact topic).
+8. SUBJECT-LOCKED "searchQuery": ALWAYS format as "[Exact Main Subject] + [Specific Action or Feature in This Beat]" (e.g. "octopus color change reef", "concrete dam spillway stepped cascade"). NEVER use vague single-word queries like "water", "fish", "nature", "city", or "people".
+9. "fallbackQuery": Shorter 2-4 word backup query that STILL includes the exact main subject name (e.g. "octopus swimming reef", "concrete dam spillway"). NEVER single-word generic terms.
+10. "fallbackVisual": Clean, subject-accurate backup description (verified shot of the main subject with zoom/pan, or labeled diagram) if stock footage is unavailable — NEVER random filler or abstract textures.
+11. "matchCheck": One short sentence explaining how the chosen visual directly proves this beat's narration.
+12. "mediaPreference" MUST be "video" for real-world animals/nature/places/science, "image" for specific historical photos/artifacts/NASA space shots, or "ai" ONLY for impossible/unseen scenes (ancient cities alive, deep-sea mysteries, microscopic views).
+13. "aiPrompt" MUST describe ONE dynamic, action-oriented vertical 9:16 documentary scene naming the exact main subject (camera angle, bright clear lighting, mid-action motion, zero text).
+14. "cameraMotion" MUST be one of: "zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense".
+15. "overlay" MUST be one of: "embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none".
+16. "flowPrompt": 1 short, policy-safe single-action visual prompt (never use crash, explode, slam, smash, destroy, collapse, violent, fire, burn, kill, blood).
+17. "statusStamp" (optional, use on 2-4 beats): 1 short uppercase word (e.g. "SHOCKING", "RARE", "REAL", "HIDDEN", "PROVEN", "SOLVED", "CRACKS", "HOLDS").
+18. "callouts" (optional, include on 0-2 beats): array with 1 object {{"x": 0.5, "y": 0.48, "radius": 0.085}} (normalized 0..1 coordinates).
+19. "sfx" MUST be one of: "whoosh", "boom_impact", "roar_growl", "wind_ambience", "none".
+20. "musicCue": subtle 3–6 word background music energy cue (e.g. "soft curious pulse underneath").
+21. Include "chosen_topic", "main_subject" (exact 2–4 word subject name), "title", "thumbnail_idea" (simple high-contrast visual + 2–3 bold words for Long-Form companion), "hook_line", "ending_takeaway", "comment_prompt", and "hashtags" (3 to 5 specific hashtags matching the exact topic).
 
 EXACT JSON SCHEMA:
 {{
   "primary_niche": "{primary_niche}",
+  "main_subject": "Giant Pacific Octopus",
   "chosen_topic": "Exact single topic in 1 line",
   "title": "Short clear clickable title with main keyword #shorts",
   "thumbnail_idea": "High-contrast visual concept + 2-3 BOLD WORDS",
   "hook_line": "Topic stated clearly + compelling curiosity-gap question matching Beat 1",
-  "ending_takeaway": "1-sentence simple takeaway",
+  "ending_takeaway": "1-sentence simple complete payoff takeaway",
   "comment_prompt": "1 easy question to spark comments",
-  "loop_bridge": "Final line phrased to loop straight back into the opening hook",
   "hashtags": ["#Octopus", "#MarineLife", "#AnimalFacts", "#Shorts"],
   "beats": [
     {{
@@ -611,16 +648,18 @@ EXACT JSON SCHEMA:
       "stageTitle": "WAIT FOR NUMBER FOUR",
       "anchorPhrase": "five bizarre secrets",
       "narration": "Five Bizarre Octopus Secrets. Number four breaks every ocean rule. Ready?",
-      "onScreenVisual": "TITLE CARD pasted boldly front-center: 'Five Bizarre Octopus Secrets' FIRST as voiceover calls it out — then cut to: Extreme close-up vertical shot of a glowing octopus shifting colors instantly over a sunlit coral reef.",
+      "onScreenVisual": "TITLE CARD pasted boldly front-center: 'Five Bizarre Octopus Secrets' FIRST as voiceover calls it out — then cut to: Extreme close-up vertical shot of a giant Pacific octopus shifting colors instantly over a sunlit coral reef.",
       "onScreenText": "5 BIZARRE SECRETS",
-      "searchQuery": "octopus color change reef",
-      "fallbackQuery": "octopus underwater",
+      "searchQuery": "giant pacific octopus color change reef",
+      "fallbackQuery": "giant pacific octopus reef",
+      "fallbackVisual": "Clean labeled close-up of a giant Pacific octopus highlighting skin pigment cells changing color.",
+      "matchCheck": "Shows the exact octopus rapidly changing skin color, proving the hook's core claim.",
       "mediaPreference": "video",
-      "aiPrompt": "Close-up vertical shot of a glowing giant Pacific octopus drifting over a sunlit coral reef, crisp water detail, zero text.",
+      "aiPrompt": "Close-up vertical shot of a giant Pacific octopus shifting skin color over a sunlit coral reef, bright crisp detail, zero text.",
       "cameraMotion": "zoom_in_slow",
       "overlay": "light_rays",
       "statusStamp": "HIDDEN",
-      "flowPrompt": "A Pacific octopus gliding calmly across a sunlit coral reef in clear blue ocean water.",
+      "flowPrompt": "A giant Pacific octopus gliding across a sunlit coral reef while shifting skin color.",
       "sfx": "boom_impact",
       "musicCue": "soft curious pulse builds"
     }},
@@ -633,15 +672,17 @@ EXACT JSON SCHEMA:
       "stageTitle": "THREE BEATING HEARTS",
       "anchorPhrase": "three hearts",
       "narration": "Number one. The first secret is three hearts. Two pump blood to the gills... one feeds the body.",
-      "onScreenVisual": "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to translucent close-up of a swimming octopus showing rhythmic pulsing mantle.",
+      "onScreenVisual": "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to close-up of a giant Pacific octopus pulsing its mantle while swimming.",
       "onScreenText": "3 BEATING HEARTS",
-      "searchQuery": "octopus swimming close up",
-      "fallbackQuery": "octopus ocean",
+      "searchQuery": "giant pacific octopus swimming mantle pulse",
+      "fallbackQuery": "giant pacific octopus swimming",
+      "fallbackVisual": "Labeled anatomical diagram of a giant Pacific octopus pointing to its two gill hearts and one body heart.",
+      "matchCheck": "Shows the octopus mantle pulsing directly where its three hearts pump blood.",
       "mediaPreference": "video",
-      "aiPrompt": "Dramatic underwater close-up vertical shot of an octopus pulsing forward through sunlit blue water, zero text.",
+      "aiPrompt": "Bright underwater close-up vertical shot of a giant Pacific octopus pulsing forward through clear sunlit water, zero text.",
       "cameraMotion": "pan_right",
       "overlay": "light_rays",
-      "flowPrompt": "Close-up of a swimming octopus pulsing steadily through calm blue ocean water.",
+      "flowPrompt": "Close-up of a giant Pacific octopus swimming steadily through sunlit blue water.",
       "sfx": "whoosh",
       "musicCue": "steady low rhythm"
     }}
@@ -708,17 +749,17 @@ EXACT JSON SCHEMA:
 
 
 def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
-    """Deterministic fixture strictly for --sample / offline smoke tests using Hook -> Number 1..5 -> Takeaway/Loop."""
+    """Deterministic fixture strictly for --sample / offline smoke tests using Hook -> Number 1..5 -> Complete Payoff."""
     sample_topic = topic if (topic and "dam" in topic.lower()) else "5 Engineering Steps That Stop A River From Eroding A Concrete Dam"
     return normalize_plan(
         {
             "chosen_topic": sample_topic,
+            "main_subject": "Concrete Dam Spillway",
             "title": "5 Ways Engineers Stop Rivers From Eroding Dams #shorts",
             "thumbnail_idea": "Huge turquoise river pouring over a glowing concrete dam — UNBREAKABLE DAM",
             "hook_line": "5 Ways Engineers Stop Rivers From Eroding Dams. Wait until you see step four!",
-            "ending_takeaway": "Smart shapes calm rushing water way better than thick concrete alone.",
+            "ending_takeaway": "Smart spillway shapes calm rushing water far better than thick concrete alone.",
             "comment_prompt": "Which engineering step surprised you the most?",
-            "loop_bridge": "And that is the exact reason rushing rivers can chew through solid dams.",
             "hashtags": ["#Engineering", "#DamScience", "#HowItWorks", "#Shorts"],
             "beats": [
                 {
@@ -728,10 +769,14 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "entryNumber": 0,
                     "badgeLabel": "THE HOOK",
                     "stageTitle": "WAIT FOR STEP FOUR",
-                    "anchorPhrase": "chew through solid dams",
+                    "anchorPhrase": "chewing through solid stone",
                     "narration": "5 Ways Engineers Stop Rivers From Eroding Dams. How do they stop water from chewing through solid stone?",
                     "onScreenVisual": "TITLE CARD pasted boldly front-center: '5 Ways Engineers Stop Rivers From Eroding Dams' FIRST as voiceover calls it out — then cut to: Wide dramatic vertical shot of rushing river water dropping straight over a tall concrete dam spillway.",
                     "onScreenText": "5 DAM SECRETS",
+                    "searchQuery": "concrete dam spillway rushing river discharge",
+                    "fallbackQuery": "concrete dam spillway water",
+                    "fallbackVisual": "Labeled wide cross-section of a tall concrete dam spillway showing falling river force.",
+                    "matchCheck": "Shows rushing river water dropping over a concrete dam spillway, setting up the erosion question.",
                     "statusStamp": "REAL",
                     "flowPrompt": "Wide view of clear river water flowing steadily over a tall sunlit concrete dam spillway.",
                     "cameraMotion": "zoom_in_slow",
@@ -748,8 +793,12 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stageTitle": "FLAT CONCRETE APRON",
                     "anchorPhrase": "carves away the base",
                     "narration": "Number one. The first design drops water onto flat concrete... and it carves away the base.",
-                    "onScreenVisual": "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to water pouring down a smooth concrete chute onto a flat stone apron.",
+                    "onScreenVisual": "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to water pouring down a smooth concrete dam spillway onto a flat concrete apron.",
                     "onScreenText": "FLAT FLOOR FAILS",
+                    "searchQuery": "concrete dam spillway flat apron erosion",
+                    "fallbackQuery": "concrete dam spillway apron",
+                    "fallbackVisual": "Labeled cutaway diagram of a concrete dam spillway showing fast flow carving under a flat apron.",
+                    "matchCheck": "Shows high-speed water hitting a flat concrete apron where base erosion begins.",
                     "statusStamp": "LEAKS",
                     "callouts": [{"x": 0.52, "y": 0.54, "radius": 0.09}],
                     "flowPrompt": "Water flowing down a smooth concrete chute onto a flat stone apron with gentle ripples.",
@@ -766,8 +815,12 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stageTitle": "THICKER SLAB FLOOR",
                     "anchorPhrase": "still slips underneath",
                     "narration": "Number two. The second design doubles floor thickness... yet fast water still slips underneath.",
-                    "onScreenVisual": "BOLD NUMBER 2 pops up alone on screen FIRST — then cut to side cutaway view of a thick concrete slab with water streaming along the seam.",
+                    "onScreenVisual": "BOLD NUMBER 2 pops up alone on screen FIRST — then cut to side cutaway view of a thick concrete dam spillway slab with water streaming along the seam.",
                     "onScreenText": "DOUBLE THICKNESS",
+                    "searchQuery": "concrete dam spillway thick slab seam",
+                    "fallbackQuery": "concrete dam spillway slab",
+                    "fallbackVisual": "Labeled side diagram showing seepage slipping beneath a doubled concrete dam spillway slab.",
+                    "matchCheck": "Shows the thick concrete spillway slab seam where pressurized water pushes underneath.",
                     "statusStamp": "CRACKS",
                     "callouts": [{"x": 0.48, "y": 0.58, "radius": 0.085}],
                     "flowPrompt": "Side view of a thick concrete slab model with clear water streaming steadily along the seam.",
@@ -784,8 +837,12 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stageTitle": "DEEP ROCK PILES",
                     "anchorPhrase": "lifts the outer wall",
                     "narration": "Number three. The third design drives deep rock piles... but trapped pressure lifts the outer wall.",
-                    "onScreenVisual": "BOLD NUMBER 3 pops up alone on screen FIRST — then cut to architectural cutaway showing vertical foundation columns under a concrete wall.",
+                    "onScreenVisual": "BOLD NUMBER 3 pops up alone on screen FIRST — then cut to architectural cutaway showing vertical foundation piles under a concrete dam spillway wall.",
                     "onScreenText": "TRAPPED PRESSURE",
+                    "searchQuery": "concrete dam spillway foundation rock piles",
+                    "fallbackQuery": "concrete dam spillway foundation",
+                    "fallbackVisual": "Labeled cutaway showing deep rock piles and upward water pressure beneath the outer spillway wall.",
+                    "matchCheck": "Shows the foundation piles and trapped uplift pressure acting beneath the concrete wall.",
                     "statusStamp": "TILTS",
                     "flowPrompt": "Architectural cutaway model showing vertical foundation columns beneath a concrete wall with water passing.",
                     "cameraMotion": "pan_left",
@@ -801,8 +858,12 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stageTitle": "STEPPED STONE CHANNEL",
                     "anchorPhrase": "cuts the speed down",
                     "narration": "Number four. The fourth design adds stone steps... and each step cuts the speed down.",
-                    "onScreenVisual": "BOLD NUMBER 4 pops up alone on screen FIRST — then cut to water cascading calmly down a stepped concrete staircase channel.",
+                    "onScreenVisual": "BOLD NUMBER 4 pops up alone on screen FIRST — then cut to water cascading calmly down a stepped concrete dam spillway channel.",
                     "onScreenText": "STEPS SLOW WATER",
+                    "searchQuery": "concrete dam spillway stepped channel cascade",
+                    "fallbackQuery": "concrete dam spillway stepped",
+                    "fallbackVisual": "Reuse verified concrete dam spillway shot with slow zoom or show a labeled stepped-channel energy diagram.",
+                    "matchCheck": "Shows water breaking speed down each spillway step exactly as narrated.",
                     "statusStamp": "SLOWS",
                     "flowPrompt": "Water cascading calmly down a stepped concrete staircase channel in bright daylight.",
                     "cameraMotion": "zoom_in_slow",
@@ -819,8 +880,12 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stageTitle": "QUIET STILLING BASIN",
                     "anchorPhrase": "protects the whole dam",
                     "narration": "Number five. The fifth design pools water in a stilling basin... and protects the whole dam for decades.",
-                    "onScreenVisual": "BOLD NUMBER 5 pops up alone on screen FIRST — then cut to calm turquoise water flowing gently out of a concrete spillway basin in sunlight.",
+                    "onScreenVisual": "BOLD NUMBER 5 pops up alone on screen FIRST — then cut to calm turquoise water flowing gently out of a concrete dam spillway stilling basin in sunlight.",
                     "onScreenText": "STILLING BASIN WINS",
+                    "searchQuery": "concrete dam spillway stilling basin outflow",
+                    "fallbackQuery": "concrete dam spillway basin",
+                    "fallbackVisual": "Labeled diagram of a concrete dam spillway stilling basin absorbing turbulence into calm river outflow.",
+                    "matchCheck": "Shows the quiet stilling basin calming the river at the foot of the dam.",
                     "statusStamp": "HOLDS",
                     "callouts": [{"x": 0.5, "y": 0.5, "radius": 0.1}],
                     "flowPrompt": "Wide steady view of calm turquoise water flowing gently out of a concrete spillway basin in sunlight.",
@@ -831,19 +896,23 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                 },
                 {
                     "id": 7,
-                    "durationSec": 4.4,
+                    "durationSec": 4.6,
                     "attemptNumber": 6,
                     "entryNumber": 0,
                     "badgeLabel": "TAKEAWAY",
-                    "stageTitle": "WHICH ONE SURPRISED YOU",
-                    "anchorPhrase": "shapes beat brute thickness",
-                    "narration": "Smart shapes beat brute thickness every time. Which step surprised you most? Because rushing rivers...",
-                    "onScreenVisual": "Slow pull-back shot of calm sunlit river flowing away from the sturdy concrete dam matching the opening frame.",
+                    "stageTitle": "SMART SHAPES WIN",
+                    "anchorPhrase": "smart spillway shapes",
+                    "narration": "Smart spillway shapes calm rushing rivers far better than brute concrete thickness ever could. Which engineering step surprised you most?",
+                    "onScreenVisual": "Slow pull-back shot of calm sunlit river flowing away from the sturdy concrete dam spillway.",
                     "onScreenText": "COMMENT BELOW",
+                    "searchQuery": "concrete dam spillway calm river overview",
+                    "fallbackQuery": "concrete dam spillway overview",
+                    "fallbackVisual": "Reuse verified wide shot of the concrete dam spillway with gentle zoom-out motion.",
+                    "matchCheck": "Shows the finished dam spillway calmly managing river flow, visually confirming the takeaway.",
                     "flowPrompt": "Calm sunlit aerial pullback view of a sturdy concrete dam holding a quiet turquoise river.",
                     "cameraMotion": "zoom_out_slow",
                     "sfx": "whoosh",
-                    "musicCue": "soft fade into loop",
+                    "musicCue": "soft warm resolve",
                 },
             ],
         },
@@ -1275,14 +1344,49 @@ def validate_and_repair_manifest(out_dir: Path) -> dict[str, Any]:
     if not voice_file.is_file() or voice_file.stat().st_size < 512:
         raise FileNotFoundError(f"Required voiceover missing or empty: {voice_file}")
 
+    main_subject = str(manifest.get("mainSubject") or infer_main_subject(str(manifest.get("chosenTopic") or manifest.get("title") or ""))).strip()
+    if main_subject:
+        manifest["mainSubject"] = main_subject
+
     repaired = 0
     for idx, b in enumerate(beats, start=1):
+        # Guard against vague single-word queries inside manifest.json
+        sq = str(b.get("searchQuery") or b.get("visualQuery") or "").strip()
+        if not sq or is_vague_query(sq):
+            fixed_sq = ensure_subject_locked_query(sq, main_subject, action_hint=str(b.get("stageTitle") or b.get("narration") or ""))
+            b["searchQuery"] = fixed_sq
+            b["visualQuery"] = fixed_sq
+        fq = str(b.get("fallbackQuery") or "").strip()
+        if not fq or is_vague_query(fq):
+            b["fallbackQuery"] = ensure_subject_locked_query(fq or sq, main_subject, action_hint=str(b.get("stageTitle") or ""), fallback_mode=True)
+
         media_rel = str(b.get("mediaUrl") or "").replace("\\", "/").lstrip("./")
         media_file = out_dir / media_rel if media_rel else None
         if not media_file or not media_file.is_file() or media_file.stat().st_size < 512:
-            log(f"[VALIDATE] Beat {idx}: missing mediaUrl '{media_rel or '(empty)'}' -> falling back to {FALLBACK_MEDIA_REL}.")
-            b["mediaUrl"] = FALLBACK_MEDIA_REL
-            b["mediaType"] = "image"
+            card_dest = out_dir / "public" / "media" / f"auto_beat_{idx:02d}_card.jpg"
+            made_card = False
+            if main_subject:
+                try:
+                    from short_media_fetcher import render_subject_labeled_card
+
+                    made_card = render_subject_labeled_card(
+                        card_dest,
+                        main_subject=main_subject,
+                        stage_title=str(b.get("stageTitle") or f"STEP {idx}"),
+                        fallback_visual=str(b.get("fallbackVisual") or b.get("onScreenVisual") or ""),
+                        match_check=str(b.get("matchCheck") or ""),
+                    )
+                except Exception:
+                    made_card = False
+            if made_card:
+                log(f"[VALIDATE] Beat {idx}: missing mediaUrl '{media_rel or '(empty)'}' -> rendered labeled subject card.")
+                b["mediaUrl"] = f"public/media/{card_dest.name}"
+                b["mediaType"] = "image"
+                b["mediaSource"] = "labeled_card"
+            else:
+                log(f"[VALIDATE] Beat {idx}: missing mediaUrl '{media_rel or '(empty)'}' -> falling back to {FALLBACK_MEDIA_REL}.")
+                b["mediaUrl"] = FALLBACK_MEDIA_REL
+                b["mediaType"] = "image"
             repaired += 1
         else:
             ext = media_file.suffix.lower()
@@ -1313,6 +1417,15 @@ def validate_and_repair_manifest(out_dir: Path) -> dict[str, Any]:
                         "",
                     )
                 b["sfxUrl"] = matched_sfx
+
+    # Enforce complete payoff ending (no repeated opening hook / no mid-sentence cutoff)
+    if len(beats) >= 2:
+        beats[-1]["narration"] = ensure_complete_payoff_ending(
+            str(beats[-1].get("narration") or ""),
+            hook_narration=str(beats[0].get("narration") or ""),
+            takeaway=str(manifest.get("endingTakeaway") or ""),
+        )
+    manifest["loopBridge"] = ""
 
     # Clamp total duration strictly <= 59s
     total_sec = sum(max(1.0, float(b.get("durationSec") or 4.5)) for b in beats)
@@ -1487,43 +1600,74 @@ def main() -> int:
     )
 
     if not args.sample and not args.no_auto_media:
-        from short_media_fetcher import ShortMediaContext, resolve_beat_media
+        from short_media_fetcher import ShortMediaContext, render_subject_labeled_card, resolve_beat_media
 
         # Remove stale auto-fetched files from earlier runs so new topics never reuse old visuals
         for old in media_dir.glob("auto_beat_*"):
             old.unlink(missing_ok=True)
-        log("Fetching precision-matched videos & images (Coverr, Pexels, Pixabay, Wikimedia, NASA, Cloudflare AI)...")
+        main_subject = str(plan.get("mainSubject") or "").strip()
+        log(f"Fetching subject-locked videos & images for '{main_subject}' (Coverr, Pexels, Pixabay, Wikimedia, NASA, Cloudflare AI)...")
         media_ctx = ShortMediaContext(
             media_dir=media_dir,
             cache_dir=out_dir / ".media_cache",
             log_fn=log,
         )
+        alt_motions = ("zoom_in_slow", "pan_right", "zoom_out_slow", "pan_left")
         matched_count = 0
         for b in beats:
             if b.get("mediaSource") == "manual":
                 log(f"  [Beat {b['id']}] Using manual clip -> {b['mediaUrl']}")
+                media_ctx.verified_subject_assets.append((b["mediaType"], b["mediaUrl"], "manual"))
                 matched_count += 1
                 continue
-            hit = resolve_beat_media(media_ctx, b, int(b["id"]), topic=plan["title"])
+            hit = resolve_beat_media(
+                media_ctx, b, int(b["id"]),
+                topic=plan["title"],
+                main_subject=main_subject,
+            )
             if hit is not None:
                 m_type, m_url, m_prov = hit
                 b["mediaType"] = m_type
                 b["mediaUrl"] = m_url
                 b["mediaSource"] = m_prov
+                if m_prov.startswith("reused_"):
+                    # Apply a distinct subtle zoom/pan when reusing a clean verified subject shot
+                    cur_m = str(b.get("cameraMotion") or "")
+                    alt_m = alt_motions[(int(b["id"]) + 1) % len(alt_motions)]
+                    if alt_m == cur_m:
+                        alt_m = alt_motions[(int(b["id"]) + 2) % len(alt_motions)]
+                    b["cameraMotion"] = alt_m
                 matched_count += 1
             else:
-                log(f"  [Beat {b['id']}] No matching online asset found; keeping fallback image.")
-        log(f"Auto-media complete: {matched_count}/{len(beats)} beats matched with real visuals/AI.")
+                card_path = media_dir / f"auto_beat_{int(b['id']):02d}_card.jpg"
+                accent = str((style_bundle.get("visual") or {}).get("accentColor") or "#facc15")
+                if render_subject_labeled_card(
+                    card_path,
+                    main_subject=main_subject or plan["title"],
+                    stage_title=str(b.get("stageTitle") or f"STEP {b['id']}"),
+                    fallback_visual=str(b.get("fallbackVisual") or b.get("onScreenVisual") or ""),
+                    match_check=str(b.get("matchCheck") or ""),
+                    accent_hex=accent,
+                ):
+                    b["mediaType"] = "image"
+                    b["mediaUrl"] = f"public/media/{card_path.name}"
+                    b["mediaSource"] = "labeled_card"
+                    matched_count += 1
+                    log(f"  [Beat {b['id']}] No accurate clip found -> generated labeled subject diagram card -> {b['mediaUrl']}")
+                else:
+                    log(f"  [Beat {b['id']}] No accurate online asset found; keeping fallback image.")
+        log(f"Auto-media complete: {matched_count}/{len(beats)} beats matched with verified visuals, subject reuse, or labeled cards.")
 
     manifest = {
         "primaryNiche": plan.get("primaryNiche", ""),
+        "mainSubject": plan.get("mainSubject", ""),
         "title": plan["title"],
         "chosenTopic": plan.get("chosenTopic", ""),
         "thumbnailIdea": plan.get("thumbnailIdea", ""),
         "hookLine": plan.get("hookLine", ""),
         "endingTakeaway": plan.get("endingTakeaway", ""),
         "commentPrompt": plan.get("commentPrompt", ""),
-        "loopBridge": plan.get("loopBridge", ""),
+        "loopBridge": "",
         "hashtags": plan.get("hashtags", []),
         "voiceUrl": "public/audio/voice.mp3",
         "musicUrl": "public/audio/music.mp3",

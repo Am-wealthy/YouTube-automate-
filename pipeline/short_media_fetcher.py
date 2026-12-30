@@ -36,11 +36,22 @@ from media_fetcher import (
     resolve_ai_fallback,
 )
 
+import textwrap
+
+from edge_tts_director import (
+    VAGUE_QUERY_TERMS,
+    ensure_subject_locked_query,
+    infer_main_subject,
+    is_vague_query,
+)
+
 SHORT_W = 1080
 SHORT_H = 1920
 SHORT_FPS = 30
 MIN_VIDEO_BYTES = 25_000
 MIN_IMAGE_BYTES = 12_000
+MIN_MEAN_LUMA = 28.0
+MIN_EDGE_ENERGY = 1.2
 REQUEST_TIMEOUT = (10, 35)
 
 STOP_WORDS = {
@@ -57,7 +68,11 @@ BAD_TITLE_WORDS = (
     "logo", "icon", "flag", "map", "chart", "diagram", "graph", "coat of arms",
     "seal of", "stamp", "signature", "cartoon", "vector", "infographic", "poster",
     "screenshot", "plaque", "signpost", "watermark", "greenscreen", "green screen",
-    "template", "subscribe", "background loop", "abstract grid",
+    "template", "subscribe", "background loop", "abstract grid", "abstract",
+    "texture", "bokeh", "gradient", "wallpaper", "overlay", "transition",
+    "particles", "blurry", "screen saver", "screensaver", "placeholder",
+    "neon grid", "stock loop", "vj loop", "visual effects", "silhouette",
+    "dark room", "pattern", "tunnel loop", "glowing dots", "lens flare",
 )
 
 HEADERS_UA = {
@@ -82,8 +97,9 @@ def _relevance_score(
     width: int = 0,
     height: int = 0,
     is_video: bool = False,
+    main_subject: str = "",
 ) -> float:
-    """Compute a strict relevance score so off-topic stock hits are rejected."""
+    """Compute a strict subject-locked relevance score rejecting wrong species, abstract textures, and filler."""
     if _has_bad_metadata(candidate_text):
         return -10.0
 
@@ -93,15 +109,31 @@ def _relevance_score(
     if not c_toks:
         return 0.0
 
+    # Strict subject lock: when main_subject is known, candidate MUST match at least one concrete subject token
+    # (and for multi-word subjects with non-vague tokens, never accept zero non-vague subject matches).
+    subj_toks = _tokenize(main_subject)
+    if subj_toks:
+        specific_subj = {t for t in subj_toks if t not in VAGUE_QUERY_TERMS}
+        check_subj = specific_subj if specific_subj else subj_toks
+        subj_hits = len(check_subj & c_toks)
+        if subj_hits == 0:
+            return -5.0
+        subj_ratio = subj_hits / max(1, len(check_subj))
+    else:
+        subj_ratio = 0.0
+
     q_hits = len(q_toks & c_toks)
     n_hits = len(n_toks & c_toks)
     q_ratio = q_hits / max(1, len(q_toks))
 
-    # Require at least one concrete query word match when query has >= 2 words
+    # Require at least one concrete non-vague query word match when query has >= 2 words
     if len(q_toks) >= 2 and q_hits == 0:
-        return -1.0
+        return -2.0
+    non_vague_q = {t for t in q_toks if t not in VAGUE_QUERY_TERMS}
+    if non_vague_q and len(non_vague_q & c_toks) == 0:
+        return -2.5
 
-    score = (q_ratio * 4.2) + (min(n_hits, 4) * 0.45)
+    score = (q_ratio * 3.8) + (subj_ratio * 1.4) + (min(n_hits, 4) * 0.4)
 
     # Prefer portrait / 9:16 assets so vertical Shorts avoid heavy side cropping
     if width > 0 and height > 0:
@@ -203,6 +235,146 @@ def _normalize_image_for_short(raw_bytes: bytes, out_jpg: Path) -> bool:
         return res.returncode == 0 and out_jpg.is_file() and out_jpg.stat().st_size >= MIN_IMAGE_BYTES
 
 
+def _measure_luma_and_edge_energy(media_path: Path, is_video: bool = False) -> tuple[float | None, float | None]:
+    """Measure mean luminance (0..255) and simple edge energy (sharpness proxy) via FFmpeg."""
+    if not media_path.is_file():
+        return None, None
+    ss_args = ["-ss", "0.5"] if is_video else []
+    # 1. Mean luma via signalstats YAVG
+    mean_luma: float | None = None
+    try:
+        r_luma = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                *ss_args, "-i", str(media_path),
+                "-frames:v", "1",
+                "-vf", "scale=320:-2,signalstats,metadata=print:file=-",
+                "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        m = re.search(r"lavfi\.signalstats\.YAVG=([0-9]+(?:\.[0-9]+)?)", r_luma.stdout or "")
+        if m:
+            mean_luma = float(m.group(1))
+    except Exception:
+        mean_luma = None
+
+    # 2. Edge energy (sharpness proxy) via edgedetect + signalstats YAVG
+    edge_energy: float | None = None
+    try:
+        r_edge = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+                *ss_args, "-i", str(media_path),
+                "-frames:v", "1",
+                "-vf", "scale=320:-2,edgedetect=low=0.08:high=0.22:mode=wires,signalstats,metadata=print:file=-",
+                "-f", "null", "-",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        m_e = re.search(r"lavfi\.signalstats\.YAVG=([0-9]+(?:\.[0-9]+)?)", r_edge.stdout or "")
+        if m_e:
+            edge_energy = float(m_e.group(1))
+    except Exception:
+        edge_energy = None
+
+    return mean_luma, edge_energy
+
+
+def _is_media_too_dark_or_blurry(media_path: Path, is_video: bool = False) -> tuple[bool, str]:
+    """Reject overly dark or flat/blurry/abstract visuals before they enter a Short."""
+    luma, edge = _measure_luma_and_edge_energy(media_path, is_video=is_video)
+    if luma is not None and luma < MIN_MEAN_LUMA:
+        return True, f"too dark (YAVG={luma:.1f} < {MIN_MEAN_LUMA:.1f})"
+    if edge is not None and edge < MIN_EDGE_ENERGY:
+        return True, f"too blurry or flat (edge={edge:.1f} < {MIN_EDGE_ENERGY:.1f})"
+    return False, "ok"
+
+
+def _find_editorial_font(bold: bool = True) -> str:
+    """Locate a crisp sans-serif font on Linux/macOS/Windows for FFmpeg drawtext."""
+    candidates = (
+        (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        )
+        if bold
+        else (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        )
+    )
+    for fp in candidates:
+        if Path(fp).is_file():
+            return fp
+    return ""
+
+
+def _esc_drawtext(text: str) -> str:
+    s = str(text or "").replace("\\", "\\\\").replace(":", "\\:").replace("'", "\\'").replace("%", "\\%")
+    return s.replace("\r", " ").replace("\n", "\\n")
+
+
+def render_subject_labeled_card(
+    out_jpg: Path,
+    main_subject: str,
+    stage_title: str,
+    fallback_visual: str,
+    match_check: str = "",
+    accent_hex: str = "#facc15",
+) -> bool:
+    """Render a clean 1080x1920 labeled visual/diagram card when no accurate stock clip or shot reuse exists."""
+    out_jpg.parent.mkdir(parents=True, exist_ok=True)
+    bold_font = _find_editorial_font(bold=True)
+    reg_font = _find_editorial_font(bold=False) or bold_font
+    font_b_arg = f":fontfile={bold_font}" if bold_font else ""
+    font_r_arg = f":fontfile={reg_font}" if reg_font else ""
+
+    subj_clean = re.sub(r"\s+", " ", str(main_subject or "KEY SUBJECT").strip()).upper()[:42]
+    stage_clean = re.sub(r"\s+", " ", str(stage_title or "VISUAL DIAGRAM").strip()).upper()[:36]
+    fb_wrapped = "\n".join(textwrap.wrap(str(fallback_visual or "").strip()[:190], width=30)[:5])
+    chk_wrapped = "\n".join(textwrap.wrap(str(match_check or "").strip()[:150], width=36)[:3])
+
+    filters = [
+        "drawbox=x=56:y=380:w=968:h=1020:color=#111827@0.92:t=fill",
+        f"drawbox=x=56:y=380:w=968:h=1020:color={accent_hex}@0.85:t=4",
+        f"drawbox=x=110:y=460:w=140:h=8:color={accent_hex}@1.0:t=fill",
+        f"drawtext=text='{_esc_drawtext(subj_clean)}'{font_b_arg}:fontsize=40:fontcolor={accent_hex}:x=110:y=495",
+        f"drawtext=text='{_esc_drawtext(stage_clean)}'{font_b_arg}:fontsize=56:fontcolor=white:x=110:y=570",
+        "drawbox=x=110:y=665:w=860:h=3:color=#334155@0.95:t=fill",
+        "drawtext=text='LABELED VISUAL REFERENCE'" + font_b_arg + ":fontsize=26:fontcolor=#94a3b8:x=110:y=705",
+    ]
+    if fb_wrapped:
+        filters.append(
+            f"drawtext=text='{_esc_drawtext(fb_wrapped)}'{font_r_arg}:fontsize=42:fontcolor=#e2e8f0:line_spacing=18:x=110:y=770"
+        )
+    if chk_wrapped:
+        filters.append("drawbox=x=110:y=1145:w=860:h=2:color=#334155@0.9:t=fill")
+        filters.append(
+            f"drawtext=text='{_esc_drawtext(chk_wrapped)}'{font_r_arg}:fontsize=30:fontcolor=#cbd5e1:line_spacing=12:x=110:y=1185"
+        )
+    filters.append("vignette=angle=PI/4")
+
+    res = subprocess.run(
+        [
+            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=#0b1220:s=1080x1920:d=1",
+            "-vf", ",".join(filters),
+            "-frames:v", "1", "-q:v", "2",
+            str(out_jpg),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    return res.returncode == 0 and out_jpg.is_file() and out_jpg.stat().st_size >= 8_000
+
+
 def _download_binary(url: str, max_bytes: int = 45_000_000, timeout: tuple[int, int] = REQUEST_TIMEOUT) -> bytes | None:
     if not url or not url.startswith(("https://", "http://")):
         return None
@@ -229,6 +401,7 @@ class ShortMediaContext:
     media_dir: Path
     cache_dir: Path
     used_keys: set[str] = field(default_factory=set)
+    verified_subject_assets: list[tuple[str, str, str]] = field(default_factory=list)
     ai_state: MediaFallbackState = field(init=False)
     coverr_key: str = field(default_factory=lambda: os.getenv("COVERR_API_KEY", "").strip())
     pexels_key: str = field(default_factory=lambda: os.getenv("PEXELS_API_KEY", "").strip())
@@ -549,7 +722,7 @@ def _search_pixabay_images(ctx: ShortMediaContext, query: str) -> list[dict[str,
 
 
 def _materialize_candidate(ctx: ShortMediaContext, cand: dict[str, Any], beat_idx: int, duration_sec: float) -> tuple[str, str, str] | None:
-    """Download, verify, and normalize a chosen video or image candidate into remotion/public/media/."""
+    """Download, verify brightness/sharpness, and normalize a chosen video or image into remotion/public/media/."""
     data = _download_binary(cand["url"])
     if not data:
         return None
@@ -562,12 +735,22 @@ def _materialize_candidate(ctx: ShortMediaContext, cand: dict[str, Any], beat_id
             raw_mp4.write_bytes(data)
             if not _normalize_video_for_short(raw_mp4, dest, max_dur_sec=duration_sec + 1.0):
                 return None
+        bad, reason = _is_media_too_dark_or_blurry(dest, is_video=True)
+        if bad:
+            ctx.log(f"  [Beat {beat_idx}] Rejected {cand['provider']} video ({reason}).")
+            dest.unlink(missing_ok=True)
+            return None
         return "video", f"public/media/{dest.name}", cand["provider"]
 
     if len(data) < MIN_IMAGE_BYTES:
         return None
     dest = ctx.media_dir / f"auto_beat_{beat_idx:02d}_{cand['provider']}.jpg"
     if not _normalize_image_for_short(data, dest):
+        return None
+    bad, reason = _is_media_too_dark_or_blurry(dest, is_video=False)
+    if bad:
+        ctx.log(f"  [Beat {beat_idx}] Rejected {cand['provider']} image ({reason}).")
+        dest.unlink(missing_ok=True)
         return None
     return "image", f"public/media/{dest.name}", cand["provider"]
 
@@ -576,7 +759,7 @@ def _try_ai_image(ctx: ShortMediaContext, prompt: str, beat_idx: int, cloudflare
     """Generate a tailored vertical 9:16 B-roll image via Cloudflare Workers AI (or FluxNote -> Pollinations)."""
     full_prompt = (
         f"Vertical 9:16 ultra-sharp photorealistic documentary photography: {prompt.strip()}. "
-        "Dramatic natural lighting, rich depth of field, crystal-clear single subject, "
+        "Bright clear natural lighting, rich depth of field, crystal-clear single subject, "
         "zero text, zero watermarks, zero logos."
     )
     hit = (
@@ -592,6 +775,11 @@ def _try_ai_image(ctx: ShortMediaContext, prompt: str, beat_idx: int, cloudflare
     dest = ctx.media_dir / f"auto_beat_{beat_idx:02d}_{hit['source']}.jpg"
     if not _normalize_image_for_short(src_path.read_bytes(), dest):
         return None
+    bad, reason = _is_media_too_dark_or_blurry(dest, is_video=False)
+    if bad:
+        ctx.log(f"  [Beat {beat_idx}] Rejected {hit['source']} AI image ({reason}).")
+        dest.unlink(missing_ok=True)
+        return None
     return "image", f"public/media/{dest.name}", str(hit["source"])
 
 
@@ -602,7 +790,8 @@ def _pick_best_from_candidates(
     narration: str,
     beat_idx: int,
     duration_sec: float,
-    min_score: float = 1.6,
+    min_score: float = 1.85,
+    main_subject: str = "",
 ) -> tuple[str, str, str] | None:
     scored: list[tuple[float, dict[str, Any]]] = []
     for c in candidates:
@@ -615,6 +804,7 @@ def _pick_best_from_candidates(
             width=int(c.get("width") or 0),
             height=int(c.get("height") or 0),
             is_video=c["type"] == "video",
+            main_subject=main_subject,
         )
         if sc >= min_score:
             scored.append((sc, c))
@@ -628,12 +818,24 @@ def _pick_best_from_candidates(
     return None
 
 
-def _simplify_video_query(query: str) -> str:
-    """Keep the 1-2 strongest concrete nouns for a relaxed video-only retry."""
+def _simplify_video_query(query: str, main_subject: str = "") -> str:
+    """Keep the exact main subject anchored with 1 concrete action/feature word — never vague single-word filler."""
+    subj = str(main_subject or "").strip()
+    if subj:
+        return ensure_subject_locked_query(query, subj, fallback_mode=True)
     tokens = [w for w in re.findall(r"[a-zA-Z0-9]{3,}", query) if w.lower() not in STOP_WORDS]
-    if not tokens:
-        return ""
-    return " ".join(tokens[:2])
+    non_vague = [w for w in tokens if w.lower() not in VAGUE_QUERY_TERMS]
+    if len(tokens) >= 2 and non_vague:
+        return " ".join(tokens[:3])
+    return ""
+
+
+def _record_verified_asset(ctx: ShortMediaContext, res: tuple[str, str, str]) -> None:
+    m_type, m_url, m_prov = res
+    if m_prov.startswith(("reused_", "labeled_card")):
+        return
+    if not any(existing_url == m_url for _, existing_url, _ in ctx.verified_subject_assets):
+        ctx.verified_subject_assets.append(res)
 
 
 def resolve_beat_media(
@@ -641,87 +843,96 @@ def resolve_beat_media(
     beat: dict[str, Any],
     beat_idx: int,
     topic: str = "",
+    main_subject: str = "",
 ) -> tuple[str, str, str] | None:
-    """Resolve the sharpest matching VIDEO first, falling back to photo/AI only if no video exists."""
-    query = str(beat.get("searchQuery") or "").strip() or str(beat.get("stageTitle") or topic).strip()
-    fallback_query = str(beat.get("fallbackQuery") or "").strip()
-    simple_query = _simplify_video_query(fallback_query or query)
+    """Resolve strictly subject-locked B-roll. Never inserts random filler footage:
+    if no accurate clip/image/AI shot succeeds, reuses a clean verified shot of the main subject
+    (or returns None so caller generates a labeled subject diagram card).
+    """
+    subject = str(main_subject or beat.get("mainSubject") or infer_main_subject(topic)).strip()
+    raw_query = str(beat.get("searchQuery") or beat.get("visualQuery") or "").strip() or str(beat.get("stageTitle") or topic).strip()
+    raw_fb = str(beat.get("fallbackQuery") or "").strip()
+    query = ensure_subject_locked_query(raw_query, subject, action_hint=str(beat.get("stageTitle") or ""))
+    fallback_query = ensure_subject_locked_query(raw_fb or raw_query, subject, action_hint=str(beat.get("stageTitle") or ""), fallback_mode=True)
+    simple_query = _simplify_video_query(fallback_query or query, main_subject=subject)
     narration = str(beat.get("narration") or "").strip()
-    ai_prompt = str(beat.get("aiPrompt") or beat.get("flowPrompt") or narration or query).strip()
+    ai_prompt = str(beat.get("aiPrompt") or beat.get("flowPrompt") or f"{subject}: {narration}").strip()
+    if subject and subject.lower() not in ai_prompt.lower():
+        ai_prompt = f"{subject}. {ai_prompt}"
     pref = str(beat.get("mediaPreference") or "video").strip().lower()
     duration_sec = float(beat.get("durationSec") or 6.0)
 
     queries: list[str] = []
     for q in (query, fallback_query, simple_query):
-        if q and q.lower() not in {x.lower() for x in queries}:
+        if not q or is_vague_query(q):
+            continue
+        if q.lower() not in {x.lower() for x in queries}:
             queries.append(q)
 
-    # 1. STRICT VIDEO-FIRST PASS (Coverr, Pexels Videos, Pixabay Videos)
+    # 1. STRICT SUBJECT-LOCKED VIDEO-FIRST PASS (Coverr, Pexels Videos, Pixabay Videos)
+    strict_video_min = 2.1 if pref == "ai" else 1.85
     video_cache: list[tuple[str, list[dict[str, Any]]]] = []
-    strict_video_min = 1.9 if pref == "ai" else 1.55
     for q in queries[:2]:
         v_cands: list[dict[str, Any]] = []
         v_cands.extend(_search_coverr_videos(ctx, q))
         v_cands.extend(_search_pexels_videos(ctx, q))
         v_cands.extend(_search_pixabay_videos(ctx, q))
         video_cache.append((q, v_cands))
-        hit = _pick_best_from_candidates(ctx, v_cands, q, narration, beat_idx, duration_sec, min_score=strict_video_min)
+        hit = _pick_best_from_candidates(
+            ctx, v_cands, q, narration, beat_idx, duration_sec,
+            min_score=strict_video_min, main_subject=subject,
+        )
         if hit is not None:
+            _record_verified_asset(ctx, hit)
             return hit
 
-    # 2. RELAXED VIDEO-ONLY RETRY (broad core noun query + lower threshold so beats stay mostly moving video)
-    if simple_query and simple_query.lower() not in {q.lower() for q, _ in video_cache}:
-        extra_v = (
-            _search_coverr_videos(ctx, simple_query)
-            + _search_pexels_videos(ctx, simple_query)
-            + _search_pixabay_videos(ctx, simple_query)
-        )
-        video_cache.append((simple_query, extra_v))
+    # 2. SECOND SUBJECT-LOCKED VIDEO PASS (still requires main subject + score >= 1.65 — NO random filler!)
     if pref != "ai":
         for q, v_cands in video_cache:
-            hit = _pick_best_from_candidates(ctx, v_cands, q, narration, beat_idx, duration_sec, min_score=0.75)
+            hit = _pick_best_from_candidates(
+                ctx, v_cands, q, narration, beat_idx, duration_sec,
+                min_score=1.65, main_subject=subject,
+            )
             if hit is not None:
+                _record_verified_asset(ctx, hit)
                 return hit
 
-    # 3. When stock video APIs (Coverr, Pexels, Pixabay) don't have a matching video,
-    # generate exact custom 9:16 B-roll with Cloudflare Workers AI first (if configured).
+    # 3. Cloudflare Workers AI exact custom 9:16 B-roll depicting the exact subject + beat action
     if has_cloudflare_configured() and not ctx.ai_state.cloudflare_disabled:
         cf_hit = _try_ai_image(ctx, ai_prompt, beat_idx, cloudflare_only=True)
         if cf_hit is not None:
-            ctx.log(f"  [Beat {beat_idx}] No stock video match -> generated Cloudflare Workers AI B-roll -> {cf_hit[1]}")
+            ctx.log(f"  [Beat {beat_idx}] No strict stock video match -> generated Cloudflare Workers AI B-roll -> {cf_hit[1]}")
+            _record_verified_asset(ctx, cf_hit)
             return cf_hit
 
-    # 4. Curated high-res photo sources (Wikimedia Commons, NASA Images, Pexels, Pixabay)
+    # 4. Curated high-res photo sources strictly locked to main_subject (Wikimedia, NASA, Pexels, Pixabay)
     for q in queries[:2]:
         i_cands: list[dict[str, Any]] = []
         i_cands.extend(_search_wikimedia_images(q))
         i_cands.extend(_search_nasa_images(q))
         i_cands.extend(_search_pexels_images(ctx, q))
         i_cands.extend(_search_pixabay_images(ctx, q))
-        hit = _pick_best_from_candidates(ctx, i_cands, q, narration, beat_idx, duration_sec, min_score=1.5)
+        hit = _pick_best_from_candidates(
+            ctx, i_cands, q, narration, beat_idx, duration_sec,
+            min_score=1.75, main_subject=subject,
+        )
         if hit is not None:
+            _record_verified_asset(ctx, hit)
             return hit
 
     # 5. Custom AI image tailored to this exact beat (Cloudflare Workers AI -> FluxNote -> Pollinations)
     ai_hit = _try_ai_image(ctx, ai_prompt, beat_idx)
     if ai_hit is not None:
         ctx.log(f"  [Beat {beat_idx}] Generated {ai_hit[2]} AI image -> {ai_hit[1]}")
+        _record_verified_asset(ctx, ai_hit)
         return ai_hit
 
-    # 6. Final relaxed retry (videos first, then images)
-    for q, v_cands in video_cache:
-        hit = _pick_best_from_candidates(ctx, v_cands, q, narration, beat_idx, duration_sec, min_score=0.35)
-        if hit is not None:
-            return hit
-    for q in queries[:2]:
-        relaxed = (
-            _search_wikimedia_images(q)
-            + _search_nasa_images(q)
-            + _search_pexels_images(ctx, q)
-            + _search_pixabay_images(ctx, q)
-        )
-        hit = _pick_best_from_candidates(ctx, relaxed, q, narration, beat_idx, duration_sec, min_score=0.5)
-        if hit is not None:
-            return hit
+    # 6. Subject-accurate fallback: reuse a clean verified shot of the main subject (with alternate zoom/pan)
+    # rather than inserting unrelated random filler footage.
+    if ctx.verified_subject_assets:
+        pick_idx = (beat_idx - 1) % len(ctx.verified_subject_assets)
+        reused_type, reused_url, orig_prov = ctx.verified_subject_assets[pick_idx]
+        ctx.log(f"  [Beat {beat_idx}] No new verified clip -> reusing clean '{orig_prov}' shot of '{subject}' -> {reused_url}")
+        return reused_type, reused_url, f"reused_{orig_prov}"
 
     return None

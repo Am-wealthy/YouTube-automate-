@@ -95,8 +95,8 @@ CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICT
 5. Keep the pace fast by changing the visual or camera action every 3 to 5 seconds.
 6. Use the Curiosity Gap (Open Loops): tease a payoff early (e.g., "The third one is the most surprising" or "And the reason why happens at the very end") while staying 100% on-topic.
 7. Open with a punchy 3 to 5 second hook delivering the title's promise + strongest visual immediately.
-8. For Short-Form ONLY: write the final line so it loops smoothly back into the opening hook.
-9. Close with a 1-sentence main takeaway (+ smooth loop bridge for Shorts) AND 1 simple question to spark comments.
+8. For Short-Form: ensure the final spoken sentence ends on a COMPLETE, satisfying payoff line. NEVER append or repeat the opening hook sentence at the end of the script, and NEVER cut off mid-sentence.
+9. Close with a 1-sentence main takeaway ending on a complete payoff AND 1 simple question to spark comments.
 10. Include 3 to 5 specific hashtags matching the exact topic.
 11. NICHE ISOLATION (CRITICAL): One video = one niche ([Animals | Nature/Geology | Psychology | History | Science]) = one central premise. Lock 100% of the script inside the single primary niche — NEVER blend unrelated animal trivia, geology tangents, psychology jargon, history detours, or other channel categories."""
 
@@ -106,18 +106,21 @@ SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT VIDEO EDITING STRUCTURE (S
    - Immediately follow the spoken title with a compelling question or intriguing statement (Curiosity Gap / Open Loop) that makes viewers watch until the very end (e.g., "Number four is the most surprising.").
    - Pair with the strongest [ON-SCREEN VISUAL] right behind/after the title card. Set "entryNumber": 0 and "badgeLabel": "THE HOOK".
 2. NUMBERED COUNTDOWN (Beats 2..N-1, ascending order: Number 1, Number 2, Number 3, ...):
-   - Present every point in a clear, bold, numbered sequence (1, 2, 3, ...).
+   - Present every point in a clear, bold, numbered sequence (1, 2, 3, ...). Keep every point directly tied to the main subject's core hook — zero unrelated tangents.
    - Set "entryNumber" to the exact integer (1, 2, 3, ...) and "badgeLabel" to "NUMBER 1", "NUMBER 2", etc.
-   - Format each numbered point into two explicit editing cues:
+   - Format each numbered point into explicit, subject-locked editing cues:
      * [ON-SCREEN VISUAL] ("onScreenVisual"): State the BOLD NUMBER that pops up alone on screen FIRST (e.g., "BOLD NUMBER 1 — ..."), followed by a specific description of the exact image or video clip needed for that point.
-     * [VOICEOVER] ("narration"): Write the spoken narration explaining that point in an engaging, conversational tone, explicitly opening with the number transition (e.g., "Number one. The first...").
+     * Narration ("narration"): Write the spoken narration explaining that point in an engaging, conversational tone, explicitly opening with the number transition (e.g., "Number one. The first...").
+     * Visual Query ("searchQuery"): "[Exact Main Subject] + [Specific Action or Feature in This Beat]". NEVER use vague single-word fallback queries like "water", "fish", "nature", "city", or "people".
+     * Fallback Visual ("fallbackVisual"): Clean, subject-accurate backup visual/diagram description if stock footage is unavailable.
+     * Match Check ("matchCheck"): One short sentence explaining how the visual directly proves the narration.
    - Also include a short punchy "onScreenText" highlight (2–4 words), "cameraMotion", "overlay", subtle "sfx", and subtle "musicCue".
-3. ENDING & ENGAGEMENT QUESTION + SEAMLESS LOOP (Final beat):
-   - Deliver a 1-sentence main takeaway whose final line loops smoothly straight back into Beat 1's opening hook.
+3. ENDING & ENGAGEMENT QUESTION (Final beat — COMPLETE PAYOFF):
+   - Deliver a 1-sentence main takeaway that ends on a COMPLETE, satisfying payoff line. Do NOT repeat or append the opening hook sentence at the end, and NEVER cut off mid-sentence.
    - Include 1 simple comment question ("commentPrompt") to spark comments.
    - Set "entryNumber": 0 and "badgeLabel": "TAKEAWAY".
 4. METADATA & PACKAGING:
-   - Include "chosen_topic" (1 line), "title" (short, clear keyword title), "thumbnail_idea" (simple high-contrast visual + 2–3 bold words for companion Long-Form), "hook_line", "ending_takeaway", "comment_prompt", "loop_bridge", and "hashtags" (3–5 specific topic hashtags)."""
+   - Include "chosen_topic" (1 line), "main_subject" (exact 2–4 word subject name locked across all queries), "title" (short, clear keyword title), "thumbnail_idea" (simple high-contrast visual + 2–3 bold words for companion Long-Form), "hook_line", "ending_takeaway", "comment_prompt", and "hashtags" (3–5 specific topic hashtags)."""
 
 LONG_SCRIPT_STRUCTURE_RULES = """### MANDATORY LONG-FORM VIDEO EDITING STRUCTURE (STRICT ORDER — DO NOT SKIP ANY):
 1. THE HOOK (`hook_beats`, 0–15 seconds):
@@ -909,17 +912,207 @@ def infer_item_label(topic: str) -> str:
     return "one"
 
 
+VAGUE_QUERY_TERMS: frozenset[str] = frozenset({
+    "water", "fish", "nature", "city", "people", "ocean", "sea", "animal", "animals",
+    "building", "buildings", "river", "forest", "sky", "space", "earth", "rock", "rocks",
+    "mountain", "mountains", "food", "science", "history", "psychology", "background",
+    "abstract", "texture", "video", "footage", "photo", "image", "clip", "scene", "view",
+    "shot", "dark", "light", "blue", "red", "green", "white", "black", "tree", "trees",
+    "bird", "birds", "plant", "plants", "fire", "ice", "wind", "rain", "cloud", "clouds",
+    "landscape", "scenery", "world", "place", "places", "thing", "things", "stuff",
+    "person", "man", "woman", "human", "humans", "crowd", "street", "room", "wall",
+    "stone", "stones", "underwater", "wildlife", "wild", "earth", "planet",
+})
+
+_QUERY_STOP_WORDS: frozenset[str] = frozenset({
+    "a", "an", "the", "of", "in", "on", "at", "to", "for", "and", "or", "by", "with",
+    "from", "into", "is", "are", "was", "were", "that", "this", "these", "those", "how",
+    "why", "what", "when", "where", "who", "its", "it", "their", "they", "them", "you",
+    "your", "one", "two", "three", "four", "five", "very", "just", "most", "more", "than",
+    "then", "also", "over", "under", "about", "after", "before", "through", "during",
+    "even", "still", "only", "real", "actually", "ever", "some", "stop", "stops",
+    "ways", "steps", "secrets", "facts", "reasons", "things", "rules", "signs", "hidden",
+    "bizarre", "strange", "crazy", "shocking", "amazing", "incredible", "unsolved",
+    "mystery", "mysteries", "truth", "never", "always", "can", "could", "will", "would",
+    "does", "did", "do", "shorts", "vertical", "cinematic", "hd", "4k", "close", "closeup",
+})
+
+
+def _meaningful_query_tokens(text: str) -> list[str]:
+    words = re.findall(r"[a-z0-9]{3,}", str(text or "").lower())
+    return [w for w in words if w not in _QUERY_STOP_WORDS]
+
+
+def is_vague_query(query: str) -> bool:
+    """Return True if a stock-media query is empty, single-word, or made only of vague filler nouns."""
+    toks = _meaningful_query_tokens(query)
+    if len(toks) < 2:
+        return True
+    non_vague = [t for t in toks if t not in VAGUE_QUERY_TERMS]
+    return len(non_vague) == 0
+
+
+def infer_main_subject(topic: str, title: str = "") -> str:
+    """Derive a concise 2-4 word concrete main subject name from topic/title."""
+    src = clean_display_title(topic or title)
+    src = re.sub(
+        r"^(?:top\s+)?\d+\s+(?:ways|steps|secrets|facts|reasons|places|animals|things|rules|engineering\s+steps|hidden\s+facts)\s+(?:that\s+|to\s+|engineers\s+|scientists\s+)?",
+        "",
+        src,
+        flags=re.IGNORECASE,
+    )
+    src = re.sub(
+        r"^(?:why|how|what|when|where|the\s+hidden|the\s+unsolved|the\s+real|the\s+secret\s+of|what\s+scientists\s+actually\s+found\s+at)\s+",
+        "",
+        src,
+        flags=re.IGNORECASE,
+    )
+    words = [w for w in re.findall(r"[A-Za-z0-9'-]+", src) if w.lower() not in _QUERY_STOP_WORDS]
+    if not words:
+        words = [w for w in re.findall(r"[A-Za-z0-9'-]+", clean_display_title(title or topic)) if len(w) >= 3]
+    if not words:
+        return ""
+    picked = words[:3]
+    return " ".join(w[:1].upper() + w[1:] if w.islower() else w for w in picked)
+
+
+def ensure_subject_locked_query(
+    query: str,
+    main_subject: str,
+    action_hint: str = "",
+    fallback_mode: bool = False,
+) -> str:
+    """Enforce '[Exact Main Subject] + [Specific Action or Feature]' and never return vague single-word queries."""
+    subj = re.sub(r"\s+", " ", str(main_subject or "").strip()).strip(" ,.-:")
+    raw_q = re.sub(r"\s+", " ", str(query or "").strip()).strip(" ,.-:")
+    hint = re.sub(r"\s+", " ", str(action_hint or "").strip()).strip(" ,.-:")
+
+    subj_toks = _meaningful_query_tokens(subj)
+    q_toks = _meaningful_query_tokens(raw_q)
+
+    # Extract concise non-stopword action tokens that aren't already inside main_subject
+    subj_set = set(subj_toks)
+    action_words = [
+        w for w in re.findall(r"[A-Za-z0-9-]+", raw_q)
+        if len(w) >= 3 and w.lower() not in _QUERY_STOP_WORDS and w.lower() not in subj_set
+    ]
+    if not action_words or is_vague_query(f"{subj} {' '.join(action_words)}"):
+        hint_words = [
+            w for w in re.findall(r"[A-Za-z0-9-]+", hint)
+            if len(w) >= 3 and w.lower() not in _QUERY_STOP_WORDS and w.lower() not in subj_set
+        ]
+        for hw in hint_words:
+            if hw.lower() not in {aw.lower() for aw in action_words}:
+                action_words.append(hw)
+
+    if subj:
+        max_act = 2 if fallback_mode else 4
+        trimmed_act = [w.lower() for w in action_words[:max_act]]
+        # Reject single vague word action when combined with a weak subject
+        if not trimmed_act:
+            trimmed_act = ["close", "view"] if fallback_mode else ["in", "action"]
+            if fallback_mode:
+                trimmed_act = ["detail", "view"]
+            else:
+                trimmed_act = ["close", "action"]
+        locked = f"{subj} {' '.join(trimmed_act)}".strip()
+        if is_vague_query(locked):
+            locked = f"{subj} documentary detail".strip()
+        return locked[:90]
+
+    # No main_subject provided: avoid single-word vague query by merging hint
+    if is_vague_query(raw_q):
+        merged = " ".join(dict.fromkeys([*q_toks, *_meaningful_query_tokens(hint)]))
+        if merged and not is_vague_query(merged):
+            return merged[:90]
+    return raw_q[:90]
+
+
+def ensure_complete_payoff_ending(
+    final_narration: str,
+    hook_narration: str = "",
+    takeaway: str = "",
+) -> str:
+    """Guarantee the final Short spoken line ends on a complete payoff (no hook repeat, no mid-sentence cutoff)."""
+    raw = re.sub(r"\s+", " ", str(final_narration or "").strip())
+    hook_clean = re.sub(r"\s+", " ", str(hook_narration or "").strip())
+    takeaway_clean = re.sub(r"\s+", " ", str(takeaway or "").strip())
+
+    # Split into sentences while keeping trailing '...' detectable
+    raw_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\s+(?=(?:Because|And that is|And that's|Which is why)\b)", raw) if s.strip()]
+    if not raw_sents:
+        raw_sents = [raw] if raw else []
+
+    _basic_stop = {
+        "the", "and", "for", "that", "this", "with", "from", "into", "are", "was", "were",
+        "have", "has", "had", "not", "but", "you", "your", "our", "their", "they", "them",
+    }
+
+    def _sent_toks(s: str) -> set[str]:
+        return {w for w in re.findall(r"[a-z0-9]{3,}", str(s or "").lower()) if w not in _basic_stop}
+
+    hook_toks_full = _sent_toks(hook_clean)
+    hook_sents = [
+        _sent_toks(hs)
+        for hs in re.split(r"(?<=[.!?])\s+", hook_clean)
+        if hs.strip()
+    ]
+
+    dangling_lead_re = re.compile(
+        r"^(?:because|and that(?:'s| is) (?:the exact |the )?(?:reason|why)|which is why|that(?:'s| is) why|so when|and so|but when)\b",
+        flags=re.IGNORECASE,
+    )
+    dangling_tail_re = re.compile(r"(?:\.\.\.|…|[,;:\u2014\u2013-]+)$")
+
+    kept: list[str] = []
+    for idx, sent in enumerate(raw_sents):
+        s_toks = _sent_toks(sent)
+        is_trailing = idx == len(raw_sents) - 1
+        # Drop trailing ellipsis/incomplete loop fragments (e.g., "Because rushing rivers...")
+        if dangling_tail_re.search(sent) and (
+            is_trailing or dangling_lead_re.match(sent) or len(s_toks) <= 5
+        ):
+            continue
+        if is_trailing and dangling_lead_re.match(sent) and not sent.endswith((".", "!", "?")):
+            continue
+        # Drop trailing sentence that repeats/appends the opening hook
+        if idx > 0 and s_toks:
+            repeats_hook = False
+            for h_set in hook_sents:
+                if h_set and len(h_set) >= 2 and len(s_toks & h_set) / max(1, len(h_set)) >= 0.72:
+                    repeats_hook = True
+                    break
+            if not repeats_hook and hook_toks_full and len(hook_toks_full) >= 4:
+                if len(s_toks & hook_toks_full) / len(hook_toks_full) >= 0.80:
+                    repeats_hook = True
+            if repeats_hook and (is_trailing or idx >= len(raw_sents) - 2):
+                continue
+        kept.append(sent)
+
+    result = " ".join(kept).strip()
+    # Strip any leftover trailing dangling conjunction/ellipsis even in single-sentence strings
+    result = re.sub(r"\s*(?:\b(?:because|and that(?:'s| is) (?:the exact )?(?:reason|why)|which is why)\b[^.!?]*)(?:\.\.\.|…)\s*$", "", result, flags=re.IGNORECASE).strip()
+    result = re.sub(r"(?:\.\.\.|…|[,;:\u2014\u2013-]+)$", "", result).strip()
+
+    if not result:
+        result = takeaway_clean or "That complete design solves the problem from start to finish."
+    if not result.endswith((".", "!", "?")):
+        result += "."
+    return result
+
+
 def format_structured_short_script(plan: dict[str, Any]) -> str:
     """Format a normalized Short plan strictly in editing-ready order:
-    Header -> THE HOOK -> NUMBERED COUNTDOWN ([ON-SCREEN VISUAL] / [VOICEOVER]) -> ENDING & ENGAGEMENT QUESTION -> Hashtags.
+    Header -> THE HOOK -> NUMBERED COUNTDOWN -> ENDING & ENGAGEMENT QUESTION -> Hashtags.
+    Every beat includes Narration, Visual Query, Fallback Visual, and Match Check.
     """
     chosen_topic = str(plan.get("chosenTopic") or plan.get("chosen_topic") or plan.get("title") or "").strip()
     title = str(plan.get("title") or chosen_topic).strip()
+    main_subject = str(plan.get("mainSubject") or plan.get("main_subject") or infer_main_subject(chosen_topic, title)).strip()
     thumb_idea = str(plan.get("thumbnailIdea") or plan.get("thumbnail_idea") or "").strip()
     hook_line = str(plan.get("hookLine") or plan.get("hook_line") or "").strip()
     takeaway = str(plan.get("endingTakeaway") or plan.get("ending_takeaway") or "").strip()
     comment_q = str(plan.get("commentPrompt") or plan.get("comment_prompt") or "").strip()
-    loop_bridge = str(plan.get("loopBridge") or plan.get("loop_bridge") or "").strip()
     raw_tags = plan.get("hashtags") or []
     hashtags = [str(t).strip() for t in raw_tags if str(t).strip()]
     beats = list(plan.get("beats") or [])
@@ -930,6 +1123,8 @@ def format_structured_short_script(plan: dict[str, Any]) -> str:
     ]
     if primary_niche:
         lines.append(f"Primary Niche (LOCKED): {primary_niche}")
+    if main_subject:
+        lines.append(f"Main Subject (LOCKED): {main_subject}")
     lines.append(f"Clickable Title: {title}")
     if thumb_idea:
         lines.append(f"Thumbnail Idea (for Long-Form): {thumb_idea}")
@@ -994,6 +1189,22 @@ def format_structured_short_script(plan: dict[str, Any]) -> str:
             parts.append("(" + " | ".join(meta_bits) + ")")
         return " ".join(parts).strip()
 
+    def _emit_beat_lock_fields(beat: dict[str, Any], narr_fallback: str = "") -> None:
+        narr = str(beat.get("narration") or narr_fallback).strip()
+        vq = str(beat.get("visualQuery") or beat.get("searchQuery") or "").strip()
+        if not vq:
+            vq = ensure_subject_locked_query("", main_subject, action_hint=str(beat.get("stageTitle") or narr))
+        fb_vis = str(beat.get("fallbackVisual") or "").strip()
+        if not fb_vis:
+            fb_vis = f"Clean verified shot or labeled diagram of {main_subject or title} showing {str(beat.get('stageTitle') or 'this step').lower()}."
+        match_chk = str(beat.get("matchCheck") or "").strip()
+        if not match_chk:
+            match_chk = f"Shows {main_subject or 'the exact subject'} demonstrating the point stated in this line."
+        lines.append(f"Narration: {narr}")
+        lines.append(f"Visual Query: {vq}")
+        lines.append(f"Fallback Visual: {fb_vis}")
+        lines.append(f"Match Check: {match_chk}")
+
     # 1. THE HOOK
     display_t = clean_display_title(title)
     lines.append("=== THE HOOK (0–5 SECONDS) ===")
@@ -1003,13 +1214,16 @@ def format_structured_short_script(plan: dict[str, Any]) -> str:
         if display_t and "TITLE CARD" not in hb_vis.upper():
             hb_vis = f"TITLE CARD pasted boldly front-center: '{display_t}' FIRST as voiceover calls it out — then cut to: {hb_vis}"
         lines.append(f"[ON-SCREEN VISUAL]: {hb_vis}")
-        lines.append(f"[VOICEOVER]: {str(hb.get('narration') or hook_line).strip()}")
+        _emit_beat_lock_fields(hb, narr_fallback=hook_line)
         for extra_hb in hook_beats[1:]:
             lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(extra_hb, bold_num=0)}")
-            lines.append(f"[VOICEOVER]: {str(extra_hb.get('narration') or '').strip()}")
+            _emit_beat_lock_fields(extra_hb)
     else:
         lines.append(f"[ON-SCREEN VISUAL]: TITLE CARD pasted boldly front-center: '{display_t}' FIRST as voiceover calls it out — then cut to strongest B-roll.")
-        lines.append(f"[VOICEOVER]: {hook_line}")
+        lines.append(f"Narration: {hook_line}")
+        lines.append(f"Visual Query: {ensure_subject_locked_query('', main_subject, action_hint=display_t)}")
+        lines.append(f"Fallback Visual: Clean labeled title card showing {main_subject or display_t}.")
+        lines.append(f"Match Check: Introduces {main_subject or display_t} directly matching the spoken hook.")
     lines.append("")
 
     # 2. NUMBERED COUNTDOWN
@@ -1023,18 +1237,16 @@ def format_structured_short_script(plan: dict[str, Any]) -> str:
         heading = f"Number {num}: {stage}" if stage else f"Number {num}"
         lines.append(heading)
         lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(cb, bold_num=num)}")
-        lines.append(f"[VOICEOVER]: {str(cb.get('narration') or '').strip()}")
+        _emit_beat_lock_fields(cb)
         lines.append("")
 
-    # 3. ENDING & ENGAGEMENT QUESTION (LOOPS BACK TO HOOK)
+    # 3. ENDING & ENGAGEMENT QUESTION (COMPLETE PAYOFF)
     lines.append("=== ENDING & ENGAGEMENT QUESTION ===")
     for eb in ending_beats:
         lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(eb, bold_num=0)}")
-        lines.append(f"[VOICEOVER]: {str(eb.get('narration') or '').strip()}")
+        _emit_beat_lock_fields(eb)
     if takeaway:
         lines.append(f"Takeaway: {takeaway}")
-    if loop_bridge:
-        lines.append(f"Loop Bridge (flows back into Hook): {loop_bridge}")
     if comment_q:
         lines.append(f"Engagement Question: {comment_q}")
     lines.append("")
