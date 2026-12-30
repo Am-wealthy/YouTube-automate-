@@ -304,30 +304,19 @@ STRICT RULES:
 
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
     if groq_key:
-        import urllib.request
-
-        groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
-        body = json.dumps({
-            "model": groq_model,
-            "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.95,
-            "max_tokens": 80,
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            "https://api.groq.com/openai/v1/chat/completions",
-            data=body,
-            headers={
-                "Authorization": f"Bearer {groq_key}",
-                "Content-Type": "application/json",
-                "User-Agent": "YouTubeAutomateShorts/1.0",
-            },
-            method="POST",
-        )
         try:
-            with urllib.request.urlopen(req, timeout=30) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            txt = (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
-            line = txt.splitlines()[0].strip(" \"'`-•")
+            from edge_tts_director import call_groq_chat_completion
+
+            txt, _ = call_groq_chat_completion(
+                messages=[{"role": "user", "content": prompt}],
+                api_key=groq_key,
+                json_mode=False,
+                temperature=0.95,
+                max_tokens=256,
+                timeout=30,
+                user_agent="YouTubeAutomateShorts/1.0",
+            )
+            line = txt.strip().splitlines()[0].strip(" \"'`-•") if txt.strip() else ""
             if 5 <= len(line.split()) <= 18:
                 return line
         except Exception:

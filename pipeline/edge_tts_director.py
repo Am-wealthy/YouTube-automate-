@@ -288,11 +288,158 @@ Return ONLY a valid JSON object (no markdown fences, no commentary) with:
   - "sfx": One of ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "none"]."""
 
 
+DEPRECATED_GROQ_MODELS: frozenset[str] = frozenset({
+    "llama-3.3-70b-versatile",
+    "llama-3.1-70b-versatile",
+    "llama3-70b-8192",
+    "llama3-8b-8192",
+    "mixtral-8x7b-32768",
+})
+DEFAULT_GROQ_MODELS: tuple[str, ...] = (
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
+)
+
+
+def _discover_active_groq_models(api_key: str, timeout: int = 15) -> list[str]:
+    """Query Groq /openai/v1/models dynamically when static model IDs return 404."""
+    import urllib.request
+
+    req = urllib.request.Request(
+        "https://api.groq.com/openai/v1/models",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "YouTubeAutomatePipeline/1.0",
+        },
+        method="GET",
+    )
+    skip_tokens = ("whisper", "tts", "guard", "safeguard", "embed", "audio", "playai", "orpheus", "vision", "prompt-guard")
+    found: list[str] = []
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        for item in payload.get("data") or []:
+            mid = str(item.get("id") or "").strip()
+            low = mid.lower()
+            if not mid or mid in DEPRECATED_GROQ_MODELS:
+                continue
+            if item.get("active") is False:
+                continue
+            if any(tok in low for tok in skip_tokens):
+                continue
+            found.append(mid)
+    except Exception:
+        return []
+    # Prefer gpt-oss-120b, then llama/qwen/gemma large chat models
+    def _rank(m: str) -> tuple[int, str]:
+        low = m.lower()
+        if "gpt-oss-120b" in low:
+            return (0, m)
+        if "gpt-oss-20b" in low:
+            return (1, m)
+        if "llama" in low or "qwen" in low or "kimi" in low:
+            return (2, m)
+        return (3, m)
+    found.sort(key=_rank)
+    return found
+
+
+def call_groq_chat_completion(
+    messages: list[dict[str, str]],
+    api_key: str = "",
+    json_mode: bool = True,
+    temperature: float = 0.5,
+    max_tokens: int = 6144,
+    timeout: int = 90,
+    user_agent: str = "YouTubeAutomatePipeline/1.0",
+    log_fn: Any = None,
+) -> tuple[str, str]:
+    """Call Groq chat completions with automatic fallback off retired models and dynamic 404 recovery.
+
+    Returns (content_text, model_used).
+    """
+    import urllib.error
+    import urllib.request
+
+    key = (api_key or os.getenv("GROQ_API_KEY", "")).strip()
+    if not key:
+        raise RuntimeError("GROQ_API_KEY is not configured.")
+
+    candidates: list[str] = []
+    env_groq = os.getenv("GROQ_MODEL", "").strip()
+    if env_groq and env_groq not in DEPRECATED_GROQ_MODELS:
+        candidates.append(env_groq)
+    elif env_groq in DEPRECATED_GROQ_MODELS and log_fn:
+        log_fn(f"  Skipping deprecated GROQ_MODEL '{env_groq}'; using active replacement.")
+    for m in DEFAULT_GROQ_MODELS:
+        if m not in candidates:
+            candidates.append(m)
+
+    tried: set[str] = set()
+    discovered = False
+    last_err: Exception | None = None
+
+    idx = 0
+    while idx < len(candidates):
+        model_id = candidates[idx]
+        idx += 1
+        if model_id in tried:
+            continue
+        tried.add(model_id)
+        payload_dict: dict[str, Any] = {
+            "model": model_id,
+            "messages": messages,
+            "temperature": temperature,
+            "max_tokens": max(64, min(8192, int(max_tokens))),
+        }
+        if json_mode:
+            payload_dict["response_format"] = {"type": "json_object"}
+        body = json.dumps(payload_dict).encode("utf-8")
+        req = urllib.request.Request(
+            "https://api.groq.com/openai/v1/chat/completions",
+            data=body,
+            headers={
+                "Authorization": f"Bearer {key}",
+                "Content-Type": "application/json",
+                "User-Agent": user_agent,
+            },
+            method="POST",
+        )
+        if log_fn:
+            log_fn(f"  Calling Groq ({model_id})...")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            choices = data.get("choices") or []
+            content = str(((choices[0].get("message") or {}).get("content")) or "").strip() if choices else ""
+            if content:
+                return content, model_id
+            last_err = RuntimeError(f"Groq ({model_id}) returned empty content.")
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="ignore")[:260]
+            except Exception:
+                pass
+            last_err = RuntimeError(f"Groq ({model_id}) HTTP {exc.code}: {err_body or exc.reason}")
+            # On 404 (model_not_found), discover active models dynamically once
+            if exc.code == 404 and not discovered:
+                discovered = True
+                for dyn_m in _discover_active_groq_models(key):
+                    if dyn_m not in tried and dyn_m not in candidates:
+                        candidates.append(dyn_m)
+        except Exception as exc:
+            last_err = RuntimeError(f"Groq ({model_id}) failed: {exc}")
+
+    raise RuntimeError(str(last_err or "All Groq fallback models failed."))
+
+
 def generate_director_script(topic: str, scene_count: int = 8) -> dict[str, Any]:
-    """Generate a director JSON script via Gemini (with Groq fallback)."""
+    """Generate a director JSON script via Gemini (with resilient Groq fallback)."""
     prompt = build_director_prompt(topic, scene_count=scene_count)
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    last_err: Exception | None = None
+    gemini_err: Exception | None = None
+    groq_err: Exception | None = None
 
     if api_key:
         from google import genai
@@ -320,39 +467,33 @@ def generate_director_script(topic: str, scene_count: int = 8) -> dict[str, Any]
                 parsed = json.loads(_strip_fences(getattr(resp, "text", "") or ""))
                 return normalize_director_plan(parsed, topic)
             except Exception as exc:
-                last_err = exc
+                gemini_err = exc
 
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
     if groq_key:
-        import urllib.request
+        try:
+            raw, _ = call_groq_chat_completion(
+                messages=[
+                    {"role": "system", "content": "Return strictly valid JSON ONLY."},
+                    {"role": "user", "content": prompt},
+                ],
+                api_key=groq_key,
+                json_mode=True,
+                temperature=0.65,
+                max_tokens=6144,
+                timeout=90,
+                user_agent="YouTubeAutomateDirector/1.0",
+            )
+            return normalize_director_plan(json.loads(_strip_fences(raw)), topic)
+        except Exception as exc:
+            groq_err = exc
 
-        groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
-        body = json.dumps({
-            "model": groq_model,
-            "messages": [
-                {"role": "system", "content": "Return strictly valid JSON ONLY."},
-                {"role": "user", "content": prompt},
-            ],
-            "response_format": {"type": "json_object"},
-            "temperature": 0.65,
-            "max_tokens": 3072,
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            "https://api.groq.com/openai/v1/chat/completions",
-            data=body,
-            headers={
-                "Authorization": f"Bearer {groq_key}",
-                "Content-Type": "application/json",
-                "User-Agent": "YouTubeAutomateDirector/1.0",
-            },
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=90) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        raw = _strip_fences((((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or "")
-        return normalize_director_plan(json.loads(raw), topic)
-
-    raise RuntimeError(f"GEMINI_API_KEY (or GROQ_API_KEY) is required to generate director script. Last error: {last_err}")
+    details = []
+    if gemini_err:
+        details.append(f"Gemini: {gemini_err}")
+    if groq_err:
+        details.append(f"Groq: {groq_err}")
+    raise RuntimeError(f"All Gemini (and Groq fallback) attempts failed. {' | '.join(details) or 'No API keys configured.'}")
 
 
 def build_ffmpeg_overlay_filter(overlay: str, width: int = 1920, height: int = 1080) -> str:

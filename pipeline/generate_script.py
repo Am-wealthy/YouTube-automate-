@@ -53,6 +53,7 @@ from edge_tts_director import (  # noqa: E402
     DEFAULT_TTS_RATE,
     LONG_SCRIPT_STRUCTURE_RULES,
     PRIMARY_VOICE,
+    call_groq_chat_completion,
     clean_display_title,
     ensure_hook_calls_out_title,
     ensure_spoken_number_lead,
@@ -1389,40 +1390,22 @@ def _generate_with_groq(
     max_output_tokens: int = 8192,
     api_key: str = "",
 ) -> str:
-    """OpenAI-compatible Groq JSON fallback using GROQ_API_KEY (never hardcoded)."""
-    import urllib.request
-
-    key = (api_key or os.getenv("GROQ_API_KEY", "")).strip()
-    if not key:
-        raise RuntimeError("GROQ_API_KEY is not configured.")
-    groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
-    payload = json.dumps({
-        "model": groq_model,
-        "messages": [
+    """OpenAI-compatible Groq JSON fallback with active model rotation and 404 recovery."""
+    content, used_model = call_groq_chat_completion(
+        messages=[
             {"role": "system", "content": system_instruction + "\n\nRespond with valid JSON ONLY."},
             {"role": "user", "content": contents},
         ],
-        "response_format": {"type": "json_object"},
-        "temperature": 0.4,
-        "max_tokens": max(512, min(8192, int(max_output_tokens))),
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        "https://api.groq.com/openai/v1/chat/completions",
-        data=payload,
-        headers={
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-            "User-Agent": "YouTubeAutomatePipeline/1.0",
-        },
-        method="POST",
+        api_key=api_key,
+        json_mode=True,
+        temperature=0.4,
+        max_tokens=max(512, min(8192, int(max_output_tokens))),
+        timeout=120,
+        user_agent="YouTubeAutomatePipeline/1.0",
+        log_fn=lambda msg: print(msg, flush=True),
     )
-    print(f"Calling Groq fallback ({groq_model}) for JSON generation...", flush=True)
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    choices = data.get("choices") or []
-    if not choices:
-        return ""
-    return str(((choices[0].get("message") or {}).get("content")) or "").strip()
+    print(f"Groq fallback succeeded ({used_model}).", flush=True)
+    return content
 
 
 def generate_outline(

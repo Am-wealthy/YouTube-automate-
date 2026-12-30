@@ -57,6 +57,7 @@ from edge_tts_director import (  # noqa: E402
     SHORT_VOICE as DIRECTOR_SHORT_VOICE,
     TARGET_LOUDNORM_FILTER,
     build_voice_candidate_chain,
+    call_groq_chat_completion,
     check_audio_health_gate,
     clamp_word_timings,
     clean_display_title,
@@ -689,7 +690,8 @@ EXACT JSON SCHEMA:
   ]
 }}"""
 
-    last_err: Exception | None = None
+    gemini_err: Exception | None = None
+    groq_err: Exception | None = None
     for model_name in models:
         for attempt in range(1, 3):
             try:
@@ -706,46 +708,39 @@ EXACT JSON SCHEMA:
                 parsed = json.loads(raw)
                 return normalize_plan(parsed, topic, media_dir)
             except Exception as exc:
-                last_err = exc
+                gemini_err = exc
                 log(f"  Gemini attempt failed ({model_name}): {str(exc)[:200]}")
 
     groq_key = os.getenv("GROQ_API_KEY", "").strip()
     if groq_key:
         try:
-            import urllib.request
-
-            groq_model = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip() or "llama-3.3-70b-versatile"
-            log(f"Falling back to Groq ({groq_model}) for Short script...")
-            body = json.dumps({
-                "model": groq_model,
-                "messages": [
+            log("Falling back to Groq for Short script...")
+            raw_groq, used_model = call_groq_chat_completion(
+                messages=[
                     {"role": "system", "content": "Respond with valid JSON ONLY."},
                     {"role": "user", "content": prompt},
                 ],
-                "response_format": {"type": "json_object"},
-                "temperature": 0.5,
-                "max_tokens": 3072,
-            }).encode("utf-8")
-            req = urllib.request.Request(
-                "https://api.groq.com/openai/v1/chat/completions",
-                data=body,
-                headers={
-                    "Authorization": f"Bearer {groq_key}",
-                    "Content-Type": "application/json",
-                    "User-Agent": "YouTubeAutomateShorts/1.0",
-                },
-                method="POST",
+                api_key=groq_key,
+                json_mode=True,
+                temperature=0.5,
+                max_tokens=6144,
+                timeout=90,
+                user_agent="YouTubeAutomateShorts/1.0",
+                log_fn=log,
             )
-            with urllib.request.urlopen(req, timeout=90) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            raw = strip_json_fences((((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or "")
-            parsed = json.loads(raw)
+            log(f"  Groq fallback succeeded using model '{used_model}'.")
+            parsed = json.loads(strip_json_fences(raw_groq))
             return normalize_plan(parsed, topic, media_dir)
         except Exception as exc:
-            last_err = exc
-            log(f"  Groq fallback failed: {str(exc)[:200]}")
+            groq_err = exc
+            log(f"  Groq fallback failed: {str(exc)[:260]}")
 
-    raise RuntimeError(f"All Gemini (and Groq fallback) attempts failed: {last_err}")
+    details = []
+    if gemini_err:
+        details.append(f"Gemini: {gemini_err}")
+    if groq_err:
+        details.append(f"Groq: {groq_err}")
+    raise RuntimeError(f"All Gemini (and Groq fallback) attempts failed: {' | '.join(details) or 'unknown error'}")
 
 
 def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
