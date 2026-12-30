@@ -100,27 +100,31 @@ CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICT
 10. Include 3 to 5 specific hashtags matching the exact topic.
 11. NICHE ISOLATION (CRITICAL): One video = one niche ([Animals | Nature/Geology | Psychology | History | Science]) = one central premise. Lock 100% of the script inside the single primary niche — NEVER blend unrelated animal trivia, geology tangents, psychology jargon, history detours, or other channel categories."""
 
-SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT VIDEO EDITING STRUCTURE (STRICT ORDER — DO NOT SKIP ANY):
-1. THE HOOK (Beat 1, 3–5 seconds):
-   - Paste the Clickable Title (clean short topic title, no #shorts) boldly in front-center of the screen FIRST from 0:00 while the [VOICEOVER] calls it out aloud.
-   - Immediately follow the spoken title with a compelling question or intriguing statement (Curiosity Gap / Open Loop) that makes viewers watch until the very end (e.g., "Number four is the most surprising.").
-   - Pair with the strongest [ON-SCREEN VISUAL] right behind/after the title card. Set "entryNumber": 0 and "badgeLabel": "THE HOOK".
-2. NUMBERED COUNTDOWN (Beats 2..N-1, ascending order: Number 1, Number 2, Number 3, ...):
-   - Present every point in a clear, bold, numbered sequence (1, 2, 3, ...). Keep every point directly tied to the main subject's core hook — zero unrelated tangents.
-   - Set "entryNumber" to the exact integer (1, 2, 3, ...) and "badgeLabel" to "NUMBER 1", "NUMBER 2", etc.
-   - Format each numbered point into explicit, subject-locked editing cues:
-     * [ON-SCREEN VISUAL] ("onScreenVisual"): State the BOLD NUMBER that pops up alone on screen FIRST (e.g., "BOLD NUMBER 1 — ..."), followed by a specific description of the exact image or video clip needed for that point.
-     * Narration ("narration"): Write the spoken narration explaining that point in an engaging, conversational tone, explicitly opening with the number transition (e.g., "Number one. The first...").
-     * Visual Query ("searchQuery"): "[Exact Main Subject] + [Specific Action or Feature in This Beat]". NEVER use vague single-word fallback queries like "water", "fish", "nature", "city", or "people".
-     * Fallback Visual ("fallbackVisual"): Clean, subject-accurate backup visual/diagram description if stock footage is unavailable.
-     * Match Check ("matchCheck"): One short sentence explaining how the visual directly proves the narration.
-   - Also include a short punchy "onScreenText" highlight (2–4 words), "cameraMotion", "overlay", subtle "sfx", and subtle "musicCue".
-3. ENDING & ENGAGEMENT QUESTION (Final beat — COMPLETE PAYOFF):
-   - Deliver a 1-sentence main takeaway that ends on a COMPLETE, satisfying payoff line. Do NOT repeat or append the opening hook sentence at the end, and NEVER cut off mid-sentence.
-   - Include 1 simple comment question ("commentPrompt") to spark comments.
-   - Set "entryNumber": 0 and "badgeLabel": "TAKEAWAY".
-4. METADATA & PACKAGING:
-   - Include "chosen_topic" (1 line), "main_subject" (exact 2–4 word subject name locked across all queries), "title" (short, clear keyword title), "thumbnail_idea" (simple high-contrast visual + 2–3 bold words for companion Long-Form), "hook_line", "ending_takeaway", "comment_prompt", and "hashtags" (3–5 specific topic hashtags)."""
+SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT-FORM DOCUMENTARY STRUCTURE (45–60 SECONDS, 4–5 CONNECTED BEATS — NO ROBOTIC "NUMBER 1, 2, 3" CARDS):
+After the Clickable Title card display and spoken callout:
+1. SUBJECT FIRST, EARNED HOOK (Beat 1 — stage: "hook", ~8–10s):
+   - Paste the Clickable Title (clean short topic title, no #shorts) boldly front-center FIRST from 0:00 while the voiceover calls it out aloud.
+   - Name the exact required_entity within the first 2 seconds.
+   - If using a contrarian hook ("prove X wrong"), state the actual misconception in one short clause and promise the real mechanism.
+   - Set "entryNumber": 0 and "badgeLabel": "HOOK".
+2. NARRATIVE ARC (4–5 connected beats, NO robotic "Number 1, 2, 3" cards or spoken number prefixes):
+   - hook: Hook & Misconception
+   - mechanism: Core Anatomy / Mechanism (what makes it work; explain cause -> effect, not raw measurements)
+   - advantage: Real-World Advantage (how it changes survival, performance, or behavior)
+   - tradeoff: Limits / Trade-off (real constraint or cost that adds credibility and depth)
+   - payoff: Payoff Takeaway (complete, satisfying final sentence — NEVER repeat the opening hook, NEVER cut off mid-sentence)
+3. DEPTH OVER SPEED:
+   - Give every beat room to breathe: roughly 8–12 seconds of spoken copy (min_duration_sec: 8, ~20–28 words per beat).
+   - Explain cause -> effect with smooth transitions between beats; cut filler adjectives and trivia-list pacing.
+4. DOMAIN & ENTITY LOCK (ANTI-DRIFT):
+   - Declare "domain" (e.g., marine_biology, astronomy, terrestrial_wildlife, geology, engineering, ancient_history, psychology, physics).
+   - Declare "required_entity" (exact subject name locked across all beats).
+   - Declare "forbidden_domains" (e.g., if domain is marine_biology, forbid ["space", "planets", "land_mammals"]).
+5. STRICT MEDIA QUERIES:
+   - Every beat's "visual_query" MUST explicitly include required_entity + the concrete physical action or feature shown. Never output generic nouns alone.
+   - Every beat MUST include "fallback_visual" (clean, subject-accurate backup description) and "on_screen_caption" (punchy 2–5 word visual caption).
+6. REJECT MISMATCHES:
+   - Any candidate clip or image that does not clearly depict required_entity or matches forbidden_domains MUST be discarded before rendering."""
 
 LONG_SCRIPT_STRUCTURE_RULES = """### MANDATORY LONG-FORM VIDEO EDITING STRUCTURE (STRICT ORDER — DO NOT SKIP ANY):
 1. THE HOOK (`hook_beats`, 0–15 seconds):
@@ -1242,155 +1246,279 @@ def ensure_complete_payoff_ending(
     return result
 
 
+SHORT_ARC_STAGES: tuple[str, ...] = ("hook", "mechanism", "advantage", "tradeoff", "payoff")
+SHORT_STAGE_BADGES: dict[str, str] = {
+    "hook": "HOOK",
+    "mechanism": "MECHANISM",
+    "advantage": "ADVANTAGE",
+    "tradeoff": "LIMITS",
+    "payoff": "PAYOFF",
+}
+
+DOMAIN_FORBIDDEN_DEFAULTS: dict[str, tuple[str, ...]] = {
+    "marine_biology": ("space", "planets", "land_mammals", "city"),
+    "terrestrial_wildlife": ("space", "planets", "marine_biology", "city"),
+    "astronomy": ("marine_biology", "land_mammals", "insects", "city", "food"),
+    "geology": ("space", "planets", "land_mammals", "marine_biology"),
+    "engineering": ("space", "planets", "land_mammals", "marine_biology"),
+    "ancient_history": ("space", "planets", "modern_cars", "smartphones"),
+    "psychology": ("space", "planets", "marine_biology", "volcanoes"),
+    "physics": ("land_mammals", "marine_biology", "food", "fashion"),
+    "botany": ("space", "planets", "marine_biology", "city"),
+    "paleontology": ("modern_cars", "smartphones", "city", "space"),
+    "meteorology": ("marine_biology", "land_mammals", "food", "fashion"),
+    "microbiology": ("space", "planets", "land_mammals", "city"),
+}
+
+DOMAIN_FORBIDDEN_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "space": ("galaxy", "nebula", "cosmos", "astronaut", "rocket", "satellite", "telescope", "orbit", "outer space", "milky way", "black hole", "supernova"),
+    "planets": ("planet", "planets", "mars", "jupiter", "saturn", "venus", "mercury", "neptune", "uranus", "pluto", "moon", "lunar", "solar system", "exoplanet", "asteroid"),
+    "astronomy": ("galaxy", "nebula", "planet", "planets", "mars", "jupiter", "saturn", "asteroid", "comet", "starfield", "astronaut", "telescope", "orbit"),
+    "land_mammals": ("lion", "tiger", "elephant", "giraffe", "wolf", "bear", "deer", "horse", "dog", "cat", "zebra", "cheetah", "rhino", "hippo", "kangaroo", "monkey", "gorilla", "leopard", "cattle", "sheep"),
+    "terrestrial_mammals": ("lion", "tiger", "elephant", "giraffe", "wolf", "bear", "deer", "horse", "dog", "cat", "zebra", "cheetah", "rhino", "hippo", "monkey", "gorilla"),
+    "marine_biology": ("octopus", "squid", "whale", "dolphin", "shark", "coral reef", "jellyfish", "seahorse", "starfish", "tuna", "salmon", "clam", "crab", "lobster", "sea turtle"),
+    "insects": ("ant", "ants", "bee", "bees", "beetle", "butterfly", "mosquito", "spider", "wasp", "grasshopper", "termite"),
+    "city": ("skyscraper", "traffic", "highway", "subway", "billboard", "shopping mall", "apartment", "office building", "downtown", "nightlife"),
+    "modern_cars": ("sedan", "suv", "sports car", "highway traffic", "parking lot", "motorway"),
+    "smartphones": ("smartphone", "iphone", "laptop", "tablet", "keyboard", "social media"),
+    "food": ("pizza", "burger", "sushi", "pasta", "dessert", "cooking", "restaurant", "kitchen", "coffee shop"),
+    "fashion": ("runway", "handbag", "lipstick", "sneakers", "high heels"),
+    "volcanoes": ("lava", "magma", "eruption", "volcano", "pyroclastic"),
+}
+
+
+def infer_short_domain(topic: str, niche: str = "") -> str:
+    """Infer a concise snake_case domain tag for strict anti-drift visual locking."""
+    low = str(topic or "").lower()
+    if any(k in low for k in ("octopus", "whale", "shark", "dolphin", "ocean", "trench", "coral", "squid", "jellyfish", "tardigrade", "marine", "fish", "sea", "reef", "bioluminescen")):
+        return "marine_biology"
+    if any(k in low for k in ("planet", "mars", "jupiter", "saturn", "moon", "galaxy", "black hole", "star", "space", "orbit", "asteroid", "comet", "nasa", "solar")):
+        return "astronomy"
+    if any(k in low for k in ("dinosaur", "fossil", "trex", "mammoth", "amber", "extinct", "cretaceous", "jurassic")):
+        return "paleontology"
+    if any(k in low for k in ("ant ", "ants", "lion", "tiger", "elephant", "eagle", "bird", "wolf", "cheetah", "snake", "spider", "bee", "migration", "predator", "wildlife")):
+        return "terrestrial_wildlife"
+    if any(k in low for k in ("pompeii", "roman", "egypt", "pyramid", "maya", "ancient", "empire", "tomb", "ruins", "bronze age", "temple", "stonehenge")):
+        return "ancient_history"
+    if any(k in low for k in ("volcano", "lava", "earthquake", "glacier", "canyon", "hole", "drilled", "crust", "tectonic", "sinkhole", "cave", "waterfall", "blood falls")):
+        return "geology"
+    if any(k in low for k in ("dam", "bridge", "tunnel", "tower", "concrete", "turbine", "engine", "skyscraper", "spillway", "submarine", "aircraft", "rocket")):
+        return "engineering"
+    if any(k in low for k in ("brain", "memory", "sleep", "dream", "fear", "bias", "habit", "psychology", "attention", "mind", "stress")):
+        return "psychology"
+    if any(k in low for k in ("bacteria", "virus", "cell", "dna", "microbe", "amoeba", "fungi", "mushroom", "microscop")):
+        return "microbiology"
+    if any(k in low for k in ("tree", "plant", "flower", "seed", "leaf", "root", "forest", "bamboo", "cactus", "mangrove")):
+        return "botany"
+    if any(k in low for k in ("lightning", "hurricane", "tornado", "storm", "cloud", "wind", "blizzard", "aurora", "rain")):
+        return "meteorology"
+    n_low = str(niche or "").lower()
+    if "animal" in n_low:
+        return "terrestrial_wildlife"
+    if "geo" in n_low or "nature" in n_low:
+        return "geology"
+    if "psych" in n_low:
+        return "psychology"
+    if "hist" in n_low:
+        return "ancient_history"
+    return "physics"
+
+
+def default_forbidden_domains(domain: str) -> list[str]:
+    """Return sensible forbidden visual domains for a locked primary domain."""
+    key = re.sub(r"[^a-z0-9_]+", "_", str(domain or "").strip().lower()).strip("_")
+    items = DOMAIN_FORBIDDEN_DEFAULTS.get(key)
+    if items:
+        return list(items)
+    if "marine" in key or "ocean" in key or "aquatic" in key:
+        return list(DOMAIN_FORBIDDEN_DEFAULTS["marine_biology"])
+    if "space" in key or "astro" in key or "planet" in key:
+        return list(DOMAIN_FORBIDDEN_DEFAULTS["astronomy"])
+    if "wild" in key or "animal" in key or "mammal" in key:
+        return list(DOMAIN_FORBIDDEN_DEFAULTS["terrestrial_wildlife"])
+    return ["space", "planets", "food", "fashion"]
+
+
+def expand_forbidden_keywords(forbidden_domains: list[str] | tuple[str, ...]) -> set[str]:
+    """Expand forbidden domain labels into lowercase exact/phrase keywords for candidate rejection."""
+    kws: set[str] = set()
+    for raw_dom in forbidden_domains or ():
+        dom = re.sub(r"[^a-z0-9_]+", "_", str(raw_dom or "").strip().lower()).strip("_")
+        if not dom:
+            continue
+        if dom in DOMAIN_FORBIDDEN_KEYWORDS:
+            kws.update(DOMAIN_FORBIDDEN_KEYWORDS[dom])
+        # Also include readable label tokens (>= 4 chars) for custom forbidden domains
+        readable = dom.replace("_", " ").strip()
+        if len(readable) >= 4:
+            kws.add(readable)
+        for tok in readable.split():
+            if len(tok) >= 4 and tok not in ("land", "wild", "life", "real", "type", "item", "form"):
+                kws.add(tok)
+    return kws
+
+
+def normalize_short_stage(raw_stage: str, idx: int, total: int) -> str:
+    """Normalize a Short beat stage into hook | mechanism | advantage | tradeoff | payoff."""
+    low = re.sub(r"[^a-z]+", "", str(raw_stage or "").strip().lower())
+    if low in SHORT_ARC_STAGES:
+        return low
+    if "hook" in low or "intro" in low or "misconcep" in low:
+        return "hook"
+    if "mech" in low or "anatomy" in low or "how" in low or "core" in low:
+        return "mechanism"
+    if "advant" in low or "surviv" in low or "benefit" in low or "edge" in low:
+        return "advantage"
+    if "trade" in low or "limit" in low or "risk" in low or "cost" in low or "weak" in low:
+        return "tradeoff"
+    if "payoff" in low or "takeaway" in low or "end" in low or "outro" in low or "conclu" in low:
+        return "payoff"
+    if idx == 1:
+        return "hook"
+    if idx == total:
+        return "payoff"
+    if total <= 4:
+        return ("hook", "mechanism", "advantage", "payoff")[min(idx - 1, 3)]
+    return SHORT_ARC_STAGES[min(idx - 1, len(SHORT_ARC_STAGES) - 1)]
+
+
+def strip_robotic_number_lead(narration: str) -> str:
+    """Remove robotic 'Number one. The first...' countdown prefixes from Short documentary narration."""
+    s = str(narration or "").strip()
+    if not s:
+        return s
+    s = re.sub(
+        r"^(?:number\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)[.:\-—]?\s*"
+        r"(?:the\s+(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+[a-z]+[.:\-—]?\s*)?)",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    ).strip()
+    s = re.sub(r"^#\s*\d+[.:\-—]?\s*", "", s).strip()
+    if s and s[0].islower():
+        s = s[0].upper() + s[1:]
+    return s
+
+
+def build_short_json_output(plan: dict[str, Any]) -> dict[str, Any]:
+    """Build the exact clean Short-form JSON output schema requested for authoritative vertical documentaries."""
+    title = str(plan.get("title") or "").strip()
+    domain = str(plan.get("domain") or infer_short_domain(str(plan.get("chosenTopic") or title), str(plan.get("primaryNiche") or ""))).strip()
+    required_entity = str(plan.get("required_entity") or plan.get("mainSubject") or infer_main_subject(str(plan.get("chosenTopic") or title), title)).strip()
+    forbidden = list(plan.get("forbidden_domains") or default_forbidden_domains(domain))
+    raw_beats = list(plan.get("beats") or [])
+    total = len(raw_beats)
+    out_beats: list[dict[str, Any]] = []
+    for idx, b in enumerate(raw_beats, start=1):
+        stage = normalize_short_stage(str(b.get("stage") or b.get("badgeLabel") or ""), idx, total)
+        vq = str(b.get("visual_query") or b.get("visualQuery") or b.get("searchQuery") or "").strip()
+        fb_vis = str(b.get("fallback_visual") or b.get("fallbackVisual") or "").strip()
+        cap = str(b.get("on_screen_caption") or b.get("onScreenText") or b.get("stageTitle") or "").strip()
+        min_d = int(round(max(8, float(b.get("min_duration_sec") or b.get("durationSec") or 8))))
+        out_beats.append({
+            "stage": stage,
+            "narration": str(b.get("narration") or "").strip(),
+            "on_screen_caption": cap,
+            "visual_query": vq,
+            "fallback_visual": fb_vis,
+            "min_duration_sec": min_d,
+        })
+    return {
+        "title": title,
+        "domain": domain,
+        "required_entity": required_entity,
+        "forbidden_domains": forbidden,
+        "beats": out_beats,
+    }
+
+
 def format_structured_short_script(plan: dict[str, Any]) -> str:
-    """Format a normalized Short plan strictly in editing-ready order:
-    Header -> THE HOOK -> NUMBERED COUNTDOWN -> ENDING & ENGAGEMENT QUESTION -> Hashtags.
-    Every beat includes Narration, Visual Query, Fallback Visual, and Match Check.
+    """Format a normalized Short documentary plan in editing-ready order.
+    Uses the 4-5 beat narrative arc (hook | mechanism | advantage | tradeoff | payoff) with NO robotic Number 1/2/3 cards,
+    and prints domain, required_entity, forbidden_domains, and per-beat Narration/Caption/Visual Query/Fallback Visual/Match Check.
     """
     chosen_topic = str(plan.get("chosenTopic") or plan.get("chosen_topic") or plan.get("title") or "").strip()
     title = str(plan.get("title") or chosen_topic).strip()
-    main_subject = str(plan.get("mainSubject") or plan.get("main_subject") or infer_main_subject(chosen_topic, title)).strip()
+    primary_niche = str(plan.get("primaryNiche") or plan.get("primary_niche") or "").strip()
+    main_subject = str(plan.get("required_entity") or plan.get("mainSubject") or plan.get("main_subject") or infer_main_subject(chosen_topic, title)).strip()
+    domain = str(plan.get("domain") or infer_short_domain(chosen_topic or title, primary_niche)).strip()
+    forbidden_domains = list(plan.get("forbidden_domains") or default_forbidden_domains(domain))
     thumb_idea = str(plan.get("thumbnailIdea") or plan.get("thumbnail_idea") or "").strip()
-    hook_line = str(plan.get("hookLine") or plan.get("hook_line") or "").strip()
     takeaway = str(plan.get("endingTakeaway") or plan.get("ending_takeaway") or "").strip()
     comment_q = str(plan.get("commentPrompt") or plan.get("comment_prompt") or "").strip()
     raw_tags = plan.get("hashtags") or []
     hashtags = [str(t).strip() for t in raw_tags if str(t).strip()]
     beats = list(plan.get("beats") or [])
 
-    primary_niche = str(plan.get("primaryNiche") or plan.get("primary_niche") or "").strip()
-    lines: list[str] = [
-        f"Chosen Topic: {chosen_topic}",
-    ]
+    lines: list[str] = [f"Chosen Topic: {chosen_topic}"]
     if primary_niche:
         lines.append(f"Primary Niche (LOCKED): {primary_niche}")
+    lines.append(f"Domain (LOCKED): {domain}")
     if main_subject:
-        lines.append(f"Main Subject (LOCKED): {main_subject}")
+        lines.append(f"Required Entity (LOCKED): {main_subject}")
+    if forbidden_domains:
+        lines.append(f"Forbidden Domains: {', '.join(forbidden_domains)}")
     lines.append(f"Clickable Title: {title}")
     if thumb_idea:
         lines.append(f"Thumbnail Idea (for Long-Form): {thumb_idea}")
     lines.append("")
 
-    # Separate beats strictly into Hook, Numbered Countdown, and Ending/Takeaway
-    hook_beats: list[dict[str, Any]] = []
-    countdown_beats: list[dict[str, Any]] = []
-    ending_beats: list[dict[str, Any]] = []
+    display_t = clean_display_title(title)
+    total = len(beats)
+    for idx, b in enumerate(beats, start=1):
+        stage = normalize_short_stage(str(b.get("stage") or b.get("badgeLabel") or ""), idx, total)
+        badge = SHORT_STAGE_BADGES.get(stage, stage.upper())
+        stage_title = str(b.get("stageTitle") or "").strip()
+        heading = f"=== {badge}: {stage_title} ===" if stage_title else f"=== {badge} ==="
+        lines.append(heading)
 
-    for idx, b in enumerate(beats):
-        badge = str(b.get("badgeLabel") or "").upper()
-        try:
-            en = int(b.get("entryNumber") or 0)
-        except (TypeError, ValueError):
-            en = 0
-        if idx == 0 and en == 0:
-            hook_beats.append(b)
-        elif en >= 1:
-            countdown_beats.append(b)
-        elif idx == len(beats) - 1 or any(k in badge for k in ("TAKEAWAY", "ENDING", "OUTRO", "LOOP", "CTA")):
-            ending_beats.append(b)
-        elif not hook_beats and not countdown_beats:
-            hook_beats.append(b)
-        else:
-            ending_beats.append(b)
-
-    def _visual_desc(beat: dict[str, Any], bold_num: int = 0) -> str:
-        raw_vis = str(beat.get("onScreenVisual") or "").strip()
-        if not raw_vis:
-            raw_vis = str(beat.get("aiPrompt") or beat.get("flowPrompt") or beat.get("searchQuery") or beat.get("stageTitle") or "").strip()
-        cam = str(beat.get("cameraMotion") or "").strip()
-        ov = str(beat.get("overlay") or "none").strip()
-        on_txt = str(beat.get("onScreenText") or beat.get("stageTitle") or "").strip()
-        sfx_raw = str(beat.get("sfxTag") or Path(str(beat.get("sfxUrl") or "")).stem or "none").strip()
-        music_cue = str(beat.get("musicCue") or "").strip()
-
-        parts: list[str] = []
-        if bold_num >= 1:
-            prefix = f"BOLD NUMBER {bold_num}"
-            if raw_vis.upper().startswith(prefix):
-                parts.append(raw_vis)
-            else:
-                parts.append(f"{prefix} pops up alone on screen FIRST — then cut to: {raw_vis}")
-        else:
-            parts.append(raw_vis)
+        raw_vis = str(b.get("onScreenVisual") or "").strip() or str(b.get("aiPrompt") or b.get("visual_query") or b.get("searchQuery") or "").strip()
+        if idx == 1 and display_t and "TITLE CARD" not in raw_vis.upper():
+            raw_vis = f"TITLE CARD pasted boldly front-center: '{display_t}' FIRST as voiceover calls it out — then cut to: {raw_vis}"
+        cam = str(b.get("cameraMotion") or "").strip()
+        ov = str(b.get("overlay") or "none").strip()
+        sfx_raw = str(b.get("sfxTag") or Path(str(b.get("sfxUrl") or "")).stem or "none").strip()
+        music_cue = str(b.get("musicCue") or "").strip()
         meta_bits: list[str] = []
         if cam:
             meta_bits.append(f"camera: {cam}")
         if ov and ov != "none":
             meta_bits.append(f"overlay: {ov}")
-        if on_txt:
-            meta_bits.append(f"[ON-SCREEN TEXT]: {on_txt}")
-        sfx_music: list[str] = []
         if sfx_raw and sfx_raw != "none":
-            sfx_music.append(f"SFX={sfx_raw}")
+            meta_bits.append(f"SFX={sfx_raw}")
         if music_cue:
-            sfx_music.append(f"Music={music_cue}")
-        if sfx_music:
-            meta_bits.append(f"[SFX / MUSIC]: {', '.join(sfx_music)}")
-        if meta_bits:
-            parts.append("(" + " | ".join(meta_bits) + ")")
-        return " ".join(parts).strip()
+            meta_bits.append(f"Music={music_cue}")
+        vis_line = f"{raw_vis} ({' | '.join(meta_bits)})" if meta_bits else raw_vis
+        lines.append(f"[ON-SCREEN VISUAL]: {vis_line}")
 
-    def _emit_beat_lock_fields(beat: dict[str, Any], narr_fallback: str = "") -> None:
-        narr = str(beat.get("narration") or narr_fallback).strip()
-        vq = str(beat.get("visualQuery") or beat.get("searchQuery") or "").strip()
+        narr = str(b.get("narration") or "").strip()
+        cap = str(b.get("on_screen_caption") or b.get("onScreenText") or stage_title).strip()
+        vq = str(b.get("visual_query") or b.get("visualQuery") or b.get("searchQuery") or "").strip()
         if not vq:
-            vq = ensure_subject_locked_query("", main_subject, action_hint=str(beat.get("stageTitle") or narr))
-        fb_vis = str(beat.get("fallbackVisual") or "").strip()
+            vq = ensure_subject_locked_query("", main_subject, action_hint=stage_title or narr)
+        fb_vis = str(b.get("fallback_visual") or b.get("fallbackVisual") or "").strip()
         if not fb_vis:
-            fb_vis = f"Clean verified shot or labeled diagram of {main_subject or title} showing {str(beat.get('stageTitle') or 'this step').lower()}."
-        match_chk = str(beat.get("matchCheck") or "").strip()
+            fb_vis = f"Clean verified shot or labeled diagram of {main_subject or title} showing {stage_title.lower() or stage}."
+        match_chk = str(b.get("matchCheck") or "").strip()
         if not match_chk:
-            match_chk = f"Shows {main_subject or 'the exact subject'} demonstrating the point stated in this line."
+            match_chk = f"Shows {main_subject or 'the required entity'} inside {domain} with zero forbidden-domain drift."
+        min_d = int(round(max(8, float(b.get("min_duration_sec") or b.get("durationSec") or 8))))
+
+        lines.append(f"Stage: {stage} (min {min_d}s)")
         lines.append(f"Narration: {narr}")
+        lines.append(f"On-Screen Caption: {cap}")
         lines.append(f"Visual Query: {vq}")
         lines.append(f"Fallback Visual: {fb_vis}")
         lines.append(f"Match Check: {match_chk}")
-
-    # 1. THE HOOK
-    display_t = clean_display_title(title)
-    lines.append("=== THE HOOK (0–5 SECONDS) ===")
-    if hook_beats:
-        hb = hook_beats[0]
-        hb_vis = _visual_desc(hb, bold_num=0)
-        if display_t and "TITLE CARD" not in hb_vis.upper():
-            hb_vis = f"TITLE CARD pasted boldly front-center: '{display_t}' FIRST as voiceover calls it out — then cut to: {hb_vis}"
-        lines.append(f"[ON-SCREEN VISUAL]: {hb_vis}")
-        _emit_beat_lock_fields(hb, narr_fallback=hook_line)
-        for extra_hb in hook_beats[1:]:
-            lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(extra_hb, bold_num=0)}")
-            _emit_beat_lock_fields(extra_hb)
-    else:
-        lines.append(f"[ON-SCREEN VISUAL]: TITLE CARD pasted boldly front-center: '{display_t}' FIRST as voiceover calls it out — then cut to strongest B-roll.")
-        lines.append(f"Narration: {hook_line}")
-        lines.append(f"Visual Query: {ensure_subject_locked_query('', main_subject, action_hint=display_t)}")
-        lines.append(f"Fallback Visual: Clean labeled title card showing {main_subject or display_t}.")
-        lines.append(f"Match Check: Introduces {main_subject or display_t} directly matching the spoken hook.")
-    lines.append("")
-
-    # 2. NUMBERED COUNTDOWN
-    lines.append("=== NUMBERED COUNTDOWN ===")
-    for pos, cb in enumerate(countdown_beats, start=1):
-        try:
-            num = int(cb.get("entryNumber") or pos)
-        except (TypeError, ValueError):
-            num = pos
-        stage = str(cb.get("stageTitle") or "").strip()
-        heading = f"Number {num}: {stage}" if stage else f"Number {num}"
-        lines.append(heading)
-        lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(cb, bold_num=num)}")
-        _emit_beat_lock_fields(cb)
         lines.append("")
 
-    # 3. ENDING & ENGAGEMENT QUESTION (COMPLETE PAYOFF)
-    lines.append("=== ENDING & ENGAGEMENT QUESTION ===")
-    for eb in ending_beats:
-        lines.append(f"[ON-SCREEN VISUAL]: {_visual_desc(eb, bold_num=0)}")
-        _emit_beat_lock_fields(eb)
-    if takeaway:
-        lines.append(f"Takeaway: {takeaway}")
-    if comment_q:
-        lines.append(f"Engagement Question: {comment_q}")
-    lines.append("")
+    if takeaway or comment_q:
+        lines.append("=== TAKEAWAY & ENGAGEMENT ===")
+        if takeaway:
+            lines.append(f"Takeaway: {takeaway}")
+        if comment_q:
+            lines.append(f"Engagement Question: {comment_q}")
+        lines.append("")
 
     if hashtags:
         lines.append(f"Hashtags: {' '.join(hashtags[:5])}")

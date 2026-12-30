@@ -14,7 +14,12 @@ export interface WordTiming {
 
 export interface BlokwiseBeat {
   id: number;
+  stage?: string;
+  domain?: string;
+  required_entity?: string;
+  forbidden_domains?: string[];
   durationSec: number;
+  min_duration_sec?: number;
   attemptNumber: number;
   entryNumber?: number;
   badgeLabel?: string;
@@ -23,8 +28,11 @@ export interface BlokwiseBeat {
   narration: string;
   onScreenVisual?: string;
   onScreenText?: string;
+  on_screen_caption?: string;
   visualQuery?: string;
+  visual_query?: string;
   fallbackVisual?: string;
+  fallback_visual?: string;
   matchCheck?: string;
   musicCue?: string;
   sfxTag?: string;
@@ -62,7 +70,10 @@ export interface ShortVisualStyle {
 export type BlokwiseShortManifest = {
   title: string;
   primaryNiche?: string;
+  domain?: string;
+  required_entity?: string;
   mainSubject?: string;
+  forbidden_domains?: string[];
   chosenTopic?: string;
   thumbnailIdea?: string;
   hookLine?: string;

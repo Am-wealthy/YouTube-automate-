@@ -40,8 +40,11 @@ import textwrap
 
 from edge_tts_director import (
     VAGUE_QUERY_TERMS,
+    default_forbidden_domains,
     ensure_subject_locked_query,
+    expand_forbidden_keywords,
     infer_main_subject,
+    infer_short_domain,
     is_vague_query,
 )
 
@@ -90,6 +93,23 @@ def _has_bad_metadata(text: str) -> bool:
     return any(bad in low for bad in BAD_TITLE_WORDS)
 
 
+def _violates_forbidden_domains(
+    candidate_text: str,
+    forbidden_domains: list[str] | tuple[str, ...] = (),
+) -> str:
+    """Return the matched forbidden-domain keyword (word-boundary match) or empty string."""
+    if not forbidden_domains or not candidate_text:
+        return ""
+    kws = expand_forbidden_keywords(forbidden_domains)
+    if not kws:
+        return ""
+    low = str(candidate_text).lower()
+    for kw in sorted(kws, key=len, reverse=True):
+        if re.search(rf"\b{re.escape(kw)}\b", low):
+            return kw
+    return ""
+
+
 def _relevance_score(
     query: str,
     narration: str,
@@ -98,8 +118,13 @@ def _relevance_score(
     height: int = 0,
     is_video: bool = False,
     main_subject: str = "",
+    domain: str = "",
+    forbidden_domains: list[str] | tuple[str, ...] = (),
 ) -> float:
-    """Compute a strict subject-locked relevance score rejecting wrong species, abstract textures, and filler."""
+    """Compute a strict domain/entity-locked relevance score rejecting forbidden domains, wrong species, and filler."""
+    _ = domain
+    if _violates_forbidden_domains(candidate_text, forbidden_domains):
+        return -12.0
     if _has_bad_metadata(candidate_text):
         return -10.0
 
@@ -109,8 +134,7 @@ def _relevance_score(
     if not c_toks:
         return 0.0
 
-    # Strict subject lock: when main_subject is known, candidate MUST match at least one concrete subject token
-    # (and for multi-word subjects with non-vague tokens, never accept zero non-vague subject matches).
+    # Strict subject lock: when main_subject (required_entity) is known, candidate MUST match at least one concrete subject token.
     subj_toks = _tokenize(main_subject)
     if subj_toks:
         specific_subj = {t for t in subj_toks if t not in VAGUE_QUERY_TERMS}
@@ -792,8 +816,12 @@ def _pick_best_from_candidates(
     duration_sec: float,
     min_score: float = 1.85,
     main_subject: str = "",
+    domain: str = "",
+    forbidden_domains: list[str] | tuple[str, ...] = (),
 ) -> tuple[str, str, str] | None:
     scored: list[tuple[float, dict[str, Any]]] = []
+    rejected_forbidden = 0
+    rejected_entity = 0
     for c in candidates:
         if c["key"] in ctx.used_keys:
             continue
@@ -805,9 +833,22 @@ def _pick_best_from_candidates(
             height=int(c.get("height") or 0),
             is_video=c["type"] == "video",
             main_subject=main_subject,
+            domain=domain,
+            forbidden_domains=forbidden_domains,
         )
+        if sc == -12.0:
+            rejected_forbidden += 1
+            continue
+        if sc == -5.0:
+            rejected_entity += 1
+            continue
         if sc >= min_score:
             scored.append((sc, c))
+    if (rejected_forbidden or rejected_entity) and not scored:
+        ctx.log(
+            f"  [Beat {beat_idx}] Discarded {rejected_forbidden} forbidden-domain and "
+            f"{rejected_entity} missing-entity candidate(s) for '{main_subject or query}'."
+        )
     scored.sort(key=lambda pair: pair[0], reverse=True)
     for sc, cand in scored[:4]:
         res = _materialize_candidate(ctx, cand, beat_idx, duration_sec)
@@ -844,13 +885,24 @@ def resolve_beat_media(
     beat_idx: int,
     topic: str = "",
     main_subject: str = "",
+    domain: str = "",
+    forbidden_domains: list[str] | tuple[str, ...] | None = None,
 ) -> tuple[str, str, str] | None:
-    """Resolve strictly subject-locked B-roll. Never inserts random filler footage:
+    """Resolve strictly domain- and entity-locked B-roll. Never inserts random filler footage:
     if no accurate clip/image/AI shot succeeds, reuses a clean verified shot of the main subject
     (or returns None so caller generates a labeled subject diagram card).
     """
-    subject = str(main_subject or beat.get("mainSubject") or infer_main_subject(topic)).strip()
-    raw_query = str(beat.get("searchQuery") or beat.get("visualQuery") or "").strip() or str(beat.get("stageTitle") or topic).strip()
+    subject = str(main_subject or beat.get("required_entity") or beat.get("mainSubject") or infer_main_subject(topic)).strip()
+    locked_domain = str(domain or beat.get("domain") or infer_short_domain(topic)).strip()
+    if forbidden_domains is None:
+        raw_fb_doms = beat.get("forbidden_domains")
+        if isinstance(raw_fb_doms, (list, tuple)) and raw_fb_doms:
+            locked_forbidden = [str(d).strip().lower() for d in raw_fb_doms if str(d).strip()]
+        else:
+            locked_forbidden = default_forbidden_domains(locked_domain)
+    else:
+        locked_forbidden = [str(d).strip().lower() for d in forbidden_domains if str(d).strip()]
+    raw_query = str(beat.get("visual_query") or beat.get("searchQuery") or beat.get("visualQuery") or "").strip() or str(beat.get("stageTitle") or topic).strip()
     raw_fb = str(beat.get("fallbackQuery") or "").strip()
     query = ensure_subject_locked_query(raw_query, subject, action_hint=str(beat.get("stageTitle") or ""))
     fallback_query = ensure_subject_locked_query(raw_fb or raw_query, subject, action_hint=str(beat.get("stageTitle") or ""), fallback_mode=True)
@@ -860,7 +912,7 @@ def resolve_beat_media(
     if subject and subject.lower() not in ai_prompt.lower():
         ai_prompt = f"{subject}. {ai_prompt}"
     pref = str(beat.get("mediaPreference") or "video").strip().lower()
-    duration_sec = float(beat.get("durationSec") or 6.0)
+    duration_sec = float(beat.get("durationSec") or 9.0)
 
     queries: list[str] = []
     for q in (query, fallback_query, simple_query):
@@ -869,7 +921,7 @@ def resolve_beat_media(
         if q.lower() not in {x.lower() for x in queries}:
             queries.append(q)
 
-    # 1. STRICT SUBJECT-LOCKED VIDEO-FIRST PASS (Coverr, Pexels Videos, Pixabay Videos)
+    # 1. STRICT DOMAIN/ENTITY-LOCKED VIDEO-FIRST PASS (Coverr, Pexels Videos, Pixabay Videos)
     strict_video_min = 2.1 if pref == "ai" else 1.85
     video_cache: list[tuple[str, list[dict[str, Any]]]] = []
     for q in queries[:2]:
@@ -881,17 +933,19 @@ def resolve_beat_media(
         hit = _pick_best_from_candidates(
             ctx, v_cands, q, narration, beat_idx, duration_sec,
             min_score=strict_video_min, main_subject=subject,
+            domain=locked_domain, forbidden_domains=locked_forbidden,
         )
         if hit is not None:
             _record_verified_asset(ctx, hit)
             return hit
 
-    # 2. SECOND SUBJECT-LOCKED VIDEO PASS (still requires main subject + score >= 1.65 — NO random filler!)
+    # 2. SECOND DOMAIN/ENTITY-LOCKED VIDEO PASS (still requires required_entity + zero forbidden domains)
     if pref != "ai":
         for q, v_cands in video_cache:
             hit = _pick_best_from_candidates(
                 ctx, v_cands, q, narration, beat_idx, duration_sec,
                 min_score=1.65, main_subject=subject,
+                domain=locked_domain, forbidden_domains=locked_forbidden,
             )
             if hit is not None:
                 _record_verified_asset(ctx, hit)
@@ -905,7 +959,7 @@ def resolve_beat_media(
             _record_verified_asset(ctx, cf_hit)
             return cf_hit
 
-    # 4. Curated high-res photo sources strictly locked to main_subject (Wikimedia, NASA, Pexels, Pixabay)
+    # 4. Curated high-res photo sources strictly locked to required_entity & domain (Wikimedia, NASA, Pexels, Pixabay)
     for q in queries[:2]:
         i_cands: list[dict[str, Any]] = []
         i_cands.extend(_search_wikimedia_images(q))
@@ -915,6 +969,7 @@ def resolve_beat_media(
         hit = _pick_best_from_candidates(
             ctx, i_cands, q, narration, beat_idx, duration_sec,
             min_score=1.75, main_subject=subject,
+            domain=locked_domain, forbidden_domains=locked_forbidden,
         )
         if hit is not None:
             _record_verified_asset(ctx, hit)
