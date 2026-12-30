@@ -4607,48 +4607,9 @@ def write_credits_file(
 # ---------------------------------------------------------------------------
 
 def _load_youtube_credentials():
-    from google.auth.transport.requests import Request
-    from google.oauth2.credentials import Credentials
+    from youtube_uploader import load_youtube_credentials
 
-    scopes = ["https://www.googleapis.com/auth/youtube.upload"]
-    raw_token_json = os.getenv("YOUTUBE_TOKEN_JSON", "").strip()
-    if raw_token_json:
-        info = json.loads(raw_token_json)
-        if not isinstance(info, dict):
-            raise RuntimeError("YOUTUBE_TOKEN_JSON must be a JSON object.")
-        if info.get("refresh_token") and info.get("client_id") and info.get("client_secret"):
-            creds = Credentials.from_authorized_user_info(info, scopes=scopes)
-        else:
-            creds = Credentials(
-                token=info.get("token"),
-                refresh_token=info.get("refresh_token"),
-                token_uri=info.get("token_uri") or "https://oauth2.googleapis.com/token",
-                client_id=info.get("client_id"),
-                client_secret=info.get("client_secret"),
-                scopes=scopes,
-            )
-        if not creds.valid and creds.refresh_token:
-            creds.refresh(Request())
-        return creds
-
-    client_id = os.getenv("YOUTUBE_CLIENT_ID", "").strip()
-    client_secret = os.getenv("YOUTUBE_CLIENT_SECRET", "").strip()
-    refresh_token = os.getenv("YOUTUBE_REFRESH_TOKEN", "").strip()
-    if not (client_id and client_secret and refresh_token):
-        raise RuntimeError(
-            "Provide YOUTUBE_TOKEN_JSON or YOUTUBE_CLIENT_ID + YOUTUBE_CLIENT_SECRET + YOUTUBE_REFRESH_TOKEN for upload."
-        )
-
-    credentials = Credentials(
-        token=None,
-        refresh_token=refresh_token,
-        token_uri="https://oauth2.googleapis.com/token",
-        client_id=client_id,
-        client_secret=client_secret,
-        scopes=scopes,
-    )
-    credentials.refresh(Request())
-    return credentials
+    return load_youtube_credentials()
 
 
 def upload_to_youtube_private(

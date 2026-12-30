@@ -103,6 +103,67 @@ def compute_wat_publish_at(
     return target.strftime("%Y-%m-%dT%H:%M:%S+01:00")
 
 
+def parse_youtube_token_json(raw: str) -> dict[str, Any]:
+    """Parse YOUTUBE_TOKEN_JSON flexibly (BOM, fences, prefixed paste, Python dict, or base64 JSON)."""
+    import ast
+    import base64
+    import re
+
+    cleaned = (raw or "").replace("\ufeff", "").replace("\u200b", "").replace("\u200c", "").replace("\u200d", "").strip()
+    if not cleaned:
+        raise ValueError("YOUTUBE_TOKEN_JSON is empty.")
+
+    # Strip accidental markdown fences
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
+
+    # 1. Direct JSON parse (handles double-encoded JSON strings too)
+    for candidate in (cleaned,):
+        try:
+            obj = json.loads(candidate)
+            if isinstance(obj, str):
+                obj = json.loads(obj)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+
+    # 2. Extract first {...} object (handles pasting "YOUTUBE_TOKEN_JSON:\n{...}")
+    start = cleaned.find("{")
+    end = cleaned.rfind("}")
+    if start != -1 and end > start:
+        snippet = cleaned[start : end + 1]
+        try:
+            obj = json.loads(snippet)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+        try:
+            obj = ast.literal_eval(snippet)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            pass
+
+    # 3. Base64-encoded JSON fallback
+    try:
+        padded = cleaned + "=" * (-len(cleaned) % 4)
+        decoded = base64.b64decode(padded, validate=True).decode("utf-8").strip()
+        obj = json.loads(decoded)
+        if isinstance(obj, dict):
+            return obj
+    except Exception:
+        pass
+
+    raise ValueError(
+        f"YOUTUBE_TOKEN_JSON is not a valid JSON object (length={len(cleaned)}). "
+        "Paste the single-line {...} JSON output from token.json, or leave it blank and set "
+        "YOUTUBE_CLIENT_ID + YOUTUBE_CLIENT_SECRET + YOUTUBE_REFRESH_TOKEN."
+    )
+
+
 def load_youtube_credentials():
     """Load OAuth credentials for YouTube Data API v3 (`youtube.upload` scope)."""
     from google.auth.transport.requests import Request
@@ -110,29 +171,39 @@ def load_youtube_credentials():
 
     scopes = ["https://www.googleapis.com/auth/youtube.upload"]
     raw_token = os.getenv("YOUTUBE_TOKEN_JSON", "").strip()
+    token_err: Exception | None = None
     if raw_token:
-        info = json.loads(raw_token)
-        if not isinstance(info, dict):
-            raise RuntimeError("YOUTUBE_TOKEN_JSON must be a JSON object.")
-        if info.get("refresh_token") and info.get("client_id") and info.get("client_secret"):
-            creds = Credentials.from_authorized_user_info(info, scopes=scopes)
-        else:
-            creds = Credentials(
-                token=info.get("token"),
-                refresh_token=info.get("refresh_token"),
-                token_uri=info.get("token_uri") or "https://oauth2.googleapis.com/token",
-                client_id=info.get("client_id"),
-                client_secret=info.get("client_secret"),
-                scopes=scopes,
+        try:
+            info = parse_youtube_token_json(raw_token)
+            if info.get("refresh_token") and info.get("client_id") and info.get("client_secret"):
+                creds = Credentials.from_authorized_user_info(info, scopes=scopes)
+            else:
+                creds = Credentials(
+                    token=info.get("token"),
+                    refresh_token=info.get("refresh_token"),
+                    token_uri=info.get("token_uri") or "https://oauth2.googleapis.com/token",
+                    client_id=info.get("client_id"),
+                    client_secret=info.get("client_secret"),
+                    scopes=scopes,
+                )
+            if not creds.valid and creds.refresh_token:
+                creds.refresh(Request())
+            return creds
+        except Exception as exc:
+            token_err = exc
+            print(
+                f"[youtube_auth] Warning: could not use YOUTUBE_TOKEN_JSON ({exc}); "
+                "checking YOUTUBE_CLIENT_ID + YOUTUBE_CLIENT_SECRET + YOUTUBE_REFRESH_TOKEN fallback...",
+                file=sys.stderr,
+                flush=True,
             )
-        if not creds.valid and creds.refresh_token:
-            creds.refresh(Request())
-        return creds
 
     client_id = os.getenv("YOUTUBE_CLIENT_ID", "").strip()
     client_secret = os.getenv("YOUTUBE_CLIENT_SECRET", "").strip()
     refresh_token = os.getenv("YOUTUBE_REFRESH_TOKEN", "").strip()
     if not (client_id and client_secret and refresh_token):
+        if token_err:
+            raise RuntimeError(str(token_err)) from token_err
         raise RuntimeError(
             "Provide YOUTUBE_TOKEN_JSON or YOUTUBE_CLIENT_ID + YOUTUBE_CLIENT_SECRET + YOUTUBE_REFRESH_TOKEN for upload."
         )
