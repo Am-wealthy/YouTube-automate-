@@ -97,7 +97,8 @@ CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICT
 7. Open with a punchy 3 to 5 second hook delivering the title's promise + strongest visual immediately.
 8. For Short-Form ONLY: write the final line so it loops smoothly back into the opening hook.
 9. Close with a 1-sentence main takeaway (+ smooth loop bridge for Shorts) AND 1 simple question to spark comments.
-10. Include 3 to 5 specific hashtags matching the exact topic."""
+10. Include 3 to 5 specific hashtags matching the exact topic.
+11. NICHE ISOLATION (CRITICAL): One video = one niche ([Animals | Nature/Geology | Psychology | History | Science]) = one central premise. Lock 100% of the script inside the single primary niche — NEVER blend unrelated animal trivia, geology tangents, psychology jargon, history detours, or other channel categories."""
 
 SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT VIDEO EDITING STRUCTURE (STRICT ORDER — DO NOT SKIP ANY):
 1. THE HOOK (Beat 1, 3–5 seconds):
@@ -923,10 +924,13 @@ def format_structured_short_script(plan: dict[str, Any]) -> str:
     hashtags = [str(t).strip() for t in raw_tags if str(t).strip()]
     beats = list(plan.get("beats") or [])
 
+    primary_niche = str(plan.get("primaryNiche") or plan.get("primary_niche") or "").strip()
     lines: list[str] = [
         f"Chosen Topic: {chosen_topic}",
-        f"Clickable Title: {title}",
     ]
+    if primary_niche:
+        lines.append(f"Primary Niche (LOCKED): {primary_niche}")
+    lines.append(f"Clickable Title: {title}")
     if thumb_idea:
         lines.append(f"Thumbnail Idea (for Long-Form): {thumb_idea}")
     lines.append("")
@@ -1056,10 +1060,13 @@ def format_structured_long_script(script: dict[str, Any]) -> str:
     chapters = list(script.get("chapters") or [])
     body_beats = list(script.get("beats") or [])
 
+    primary_niche = str(script.get("primary_niche") or script.get("primaryNiche") or "").strip()
     lines: list[str] = [
         f"Chosen Topic: {chosen_topic}",
-        f"Clickable Title: {title}",
     ]
+    if primary_niche:
+        lines.append(f"Primary Niche (LOCKED): {primary_niche}")
+    lines.append(f"Clickable Title: {title}")
     if thumb_idea or thumb_text:
         thumb_line = f"{thumb_idea} | Bold Text: {thumb_text}".strip(" |") if (thumb_idea and thumb_text) else (thumb_idea or thumb_text)
         lines.append(f"Thumbnail Idea: {thumb_line}")

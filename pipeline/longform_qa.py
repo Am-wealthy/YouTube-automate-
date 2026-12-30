@@ -134,6 +134,349 @@ _MEDICAL_INTENT_MARKERS: frozenset[str] = frozenset({
     "surgery", "antibiotic", "chemotherapy", "clinical trial", "medicine",
 })
 
+# ---------------------------------------------------------------------------
+# Strict Niche Isolation (1 video = 1 niche = 1 central premise)
+# ---------------------------------------------------------------------------
+
+CHANNEL_NICHES: tuple[str, ...] = (
+    "Animals",
+    "Nature/Geology",
+    "Psychology",
+    "History",
+    "Science",
+)
+
+_ANIMAL_BEHAVIOR_TOPIC_RE = re.compile(
+    r"\b(?:animal|animals|dog|dogs|cat|cats|wolf|wolves|bird|birds|lion|lions|ape|apes|chimpanzee|monkey|dolphin|whale|insect|ant|bee|pet|pets|wildlife|species)\s+"
+    r"(?:behavior|behaviour|psychology|minds?|intelligence|instincts?|emotions?|memory|habits?)\b|\bethology\b",
+    flags=re.IGNORECASE,
+)
+
+NICHE_PROFILES: dict[str, dict[str, Any]] = {
+    "Animals": {
+        "focus": "animal biology, anatomy, adaptations, predator-prey survival, habitats, and behavior",
+        "forbidden": (
+            "NO unrelated geology lectures (volcanic eruptions, tectonic plates, rock strata).",
+            "NO human psychology tangents (cognitive bias, therapy, dopamine addiction, relationships).",
+            "NO unrelated human history trivia (empires, wars, ancient dynasties) unless strictly how a species evolved or adapted.",
+            "NO unrelated space/physics tangents.",
+        ),
+        "detect_keywords": (
+            "animal", "animals", "wildlife", "species", "creature", "creatures", "predator",
+            "venom", "venomous", "snake", "vipers", "octopus", "octopuses", "shark", "sharks",
+            "whale", "whales", "squid", "jellyfish", "bird", "birds", "falcon", "eagle",
+            "ant", "ants", "bee", "bees", "insect", "insects", "mammal", "reptile", "amphibian",
+            "axolotl", "honey badger", "anglerfish", "archerfish", "wolf", "lion", "tiger",
+            "bear", "crocodile", "frog", "beetle", "spider", "dolphin", "deep sea creature",
+        ),
+        "drift_patterns": {
+            "Psychology": (
+                r"\bcognitive\s+bias(?:es)?\b", r"\bconfirmation\s+bias\b", r"\bplacebo\s+effect\b",
+                r"\bdeja\s+vu\b", r"\bsubconscious\s+mind\b", r"\battachment\s+style\b",
+                r"\btrauma\s+response\b", r"\bimp(?:o|e)stor\s+syndrome\b", r"\bdunning[\s-]kruger\b",
+                r"\bgaslighting\b", r"\bnarcissis(?:t|m|tic)\b", r"\btherapy\b",
+            ),
+            "Nature/Geology": (
+                r"\btectonic\s+plates?\b", r"\bmagma\s+chamber\b", r"\bsubduction\s+zone\b",
+                r"\bsinkhole\s+formation\b", r"\bcaldera\s+collapse\b", r"\bpyroclastic\s+flow\b",
+                r"\bvolcanic\s+ash\s+layer\b", r"\bcontinental\s+drift\b",
+            ),
+            "History": (
+                r"\broman\s+empire\b", r"\bworld\s+war\b", r"\bindustrial\s+revolution\b",
+                r"\bcold\s+war\b", r"\bpharaoh(?:s)?\b", r"\bmedieval\s+siege\b",
+                r"\brenaissance\b", r"\bviking\s+raid(?:s|ers)?\b",
+            ),
+            "Science": (
+                r"\bquantum\s+mechanics\b", r"\bblack\s+holes?\b", r"\bneutron\s+star\b",
+                r"\bparticle\s+accelerator\b", r"\bsupernova\b", r"\blight[\s-]year(?:s)?\b",
+            ),
+        },
+    },
+    "Nature/Geology": {
+        "focus": "Earth geology, landforms, vanished natural places, volcanoes, caves, glaciers, tectonic forces, deserts, oceans, and extreme weather",
+        "forbidden": (
+            "NO animal trivia (snakes, vipers, predators, hunting adaptations, mating rituals, marine biology trivia).",
+            "NO psychology tangents (cognitive bias, dopamine, fear circuits, subconscious mind, human trauma).",
+            "NO unrelated ancient-empire storytelling unless briefly explaining why a physical site vanished geologically.",
+            "NO unrelated outer-space/particle-physics detours.",
+        ),
+        "detect_keywords": (
+            "geology", "geological", "volcano", "volcanic", "volcanoes", "lava", "magma",
+            "caldera", "eruption", "glacier", "glaciers", "iceberg", "waterfall", "blood falls",
+            "desert", "canyon", "cave", "caves", "crater", "sinkhole", "earthquake", "tectonic",
+            "tsunami", "lightning", "hurricane", "tornado", "storm", "weather", "climate",
+            "mountain", "mountains", "trench", "mariana", "island", "islands", "lake", "river",
+            "geyser", "erod", "erosion", "vanished place", "vanished places", "unexplained place",
+            "earth", "boulders", "bioluminescent", "rainbow", "coral reef", "ocean floor", "beach",
+        ),
+        "drift_patterns": {
+            "Animals": (
+                r"\bvenomous\s+snakes?\b", r"\bgolden\s+lancehead\b", r"\bviper(?:s)?\b",
+                r"\bpredator(?:s)?\b", r"\bmating\s+ritual(?:s)?\b", r"\banimal\s+trivia\b",
+                r"\bthree\s+hearts\b", r"\becholocation\b", r"\boctopus(?:es)?\b",
+                r"\bhoney\s+badger(?:s)?\b", r"\bshark(?:s)?\b", r"\bwhale\s+song(?:s)?\b",
+                r"\bmigrating\s+birds?\b", r"\bpoisonous\s+frogs?\b", r"\bspider(?:s)?\b",
+            ),
+            "Psychology": (
+                r"\bcognitive\s+bias(?:es)?\b", r"\bconfirmation\s+bias\b", r"\bplacebo\s+effect\b",
+                r"\bdeja\s+vu\b", r"\bsubconscious\s+mind\b", r"\btrauma\s+response\b",
+                r"\bdopamine\b", r"\bserotonin\b", r"\battachment\s+style\b",
+                r"\bhuman\s+psychology\b", r"\bpsychological\s+trick(?:s)?\b", r"\bmemory\s+illusion\b",
+            ),
+            "Science": (
+                r"\bquantum\s+mechanics\b", r"\bblack\s+holes?\b", r"\bneutron\s+star\b",
+                r"\bparticle\s+accelerator\b", r"\bsubatomic\b", r"\bdark\s+matter\b",
+            ),
+        },
+    },
+    "Psychology": {
+        "focus": "human brain perception, memory, cognitive biases, habits, emotions, attention, sleep dreams, and everyday behavior",
+        "forbidden": (
+            "NO unrelated nature or geology facts (volcanoes, glaciers, tectonic plates, sinkholes, deserts).",
+            "NO animal metaphors or animal trivia unless the topic is explicitly about animal behavior.",
+            "NO unrelated historical wars, empires, or archaeology tangents.",
+            "NO unrelated astrophysics or engineering trivia.",
+        ),
+        "detect_keywords": (
+            "psychology", "psychological", "brain", "mind", "memory", "memories", "deja vu",
+            "cognitive", "bias", "illusion", "illusions", "habit", "habits", "emotion",
+            "emotions", "attention", "perception", "subconscious", "sleep", "dream", "dreams",
+            "trauma", "anxiety", "fear", "dopamine", "placebo", "mirror", "posture",
+            "earworm", "song stuck", "time feels faster", "empty room", "trust", "behavior",
+            "behaviour", "decision", "personality", "tickle",
+        ),
+        "drift_patterns": {
+            "Nature/Geology": (
+                r"\btectonic\s+plates?\b", r"\bmagma\s+chamber\b", r"\bvolcanic\s+eruption(?:s)?\b",
+                r"\bvolcano(?:es)?\b", r"\bpyroclastic\b", r"\bglacier(?:s)?\b",
+                r"\bsinkhole(?:s)?\b", r"\bcanyon\s+erosion\b", r"\bcontinental\s+drift\b",
+                r"\bcoral\s+reef(?:s)?\b", r"\blightning\s+storm(?:s)?\b",
+            ),
+            "Animals": (
+                r"\blike\s+a\s+(?:wolf|lion|shark|predator|chameleon|octopus|snake|eagle)\b",
+                r"\bwolf\s+pack\b", r"\balpha\s+wolf\b", r"\bpack\s+mentality\b",
+                r"\bvenomous\s+snake(?:s)?\b", r"\bshark\s+attack(?:s)?\b", r"\bwhale\s+song(?:s)?\b",
+                r"\boctopus(?:es)?\b", r"\baxolotl(?:s)?\b", r"\bhoney\s+badger(?:s)?\b",
+                r"\bmating\s+ritual(?:s)?\b", r"\bpeacock\s+feathers?\b",
+            ),
+            "History": (
+                r"\broman\s+empire\b", r"\bancient\s+egypt\b", r"\bpharaoh(?:s)?\b",
+                r"\bworld\s+war\b", r"\bpompeii\b", r"\bmedieval\s+castle(?:s)?\b",
+                r"\binca\s+empire\b", r"\bviking\s+ships?\b",
+            ),
+            "Science": (
+                r"\bblack\s+holes?\b", r"\bneutron\s+star\b", r"\bquantum\s+entanglement\b",
+                r"\brocket\s+propulsion\b", r"\bparticle\s+collider\b",
+            ),
+        },
+    },
+    "History": {
+        "focus": "documented historical events, ancient civilizations, archaeology, vanished cities/empires, historical inventions, expeditions, and past figures",
+        "forbidden": (
+            "NO animal biology trivia (snakes, venom, mating rituals, deep-sea creatures).",
+            "NO modern psychology jargon (cognitive bias, dopamine loops, therapy concepts, deja vu).",
+            "NO speculative geology tangents unless directly stating the recorded historical event.",
+            "NO unrelated modern physics or outer-space detours.",
+        ),
+        "detect_keywords": (
+            "history", "historical", "ancient", "civilization", "civilisation", "empire",
+            "kingdom", "dynasty", "rome", "roman", "romans", "egypt", "pyramid", "pharaoh",
+            "pompeii", "inca", "incas", "maya", "aztec", "greek", "greeks", "viking", "vikings",
+            "archaeology", "archaeological", "ruins", "temple", "lost city", "lost cities",
+            "vanished city", "petra", "derinkuyu", "angkor", "nan madol", "medieval",
+            "expedition", "shipwreck", "century", "centuries", "war", "treaty", "invention",
+            "invented", "penicillin", "velcro", "forgotten", "mystery of",
+        ),
+        "drift_patterns": {
+            "Animals": (
+                r"\bvenomous\s+snakes?\b", r"\bthree\s+hearts\b", r"\becholocation\b",
+                r"\bmating\s+ritual(?:s)?\b", r"\baxolotl(?:s)?\b", r"\barcherfish\b",
+                r"\banglerfish\b", r"\bgiant\s+squid\b", r"\bhoney\s+badger(?:s)?\b",
+            ),
+            "Psychology": (
+                r"\bcognitive\s+bias(?:es)?\b", r"\bconfirmation\s+bias\b", r"\bplacebo\s+effect\b",
+                r"\bdeja\s+vu\b", r"\bdopamine\b", r"\bserotonin\b", r"\bsubconscious\s+mind\b",
+                r"\battachment\s+style\b", r"\btrauma\s+response\b", r"\bimp(?:o|e)stor\s+syndrome\b",
+            ),
+            "Science": (
+                r"\bquantum\s+mechanics\b", r"\bblack\s+holes?\b", r"\bneutron\s+star\b",
+                r"\bparticle\s+accelerator\b", r"\bdark\s+matter\b",
+            ),
+        },
+    },
+    "Science": {
+        "focus": "physics, chemistry, astronomy/space, engineering, machines, materials science, and controlled scientific experiments",
+        "forbidden": (
+            "NO unrelated animal trivia (predators, hunting adaptations, wildlife stories).",
+            "NO psychology tangents (cognitive bias, emotional trauma, memory illusions, therapy).",
+            "NO unrelated ancient-empire narratives or folklore.",
+            "NO wandering into travel-guide/vanished-place storytelling.",
+        ),
+        "detect_keywords": (
+            "science", "scientific", "physics", "chemistry", "quantum", "space", "outer space",
+            "planet", "planets", "star", "stars", "neptune", "venus", "mars", "moon", "nasa",
+            "astronaut", "neutron star", "black hole", "galaxy", "gravity", "sound waves",
+            "levitate", "freezes", "glass", "engineering", "engineers", "engineer", "dam",
+            "dams", "bridge", "bridges", "skyscraper", "airplane", "submarine", "canal",
+            "machine", "machines", "microwave", "experiment", "metal", "steel", "atom", "atoms",
+            "molecule", "energy", "electricity", "optics", "laser", "robot", "rocket",
+        ),
+        "drift_patterns": {
+            "Animals": (
+                r"\bvenomous\s+snakes?\b", r"\bpredator(?:s)?\b", r"\bmating\s+ritual(?:s)?\b",
+                r"\bthree\s+hearts\b", r"\boctopus(?:es)?\b", r"\baxolotl(?:s)?\b",
+                r"\bwhale\s+song(?:s)?\b", r"\bhoney\s+badger(?:s)?\b", r"\bshark(?:s)?\b",
+            ),
+            "Psychology": (
+                r"\bcognitive\s+bias(?:es)?\b", r"\bconfirmation\s+bias\b", r"\bplacebo\s+effect\b",
+                r"\bdeja\s+vu\b", r"\bdopamine\b", r"\bserotonin\b", r"\bsubconscious\s+mind\b",
+                r"\btrauma\s+response\b", r"\battachment\s+style\b", r"\bhuman\s+psychology\b",
+            ),
+            "History": (
+                r"\broman\s+empire\b", r"\bpharaoh(?:s)?\b", r"\bancient\s+egypt\b",
+                r"\bmedieval\s+siege\b", r"\bviking\s+raid(?:s|ers)?\b", r"\binca\s+empire\b",
+            ),
+        },
+    },
+}
+
+_BROAD_MULTI_NICHE_MARKERS: tuple[str, ...] = (
+    "world travel",
+    "hidden history & mysteries",
+    "history & mysteries",
+    "science & history",
+    "nature & history",
+    "animals & nature",
+    "unexplained places, extreme",
+)
+
+
+def is_broad_multi_niche_prompt(text: str) -> bool:
+    """Return True when a topic/niche string mixes multiple categories (e.g. channel config tagline)."""
+    low = re.sub(r"\s+", " ", str(text or "").strip().lower())
+    if not low:
+        return True
+    if any(m in low for m in _BROAD_MULTI_NICHE_MARKERS):
+        return True
+    if "&" in low or "," in low:
+        matched_niches = 0
+        for niche, profile in NICHE_PROFILES.items():
+            if any(re.search(rf"\b{re.escape(kw)}\b", low) for kw in profile["detect_keywords"]):
+                matched_niches += 1
+        if matched_niches >= 2:
+            return True
+    return False
+
+
+def detect_primary_niche(
+    topic: str,
+    recent_niches: list[str] | None = None,
+    explicit_niche: str | None = None,
+) -> str:
+    """Select EXACTLY ONE primary niche from CHANNEL_NICHES for a video.
+
+    - If `explicit_niche` matches a canonical niche, returns it verbatim.
+    - If `topic` is a broad multi-niche string (e.g., 'World Travel, Hidden History & Mysteries'),
+      rotates cleanly to the least-recently-used niche so consecutive videos stay diverse AND isolated.
+    - Otherwise scores topic keywords deterministically and returns the single winning niche.
+    """
+    if explicit_niche:
+        ex_low = explicit_niche.strip().lower()
+        for cand in CHANNEL_NICHES:
+            if cand.lower() == ex_low or ex_low in cand.lower().split("/"):
+                return cand
+
+    low = re.sub(r"\s+", " ", str(topic or "").strip().lower())
+    recent = [str(n).strip() for n in (recent_niches or []) if str(n).strip() in CHANNEL_NICHES]
+
+    def _pick_least_recent(pool: list[str]) -> str:
+        if not recent:
+            return pool[0]
+        last_seen: dict[str, int] = {}
+        for idx, name in enumerate(recent):
+            last_seen[name] = idx
+        return min(pool, key=lambda n: last_seen.get(n, -1))
+
+    if is_broad_multi_niche_prompt(low):
+        # Honor matching subset if user named e.g. "Hidden History & Mysteries" vs full channel tagline
+        subset: list[str] = []
+        if "travel" in low or "earth" in low or "nature" in low or "geology" in low or "places" in low:
+            subset.append("Nature/Geology")
+        if "history" in low or "ancient" in low or "myster" in low:
+            subset.append("History")
+        if "animal" in low or "wildlife" in low:
+            subset.append("Animals")
+        if "psycholog" in low or "mind" in low:
+            subset.append("Psychology")
+        if "science" in low or "space" in low or "physics" in low:
+            subset.append("Science")
+        pool = list(CHANNEL_NICHES) if not subset or len(subset) >= 2 and "world travel" in low else subset
+        return _pick_least_recent(pool)
+
+    scores: dict[str, int] = {n: 0 for n in CHANNEL_NICHES}
+    for niche, profile in NICHE_PROFILES.items():
+        for kw in profile["detect_keywords"]:
+            if " " in kw:
+                if kw in low:
+                    scores[niche] += 3
+            elif re.search(rf"\b{re.escape(kw)}\b", low):
+                scores[niche] += 2
+
+    best_score = max(scores.values())
+    if best_score <= 0:
+        return _pick_least_recent(list(CHANNEL_NICHES))
+    tied = [n for n in CHANNEL_NICHES if scores[n] == best_score]
+    return tied[0] if len(tied) == 1 else _pick_least_recent(tied)
+
+
+def build_niche_isolation_block(primary_niche: str, topic: str = "") -> str:
+    """Build the strict single-niche isolation directive injected into every script/outline prompt."""
+    niche = primary_niche if primary_niche in NICHE_PROFILES else "History"
+    profile = NICHE_PROFILES[niche]
+    forbidden_lines = "\n".join(f"  * {rule}" for rule in profile["forbidden"])
+    animal_behavior_note = ""
+    if niche == "Psychology" and _ANIMAL_BEHAVIOR_TOPIC_RE.search(str(topic or "")):
+        animal_behavior_note = (
+            "\n  * EXCEPTION ACTIVE: This topic explicitly studies animal behavior, so animal behavior evidence is allowed — "
+            "still keep Geology and unrelated History strictly out."
+        )
+    return (
+        "=== NICHE ISOLATION RULE (CRITICAL — ZERO BLENDING) ===\n"
+        f"PRIMARY NICHE (LOCKED): {niche}\n"
+        f"Allowed scope ONLY: {profile['focus']}.\n"
+        "One video = one niche = one central premise. LOCK 100% of the outline, hook, chapters, narration, visuals, and hashtags strictly inside this single niche.\n"
+        "FORBIDDEN CROSS-NICHE TANGENTS:\n"
+        f"{forbidden_lines}{animal_behavior_note}\n"
+        "NEVER blend, stitch, or cross-reference other channel categories ([Animals | Nature/Geology | Psychology | History | Science]) just because our channel covers them."
+    )
+
+
+def find_cross_niche_drift(
+    text: str,
+    primary_niche: str,
+    topic: str = "",
+) -> list[dict[str, str]]:
+    """Detect unmistakable cross-niche tangents/trivia that violate the locked primary niche."""
+    niche = str(primary_niche or "").strip()
+    profile = NICHE_PROFILES.get(niche)
+    if not profile or not text:
+        return []
+    allow_animal_behavior = niche == "Psychology" and bool(_ANIMAL_BEHAVIOR_TOPIC_RE.search(str(topic or "")))
+    low = str(text or "").lower()
+    hits: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for foreign_niche, patterns in (profile.get("drift_patterns") or {}).items():
+        if allow_animal_behavior and foreign_niche == "Animals":
+            continue
+        for pat in patterns:
+            for m in re.finditer(pat, low, flags=re.IGNORECASE):
+                phrase = m.group(0).strip()
+                key = f"{foreign_niche}:{phrase}"
+                if key not in seen:
+                    seen.add(key)
+                    hits.append({"foreign_niche": foreign_niche, "phrase": phrase})
+    return hits
+
 
 def extract_listicle_count(topic: str) -> int | None:
     """Detect an explicit listicle count N in a title/topic (e.g., '5 Forbidden Islands' -> 5)."""
@@ -240,8 +583,13 @@ def normalize_outline_entries(
     return normalized
 
 
-def validate_outline(outline: list[dict[str, Any]], expected_count: int | None) -> list[str]:
-    """Return a list of structural errors if the pre-script outline fails entity lock rules."""
+def validate_outline(
+    outline: list[dict[str, Any]],
+    expected_count: int | None,
+    primary_niche: str | None = None,
+    topic: str = "",
+) -> list[str]:
+    """Return a list of structural errors if the pre-script outline fails entity lock or niche isolation rules."""
     errors: list[str] = []
     if not outline:
         errors.append("Outline is empty.")
@@ -266,6 +614,19 @@ def validate_outline(outline: list[dict[str, Any]], expected_count: int | None) 
             errors.append(f"Outline entry '{name}' is missing country_or_region.")
         if not str(entry.get("coordinates_or_context") or "").strip():
             errors.append(f"Outline entry '{name}' is missing coordinates_or_context.")
+        if primary_niche:
+            entry_text = " ".join([
+                name,
+                str(entry.get("chapter_title") or ""),
+                str(entry.get("core_hazard_or_subject") or ""),
+            ])
+            drift_hits = find_cross_niche_drift(entry_text, primary_niche=primary_niche, topic=topic)
+            if drift_hits:
+                details = ", ".join(f"'{h['phrase']}' ({h['foreign_niche']})" for h in drift_hits[:3])
+                errors.append(
+                    f"Outline entry '{name}' violates niche lock '{primary_niche}' (cross-niche drift: {details}). "
+                    f"Replace it with an entry 100% inside '{primary_niche}'."
+                )
     return errors
 
 
@@ -286,6 +647,8 @@ def validate_script_against_outline(
     outline: list[dict[str, Any]],
     expected_count: int | None = None,
     min_words_ratio: float = 0.62,
+    primary_niche: str | None = None,
+    topic: str = "",
 ) -> dict[str, Any]:
     """Strict post-generation validation gate for long-form documentary scripts.
 
@@ -295,11 +658,13 @@ def validate_script_against_outline(
         "a Scottish island", "the island", etc.)
       - Any outline `proper_name` is missing from its own chapter's narration
       - Any section is truncated far below its `target_words` budget
+      - Cross-niche drift violates the locked `primary_niche`
     """
     violations: list[str] = []
     body_beats = [b for b in (script.get("beats") or []) if isinstance(b, dict)]
     hook_beats = [b for b in (script.get("hook_beats") or []) if isinstance(b, dict)]
     chapters = [c for c in (script.get("chapters") or []) if isinstance(c, dict)]
+    locked_niche = str(primary_niche or script.get("primary_niche") or "").strip()
 
     # 1. Count check
     target_n = expected_count if expected_count is not None else len(outline)
@@ -314,15 +679,31 @@ def validate_script_against_outline(
         ch_num = int(b.get("chapter_number") or 1)
         chapter_narration.setdefault(ch_num, []).append(str(b.get("narration") or ""))
 
-    # 2. Generic placeholder check across hook + body narration
+    # 2. Generic placeholder check + cross-niche drift check across hook + body narration
     all_placeholder_hits: list[str] = []
+    niche_drift_hits: list[dict[str, Any]] = []
     for idx, b in enumerate([*hook_beats, *body_beats], start=1):
-        hits = find_generic_placeholders(str(b.get("narration") or ""))
+        nar_text = str(b.get("narration") or "")
+        hits = find_generic_placeholders(nar_text)
         if hits:
             all_placeholder_hits.extend(hits)
             violations.append(
                 f"Beat {idx} contains forbidden generic placeholder(s): {', '.join(repr(h) for h in hits)}."
             )
+        if locked_niche:
+            d_hits = find_cross_niche_drift(nar_text, primary_niche=locked_niche, topic=topic or str(script.get("chosen_topic") or ""))
+            if d_hits:
+                niche_drift_hits.append({"beat": idx, "hits": d_hits})
+
+    if niche_drift_hits:
+        sample = "; ".join(
+            f"Beat {item['beat']}: " + ", ".join(f"'{h['phrase']}' ({h['foreign_niche']})" for h in item["hits"][:2])
+            for item in niche_drift_hits[:5]
+        )
+        violations.append(
+            f"Cross-niche drift detected outside locked primary niche '{locked_niche}' "
+            f"({len(niche_drift_hits)} beat(s)): {sample}. Remove all off-niche tangents and trivia."
+        )
 
     # 3. Entity presence + word budget per outline entry
     section_stats: list[dict[str, Any]] = []
@@ -378,6 +759,8 @@ def validate_script_against_outline(
         "expected_count": target_n,
         "chapter_count": len(chapters),
         "placeholder_hits": sorted(set(all_placeholder_hits)),
+        "primary_niche": locked_niche,
+        "niche_drift_hits": niche_drift_hits,
         "section_stats": section_stats,
     }
 

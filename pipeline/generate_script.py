@@ -37,9 +37,13 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from longform_qa import (  # noqa: E402
+    CHANNEL_NICHES,
     GENERIC_PLACEHOLDER_PATTERNS,
+    build_niche_isolation_block,
+    detect_primary_niche,
     extract_listicle_count,
     find_generic_placeholders,
+    is_broad_multi_niche_prompt,
     normalize_outline_entries,
     sanitize_chapter_title,
     validate_outline,
@@ -151,34 +155,36 @@ BANNED_FILLER_REPLACEMENTS: tuple[tuple[str, str], ...] = (
 )
 
 OUTLINE_SYSTEM_INSTRUCTION = """You are a senior documentary fact-checker and story architect.
-Before ANY narration is written, lock a strict JSON outline of REAL, distinct, named world locations or subjects.
+Before ANY narration is written, lock a strict JSON outline of REAL, distinct, named world locations or subjects ALL strictly inside ONE single PRIMARY NICHE.
 
 RULES:
+- NICHE ISOLATION (CRITICAL): Every single entry MUST belong 100% to the locked `primary_niche` from [Animals | Nature/Geology | Psychology | History | Science]. NEVER mix categories (for example, if locked to Nature/Geology, pick geology/volcano/glacier/sinkhole/landform sites — NOT snake islands or animal trivia; if locked to Psychology, pick human brain/perception/bias studies — NOT volcanoes or animal metaphors).
 - Return exact count N entries when requested.
 - Every entry MUST have:
   - `id`: integer 1..N
   - `proper_name`: exact real-world official place/entity name (NEVER generic phrases like "a Scottish island" or "this Brazilian rock")
   - `country_or_region`: real country or region
-  - `coordinates_or_context`: exact latitude/longitude coordinates (e.g. "24.4858° S, 46.6750° W") or concise real historical/geographic anchor
-  - `search_queries`: 2-3 concrete geographic/entity search queries containing the proper_name (for Wikimedia Commons & stock media lookup)
+  - `coordinates_or_context`: exact latitude/longitude coordinates (e.g. "77.7219° S, 162.2731° E") or concise real historical/scientific anchor
+  - `search_queries`: 2-3 concrete entity search queries containing the proper_name (for Wikimedia Commons & stock media lookup)
   - `target_words`: integer between 160 and 220 (so each entry is genuinely developed for long-form documentary pacing)
   - `chapter_label`: bold sequential label "#1", "#2", "#3", ... "#N" (ascending order so viewers follow Place 1, Place 2, Place 3...)
-  - `chapter_title`: concise accurate title that includes the proper_name and matches the real hazard/subject (never call an anthrax site "radioactive")
-  - `core_hazard_or_subject`: 1-line factual anchor of why this place/subject matters
+  - `chapter_title`: concise accurate title that includes the proper_name and matches the locked primary_niche (never call an anthrax site "radioactive")
+  - `core_hazard_or_subject`: 1-line factual anchor strictly inside the locked primary_niche
 
 Output valid JSON ONLY (no markdown fences, no commentary):
 {
+  "primary_niche": "Nature/Geology",
   "outline": [
     {
       "id": 1,
-      "proper_name": "Ilha da Queimada Grande",
-      "country_or_region": "São Paulo, Brazil",
-      "coordinates_or_context": "24.4858° S, 46.6750° W",
-      "search_queries": ["Ilha da Queimada Grande", "Ilha da Queimada Grande Brazil aerial", "Snake Island Brazil golden lancehead"],
+      "proper_name": "Blood Falls",
+      "country_or_region": "Victoria Land, Antarctica",
+      "coordinates_or_context": "77.7219° S, 162.2731° E",
+      "search_queries": ["Blood Falls Antarctica", "Taylor Glacier Blood Falls", "Taylor Glacier iron brine"],
       "target_words": 185,
       "chapter_label": "#1",
-      "chapter_title": "Ilha da Queimada Grande — Snake Island",
-      "core_hazard_or_subject": "Brazilian Navy bans landings due to thousands of golden lancehead vipers"
+      "chapter_title": "Blood Falls — Taylor Glacier",
+      "core_hazard_or_subject": "Iron-rich subglacial saltwater oxidizes bright crimson as it exits Taylor Glacier ice"
     }
   ]
 }"""
@@ -187,8 +193,8 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 
 === 1. CHANNEL IDENTITY & TONE ===
 - Format: Atmospheric, cinematic documentary videos (8-10 min long-form episodes).
-- Niches: Unexplained places, extreme Earth anomalies, ancient mysteries, quiet disasters, and deep science/history facts.
-- Tone: Solemn, curious, calm, and suspenseful—like a late-night BBC/National Geographic mystery documentary. Never loud, hypey, or clickbaity.
+- SINGLE-NICHE ISOLATION (CRITICAL): Each video belongs to EXACTLY ONE locked primary niche from [Animals | Nature/Geology | Psychology | History | Science]. One video = one niche = one central premise. NEVER blend, stitch, or cross-reference other channel categories inside a script.
+- Tone: Solemn, curious, calm, and suspenseful—like a late-night BBC/National Geographic documentary. Never loud, hypey, or clickbaity.
 - Voiceover target: Natural, warm storytelling ("en-US-AndrewMultilingualNeural" at "+0%" rate, "+0Hz" pitch). Write short, punchy natural spoken sentences (6-12 words max) with NO brackets, parentheses, asterisks, speaker tags, or stage cues.
 - BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
 - BANNED filler words: "basically", "it is important to note", "delve", "nestled", "testament", "fascinating", "tapestry", "in today's world".
@@ -233,6 +239,7 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 
 Return ONLY valid JSON matching this schema (no markdown fences, no trailing commas, no commentary):
 {
+  "primary_niche": "Nature/Geology",
   "chosen_topic": "Exact single topic in 1 line",
   "title": "Clickable calm documentary title (max 65 chars)",
   "thumbnail_idea": "Simple high-contrast visual concept",
@@ -936,6 +943,7 @@ def normalize_script(
     topic: str,
     outline: list[dict[str, Any]] | None = None,
     expected_count: int | None = None,
+    primary_niche: str | None = None,
 ) -> dict[str, Any]:
     title = scrub_banned_fillers(str(raw.get("title") or raw.get("video_title") or topic).strip())
     if len(title) > 65:
@@ -1179,7 +1187,12 @@ def normalize_script(
     ending_takeaway = scrub_banned_fillers(str(raw.get("ending_takeaway") or "")).strip()[:200]
     comment_prompt = scrub_banned_fillers(str(raw.get("comment_prompt") or "")).strip()[:180]
 
+    locked_niche = primary_niche if (primary_niche in CHANNEL_NICHES) else str(raw.get("primary_niche") or "").strip()
+    if locked_niche not in CHANNEL_NICHES:
+        locked_niche = detect_primary_niche(chosen_topic or title or topic)
+
     return {
+        "primary_niche": locked_niche,
         "chosen_topic": chosen_topic,
         "title": title,
         "video_title": title,  # backward compatibility
@@ -1220,6 +1233,28 @@ def save_past_title(history_path: Path, title: str) -> None:
         titles.append(title)
     history_path.parent.mkdir(parents=True, exist_ok=True)
     history_path.write_text(json.dumps(titles, indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+def load_recent_niches(niche_history_path: Path) -> list[str]:
+    if not niche_history_path.exists():
+        return []
+    try:
+        data = json.loads(niche_history_path.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return [str(item).strip() for item in data if str(item).strip() in CHANNEL_NICHES]
+    except Exception:
+        return []
+    return []
+
+
+def save_recent_niche(niche_history_path: Path, niche: str, max_items: int = 20) -> None:
+    if niche not in CHANNEL_NICHES:
+        return
+    recent = load_recent_niches(niche_history_path)
+    recent.append(niche)
+    recent = recent[-max_items:]
+    niche_history_path.parent.mkdir(parents=True, exist_ok=True)
+    niche_history_path.write_text(json.dumps(recent, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 def _is_transient_gemini_error(err_s: str) -> bool:
@@ -1396,21 +1431,32 @@ def generate_outline(
     expected_count: int | None,
     primary_model: str,
     past_titles_list: str,
+    primary_niche: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Stage 1: Lock a strict entity outline JSON BEFORE writing any narration."""
+    """Stage 1: Lock a strict single-niche entity outline JSON BEFORE writing any narration."""
     target_n = expected_count if expected_count is not None else 5
+    locked_niche = primary_niche if (primary_niche in CHANNEL_NICHES) else detect_primary_niche(topic_or_niche)
+    niche_lock = build_niche_isolation_block(locked_niche, topic_or_niche)
+    broad_note = (
+        f"IMPORTANT: The input '{topic_or_niche}' is broad — do NOT mix categories. "
+        f"Choose ONE fresh, cohesive documentary premise strictly inside '{locked_niche}' ONLY.\n"
+        if is_broad_multi_niche_prompt(topic_or_niche)
+        else ""
+    )
     from style_variants import pick_long_style
-    story_angle = pick_long_style(topic_or_niche, persist=False)["storyAngle"]
+    story_angle = pick_long_style(f"{locked_niche} {topic_or_niche}", persist=False)["storyAngle"]
     angle_note = (
         f"Narrative Angle For This Film ({story_angle['label']}): {story_angle['instruction']}\n"
     )
     base_prompt = (
-        f"Topic / Niche: {topic_or_niche}\n"
+        f"Topic / Niche Input: {topic_or_niche}\n"
+        f"{niche_lock}\n"
+        f"{broad_note}"
         f"{angle_note}"
-        f"Create a locked outline with EXACTLY {target_n} distinct, real-world named entries "
-        "(id, proper_name, country_or_region, coordinates_or_context, search_queries [2-3 concrete geographic queries], "
+        f"Create a locked outline with EXACTLY {target_n} distinct, real-world named entries ALL 100% inside '{locked_niche}' "
+        "(id, proper_name, country_or_region, coordinates_or_context, search_queries [2-3 concrete entity queries], "
         "target_words [160-220], chapter_label, chapter_title, core_hazard_or_subject).\n"
-        "Every entry must be a real verifiable place/entity with exact proper name and coordinates.\n"
+        "Every entry must be a real verifiable subject with exact proper name and coordinates/context.\n"
         f"Do NOT repeat topics overlapping these past titles:\n{past_titles_list}\n"
         "Return ONLY the valid JSON object."
     )
@@ -1434,10 +1480,15 @@ def generate_outline(
             continue
         raw_items = parsed.get("outline") if isinstance(parsed, dict) else (parsed if isinstance(parsed, list) else [])
         outline = normalize_outline_entries(raw_items, expected_count=expected_count or target_n)
-        errors = validate_outline(outline, expected_count=expected_count or target_n)
+        errors = validate_outline(
+            outline,
+            expected_count=expected_count or target_n,
+            primary_niche=locked_niche,
+            topic=topic_or_niche,
+        )
         if not errors:
             print(
-                f"Stage 1 outline locked ({len(outline)} entries): "
+                f"Stage 1 outline locked [niche='{locked_niche}'] ({len(outline)} entries): "
                 + ", ".join(e["proper_name"] for e in outline),
                 flush=True,
             )
@@ -1448,8 +1499,9 @@ def generate_outline(
     raise ValueError(f"Failed to produce a valid entity-locked outline after 3 attempts: {last_errors}")
 
 
-CHAPTER_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director writing ONE compact chapter JSON object for Edge-TTS + FFmpeg documentary assembly (solemn late-night BBC/NatGeo mystery tone).
-CORE RETENTION RULES (DO NOT SKIP ANY):
+CHAPTER_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director writing ONE compact chapter JSON object for Edge-TTS + FFmpeg documentary assembly (solemn late-night BBC/NatGeo documentary tone).
+CORE RETENTION & NICHE ISOLATION RULES (DO NOT SKIP ANY):
+- NICHE ISOLATION (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Animals | Nature/Geology | Psychology | History | Science]. One video = one niche = one central premise. NEVER blend unrelated animal trivia, geology tangents, psychology jargon, or history detours.
 - Lock onto the single chosen topic from first word to last — NEVER drift, ramble, or repeat points in circles.
 - Explain every idea so simply and clearly that even a child can understand it, while giving real useful value.
 - Every single sentence must add NEW information tied directly to the topic — ZERO fluff, filler, or vague intros.
@@ -1490,8 +1542,9 @@ Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no comm
   ]
 }"""
 
-META_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director for a solemn mystery documentary channel (Edge-TTS at "+0%" rate, "+0Hz" pitch using "en-US-AndrewMultilingualNeural").
-CORE RETENTION RULES:
+META_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director for a solemn documentary channel (Edge-TTS at "+0%" rate, "+0Hz" pitch using "en-US-AndrewMultilingualNeural").
+CORE RETENTION & NICHE ISOLATION RULES:
+- NICHE ISOLATION (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Animals | Nature/Geology | Psychology | History | Science]. One video = one niche = one central premise. NEVER blend unrelated channel categories in title, hook, description, or hashtags.
 - Lock onto the single chosen topic from first word to last (zero drift, fluff, or rambling).
 - Explain simply enough for a child while delivering real value. Every sentence adds new info.
 - Write a punchy 5-SECOND HOOK: paste the Clickable Title boldly front-center at 0:00 as Beat 1's voiceover calls out that title FIRST, immediately followed by a compelling question or Curiosity Gap tease (e.g., "The third one is the most surprising").
@@ -1540,14 +1593,18 @@ def _generate_script_by_chapter(
     outline: list[dict[str, Any]],
     primary_model: str,
     past_titles_list: str,
+    primary_niche: str | None = None,
 ) -> dict[str, Any]:
     """Resilient fallback: generate metadata + each chapter independently as small JSON payloads
     so Gemini never truncates mid-document even for long listicles."""
-    print("Falling back to chapter-by-chapter JSON generation to prevent truncation...", flush=True)
+    locked_niche = primary_niche if (primary_niche in CHANNEL_NICHES) else detect_primary_niche(topic_or_niche)
+    niche_lock = build_niche_isolation_block(locked_niche, topic_or_niche)
+    print(f"Falling back to chapter-by-chapter JSON generation [niche='{locked_niche}'] to prevent truncation...", flush=True)
     meta_prompt = (
         f"Topic: {topic_or_niche}\n"
+        f"{niche_lock}\n"
         f"Locked entries: {', '.join(e['proper_name'] for e in outline)}\n"
-        "Generate ONLY the title (<=65 chars), youtube_description, tags, and 2-3 punchy hook_beats "
+        "Generate ONLY the primary_niche, title (<=65 chars), youtube_description, tags, and 2-3 punchy hook_beats "
         "(each with narration, exact_query, broad_query, pattern_interrupt, sfx_tag). "
         "NEVER use 'this Brazilian rock', 'a Scottish island', 'the island', 'this island', or 'that place'.\n"
         f"Do NOT repeat past titles:\n{past_titles_list}\n"
@@ -1580,6 +1637,7 @@ def _generate_script_by_chapter(
         num_w = number_word(eid)
         ch_prompt = (
             f"Write Chapter {eid} ({entry['chapter_label']}) for documentary '{topic_or_niche}'.\n"
+            f"{niche_lock}\n"
             f"Entity: {pname} ({region}, {entry['coordinates_or_context']}).\n"
             f"Core factual subject: {entry.get('core_hazard_or_subject') or pname}.\n"
             f"NUMBERING RULE (MANDATORY): Beat 1 MUST open by clearly announcing this is entry number {num_w} / the {ord_w} place or item (e.g., 'Number {num_w}. The {ord_w} place is {pname}.').\n"
@@ -1675,6 +1733,7 @@ def _generate_script_by_chapter(
         hook_beats = [dict(all_beats[0], pattern_interrupt="cut_to_close_up", sfx_tag="boom")]
 
     return {
+        "primary_niche": locked_niche,
         "chosen_topic": str(meta.get("chosen_topic") or topic_or_niche)[:140],
         "title": str(meta.get("title") or topic_or_niche)[:65],
         "thumbnail_idea": str(meta.get("thumbnail_idea") or "")[:200],
@@ -1746,13 +1805,20 @@ def copy_edit_script_for_tts(
         ],
     }
 
+    locked_niche = str(script.get("primary_niche") or "").strip()
+    niche_guard = (
+        f"5. NICHE ISOLATION: Keep narration 100% locked inside '{locked_niche}'. Do NOT introduce facts, metaphors, or trivia from any other category.\n"
+        if locked_niche
+        else ""
+    )
     prompt = (
         "You are a documentary copy editor preparing a script for text-to-speech (edge-tts).\n\n"
         "Review the JSON narration below and fix:\n"
         "1. Spelling and exact proper nouns (places, people, scientific terms). Never invent or swap words.\n"
         "2. Awkward phrases or typos so every sentence reads smoothly out loud.\n"
         "3. Add phonetic spacing or hyphens ONLY if a foreign proper noun is commonly mispronounced by TTS.\n"
-        "4. Keep the exact same JSON structure, chapter count, and word count.\n\n"
+        "4. Keep the exact same JSON structure, chapter count, and word count.\n"
+        f"{niche_guard}\n"
         "Return ONLY valid JSON. No markdown fences, no commentary.\n\n"
         f"Input JSON:\n{json.dumps(compact_payload, indent=2, ensure_ascii=False)}"
     )
@@ -2056,6 +2122,8 @@ def generate_script(
     model: str = PRIMARY_MODEL,
     past_titles: list[str] | None = None,
     target_minutes: int = 10,
+    recent_niches: list[str] | None = None,
+    explicit_niche: str | None = None,
 ) -> dict[str, Any]:
     load_dotenv()
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
@@ -2077,6 +2145,14 @@ def generate_script(
         else "None yet."
     )
 
+    locked_niche = detect_primary_niche(
+        topic_or_niche,
+        recent_niches=recent_niches,
+        explicit_niche=explicit_niche,
+    )
+    niche_lock = build_niche_isolation_block(locked_niche, topic_or_niche)
+    print(f"Primary niche LOCKED for this long video: '{locked_niche}' (100% single-niche isolation enforced).", flush=True)
+
     expected_count = extract_listicle_count(topic_or_niche)
     outline = generate_outline(
         client=client,
@@ -2084,6 +2160,7 @@ def generate_script(
         expected_count=expected_count,
         primary_model=model,
         past_titles_list=past_titles_list,
+        primary_niche=locked_niche,
     )
     outline_total_words = sum(int(e.get("target_words") or 180) for e in outline)
     target_words = max(outline_total_words + 60, max(850, min(1400, target_minutes * 130)))
@@ -2091,7 +2168,8 @@ def generate_script(
 
     outline_json_str = json.dumps(outline, indent=2, ensure_ascii=False)
     base_prompt = (
-        f"Topic / Niche: {topic_or_niche}\n"
+        f"Topic / Niche Input: {topic_or_niche}\n"
+        f"{niche_lock}\n"
         f"LOCKED OUTLINE ({len(outline)} entries — MUST match count exactly and use every `proper_name` explicitly):\n"
         f"{outline_json_str}\n\n"
         f"Target duration: {target_minutes} minutes (~{target_words} spoken words across 3-4 `hook_beats` + ~{target_beats} fast 2-4.5 second `beats`, ~5-10 spoken words per beat).\n"
@@ -2125,6 +2203,7 @@ def generate_script(
                 outline=outline,
                 primary_model=model,
                 past_titles_list=past_titles_list,
+                primary_niche=locked_niche,
             )
         else:
             prompt = (
@@ -2156,7 +2235,13 @@ def generate_script(
             repair_note = "- Top-level JSON must be an object."
             continue
         try:
-            script = normalize_script(parsed, topic=topic_or_niche, outline=outline, expected_count=expected_count)
+            script = normalize_script(
+                parsed,
+                topic=topic_or_niche,
+                outline=outline,
+                expected_count=expected_count,
+                primary_niche=locked_niche,
+            )
         except Exception as exc:
             repair_note = f"- Structural parse error: {exc}"
             print(f"Stage 2 script normalization failed (attempt {attempt}/3): {exc}", file=sys.stderr)
@@ -2207,7 +2292,13 @@ def generate_script(
             return repaired_beats
 
         _repair_generic_placeholders(script)
-        validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
+        validation = validate_script_against_outline(
+            script,
+            outline=outline,
+            expected_count=expected_count,
+            primary_niche=locked_niche,
+            topic=topic_or_niche,
+        )
         if not validation["valid"]:
             def _find_short_sections(val_obj: dict[str, Any]) -> list[dict[str, Any]]:
                 out_short: list[dict[str, Any]] = []
@@ -2360,12 +2451,15 @@ def main() -> int:
         return 1
 
     history_path = Path(args.past_titles_file)
+    niche_history_path = history_path.parent / "recent_niches.json"
     past_titles = load_past_titles(history_path)
+    recent_niches = load_recent_niches(niche_history_path)
     script = generate_script(
         topic_or_niche=topic_or_niche,
         model=args.model,
         past_titles=past_titles,
         target_minutes=max(2, min(15, args.target_minutes)),
+        recent_niches=recent_niches,
     )
 
     out_path = Path(args.out).resolve()
@@ -2376,9 +2470,10 @@ def main() -> int:
     long_script_path = out_path.parent / "long_script.txt"
     long_script_path.write_text(format_structured_long_script(script), encoding="utf-8")
     save_past_title(history_path, script["title"])
+    save_recent_niche(niche_history_path, str(script.get("primary_niche") or ""))
 
     print(
-        f"Saved script '{script['title']}' "
+        f"Saved script '{script['title']}' [niche='{script.get('primary_niche', '')}'] "
         f"({len(script['hook_beats'])} hook beats, {len(script['chapters'])} chapters, "
         f"{len(script['beats'])} body beats, music_mood='{script['music_mood']}') to {out_path} "
         f"(outline -> {outline_path}, editing script -> {long_script_path})"

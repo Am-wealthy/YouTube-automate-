@@ -106,7 +106,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for f in history.json dashboard_state.json data/published_titles.json data/used_music.json data/recent_styles.json; do
+          for f in history.json dashboard_state.json data/published_titles.json data/recent_niches.json data/used_music.json data/recent_styles.json; do
             if [ -f "$f" ]; then
               git add "$f"
             fi

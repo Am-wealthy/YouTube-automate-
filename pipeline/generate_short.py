@@ -75,6 +75,11 @@ from short_topic_engine import (  # noqa: E402
     pick_unique_short_topic,
     record_short_topic,
 )
+from longform_qa import (  # noqa: E402
+    CHANNEL_NICHES,
+    build_niche_isolation_block,
+    detect_primary_niche,
+)
 
 try:
     from dotenv import load_dotenv
@@ -482,9 +487,14 @@ def normalize_plan(raw_data: dict[str, Any], topic: str, media_dir: Path) -> dic
             if len(hashtags) >= 5:
                 break
 
+    chosen_topic_str = clean_spoken_text(raw_data.get("chosen_topic") or raw_data.get("chosenTopic") or topic)[:140]
+    raw_niche = str(raw_data.get("primary_niche") or raw_data.get("primaryNiche") or "").strip()
+    primary_niche = raw_niche if raw_niche in CHANNEL_NICHES else detect_primary_niche(chosen_topic_str or topic)
+
     return {
+        "primaryNiche": primary_niche,
         "title": title,
-        "chosenTopic": clean_spoken_text(raw_data.get("chosen_topic") or raw_data.get("chosenTopic") or topic)[:140],
+        "chosenTopic": chosen_topic_str,
         "thumbnailIdea": clean_spoken_text(raw_data.get("thumbnail_idea") or raw_data.get("thumbnailIdea") or "")[:180],
         "hookLine": clean_spoken_text(beats[0]["narration"] if beats else (raw_data.get("hook_line") or raw_data.get("hookLine") or ""))[:220],
         "endingTakeaway": clean_spoken_text(raw_data.get("ending_takeaway") or raw_data.get("endingTakeaway") or "")[:180],
@@ -539,10 +549,15 @@ def generate_script_with_gemini(
             f"- {story_angle['instruction']}\n"
         )
 
-    prompt = f"""You are an expert YouTube Shorts scriptwriter and automated video pipeline director covering animals, nature, life, history, mysteries, science, space, and engineering.
+    primary_niche = detect_primary_niche(topic)
+    niche_lock = build_niche_isolation_block(primary_niche, topic)
+
+    prompt = f"""You are an expert YouTube Shorts scriptwriter and automated video pipeline director writing strictly inside ONE locked niche: {primary_niche}.
 Write ONE ultra-gripping, high-retention vertical Short about:
 "{topic}"
 {angle_block}
+{niche_lock}
+
 {HUMAN_PACING_RULES}
 
 {CORE_RETENTION_RULES}
@@ -577,6 +592,7 @@ STRICT RULES:
 
 EXACT JSON SCHEMA:
 {{
+  "primary_niche": "{primary_niche}",
   "chosen_topic": "Exact single topic in 1 line",
   "title": "Short clear clickable title with main keyword #shorts",
   "thumbnail_idea": "High-contrast visual concept + 2-3 BOLD WORDS",
@@ -584,7 +600,7 @@ EXACT JSON SCHEMA:
   "ending_takeaway": "1-sentence simple takeaway",
   "comment_prompt": "1 easy question to spark comments",
   "loop_bridge": "Final line phrased to loop straight back into the opening hook",
-  "hashtags": ["#ExactTopic", "#Facts", "#Science", "#Shorts"],
+  "hashtags": ["#Octopus", "#MarineLife", "#AnimalFacts", "#Shorts"],
   "beats": [
     {{
       "id": 1,
@@ -1500,6 +1516,7 @@ def main() -> int:
         log(f"Auto-media complete: {matched_count}/{len(beats)} beats matched with real visuals/AI.")
 
     manifest = {
+        "primaryNiche": plan.get("primaryNiche", ""),
         "title": plan["title"],
         "chosenTopic": plan.get("chosenTopic", ""),
         "thumbnailIdea": plan.get("thumbnailIdea", ""),

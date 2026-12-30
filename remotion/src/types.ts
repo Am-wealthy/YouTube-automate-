@@ -58,6 +58,7 @@ export interface ShortVisualStyle {
 
 export type BlokwiseShortManifest = {
   title: string;
+  primaryNiche?: string;
   chosenTopic?: string;
   thumbnailIdea?: string;
   hookLine?: string;
