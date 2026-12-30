@@ -745,13 +745,16 @@ def build_engaging_long_description(
     asset_credits: list[dict[str, Any]] | None = None,
     tags: list[str] | None = None,
     desc_seed: int | None = None,
+    ending_takeaway: str = "",
+    comment_prompt: str = "",
+    hashtags: list[str] | None = None,
 ) -> str:
     """Create a varied, curiosity-driven long-form YouTube description with chapters, CTA & credits."""
     clean_hook = str(hook or "").strip() or "Some places and cosmic events defy everything we thought we knew about our planet."
     clean_title = re.sub(r"#\w+", "", str(title or "")).strip()
     seed = desc_seed if desc_seed is not None else int(hashlib.sha256(clean_title.encode("utf-8", errors="ignore")).hexdigest()[:8], 16)
-    intro_line = _LONG_INTROS[seed % len(_LONG_INTROS)]
-    cta_line = _LONG_CTAS[(seed // 3) % len(_LONG_CTAS)]
+    intro_line = str(ending_takeaway or "").strip() or _LONG_INTROS[seed % len(_LONG_INTROS)]
+    cta_line = str(comment_prompt or "").strip() or _LONG_CTAS[(seed // 3) % len(_LONG_CTAS)]
 
     lines: list[str] = [
         clean_title or "Inside the strangest mysteries on Earth and beyond.",
@@ -782,15 +785,21 @@ def build_engaging_long_description(
             if len(seen_c) >= 25:
                 break
 
-    hash_tags = ["#documentary"]
-    for t in (tags or []):
-        slug = re.sub(r"[^a-zA-Z0-9]", "", str(t or "")).lower()
-        if slug and f"#{slug}" not in hash_tags and len(hash_tags) < 8:
+    hash_tags: list[str] = []
+    for ht in (hashtags or []):
+        slug = re.sub(r"[^a-zA-Z0-9_]", "", str(ht or "").strip().lstrip("#"))
+        if slug and f"#{slug}".lower() not in {x.lower() for x in hash_tags} and len(hash_tags) < 5:
             hash_tags.append(f"#{slug}")
-    for extra in ("#earth", "#science", "#mystery", "#history", "#nature"):
-        if extra not in hash_tags and len(hash_tags) < 8:
-            hash_tags.append(extra)
-    lines.extend(["", " ".join(hash_tags)])
+    if not hash_tags:
+        hash_tags = ["#documentary"]
+        for t in (tags or []):
+            slug = re.sub(r"[^a-zA-Z0-9]", "", str(t or "")).lower()
+            if slug and f"#{slug}" not in hash_tags and len(hash_tags) < 5:
+                hash_tags.append(f"#{slug}")
+        for extra in ("#earth", "#science", "#mystery", "#history"):
+            if extra not in hash_tags and len(hash_tags) < 5:
+                hash_tags.append(extra)
+    lines.extend(["", " ".join(hash_tags[:5])])
     return "\n".join(lines).strip()[:5000]
 
 

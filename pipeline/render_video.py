@@ -5384,6 +5384,9 @@ def main() -> int:
         asset_credits=asset_credits,
         tags=list(script.get("tags") or []),
         desc_seed=style_bundle["descVariantIndex"],
+        ending_takeaway=str(script.get("ending_takeaway") or ""),
+        comment_prompt=str(script.get("comment_prompt") or ""),
+        hashtags=list(script.get("hashtags") or []),
     )
     (out_dir / "description.txt").write_text(full_description + "\n", encoding="utf-8")
 

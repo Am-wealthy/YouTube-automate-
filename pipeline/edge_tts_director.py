@@ -118,6 +118,22 @@ SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT VIDEO EDITING STRUCTURE (S
 4. METADATA & PACKAGING:
    - Include "chosen_topic" (1 line), "title" (short, clear keyword title), "thumbnail_idea" (simple high-contrast visual + 2–3 bold words for companion Long-Form), "hook_line", "ending_takeaway", "comment_prompt", "loop_bridge", and "hashtags" (3–5 specific topic hashtags)."""
 
+LONG_SCRIPT_STRUCTURE_RULES = """### MANDATORY LONG-FORM VIDEO EDITING STRUCTURE (STRICT ORDER — DO NOT SKIP ANY):
+1. THE HOOK (`hook_beats`, 0–15 seconds):
+   - Start by stating the topic clearly.
+   - Immediately follow with a compelling question or intriguing Curiosity Gap statement that makes viewers want to watch until the very end (e.g., "Number four is the most surprising.").
+   - Pair every spoken line with the strongest [ON-SCREEN VISUAL] right away.
+2. NUMBERED COUNTDOWN (`chapters` 1..N in bold ascending sequence: #1, #2, #3, ... #N):
+   - Present every chapter/entry in a clear, bold, numbered ascending sequence (Number 1, Number 2, Number 3, ...).
+   - Beat 1 of every chapter MUST explicitly announce the number/ordinal transition in `[VOICEOVER]` (e.g., "Number one. The first place is ...").
+   - A full-screen dark card flashes ONLY the giant bold number FIRST before footage, lower-thirds, and captions appear.
+3. VISUAL & AUDIO CUES (on every beat):
+   - [ON-SCREEN VISUAL] (`on_screen_visual`): On the opening beat of each numbered chapter, state the BOLD NUMBER pop-up FIRST (e.g., "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to: ..."), followed by the exact image or video clip needed for that point. On continuation beats, describe the exact matching visual/B-roll clip (change visual or camera action every 3–5 seconds).
+   - [VOICEOVER] (`narration`): Engaging, conversational, child-simple spoken narration explaining that point clearly with zero fluff or filler — every sentence adds new info.
+   - Also provide concise `on_screen_text` highlights (2–4 words), `camera_motion`, `overlay`, subtle `sfx`, and subtle `music_cue`.
+4. ENDING, COMMENT PROMPT & METADATA:
+   - Include `chosen_topic` (1 line), `title` (short, clear keyword title <= 65 chars), `thumbnail_idea` (simple high-contrast visual concept), `thumbnail_text` (2–3 bold words), `ending_takeaway` (1-sentence main takeaway tied back to the hook), `comment_prompt` (1 simple question to spark comments), and `hashtags` (3–5 specific hashtags matching the exact topic)."""
+
 WIKIMEDIA_SFX_QUERIES: dict[str, tuple[str, ...]] = {
     "roar_growl": ("lion roar", "tiger roar", "growl", "roar"),
     "wind_ambience": ("wind", "howling wind", "blizzard wind", "storm wind"),
@@ -981,6 +997,126 @@ def format_structured_short_script(plan: dict[str, Any]) -> str:
         lines.append(f"Loop Bridge (flows back into Hook): {loop_bridge}")
     if comment_q:
         lines.append(f"Engagement Question: {comment_q}")
+    lines.append("")
+
+    if hashtags:
+        lines.append(f"Hashtags: {' '.join(hashtags[:5])}")
+    return "\n".join(lines).strip() + "\n"
+
+
+def format_structured_long_script(script: dict[str, Any]) -> str:
+    """Format a normalized Long-Form script JSON strictly in editing-ready order:
+    Header -> THE HOOK -> NUMBERED COUNTDOWN (Number 1..N with [ON-SCREEN VISUAL] / [VOICEOVER]) -> ENDING & ENGAGEMENT QUESTION -> Hashtags.
+    """
+    chosen_topic = str(script.get("chosen_topic") or script.get("title") or "").strip()
+    title = str(script.get("title") or chosen_topic).strip()
+    thumb_idea = str(script.get("thumbnail_idea") or "").strip()
+    thumb_text = str(script.get("thumbnail_text") or "").strip()
+    takeaway = str(script.get("ending_takeaway") or "").strip()
+    comment_q = str(script.get("comment_prompt") or "").strip()
+    raw_tags = script.get("hashtags") or []
+    hashtags = [str(t).strip() for t in raw_tags if str(t).strip()]
+    hook_beats = list(script.get("hook_beats") or [])
+    chapters = list(script.get("chapters") or [])
+    body_beats = list(script.get("beats") or [])
+
+    lines: list[str] = [
+        f"Chosen Topic: {chosen_topic}",
+        f"Clickable Title: {title}",
+    ]
+    if thumb_idea or thumb_text:
+        thumb_line = f"{thumb_idea} | Bold Text: {thumb_text}".strip(" |") if (thumb_idea and thumb_text) else (thumb_idea or thumb_text)
+        lines.append(f"Thumbnail Idea: {thumb_line}")
+    lines.append("")
+
+    def _beat_visual(beat: dict[str, Any], bold_num: int = 0) -> str:
+        raw_vis = str(beat.get("on_screen_visual") or "").strip()
+        if not raw_vis:
+            raw_vis = str(
+                beat.get("ai_prompt")
+                or beat.get("visual_alignment_note")
+                or beat.get("exact_query")
+                or beat.get("broad_query")
+                or beat.get("chapter_title")
+                or ""
+            ).strip()
+        cam = str(beat.get("camera_motion") or "").strip()
+        ov = str(beat.get("overlay") or "none").strip()
+        on_txt = str(beat.get("on_screen_text") or beat.get("anchor_phrase") or "").strip()
+        sfx_raw = str(beat.get("sfx_tag") or beat.get("sfx_event") or beat.get("sfx") or "none").strip()
+        music_cue = str(beat.get("music_cue") or script.get("music_mood") or "").strip()
+
+        parts: list[str] = []
+        if bold_num >= 1:
+            prefix = f"BOLD NUMBER {bold_num}"
+            if raw_vis.upper().startswith(prefix):
+                parts.append(raw_vis)
+            else:
+                parts.append(f"{prefix} pops up alone on screen FIRST — then cut to: {raw_vis}")
+        else:
+            parts.append(raw_vis)
+
+        meta_bits: list[str] = []
+        if cam:
+            meta_bits.append(f"camera: {cam}")
+        if ov and ov != "none":
+            meta_bits.append(f"overlay: {ov}")
+        if on_txt:
+            meta_bits.append(f"[ON-SCREEN TEXT]: {on_txt}")
+        sfx_music: list[str] = []
+        if sfx_raw and sfx_raw != "none":
+            sfx_music.append(f"SFX={sfx_raw}")
+        if music_cue:
+            sfx_music.append(f"Music={music_cue}")
+        if sfx_music:
+            meta_bits.append(f"[SFX / MUSIC]: {', '.join(sfx_music)}")
+        if meta_bits:
+            parts.append("(" + " | ".join(meta_bits) + ")")
+        return " ".join(parts).strip()
+
+    # 1. THE HOOK
+    lines.append("=== THE HOOK (0–15 SECONDS) ===")
+    if hook_beats:
+        for hb in hook_beats:
+            lines.append(f"[ON-SCREEN VISUAL]: {_beat_visual(hb, bold_num=0)}")
+            lines.append(f"[VOICEOVER]: {str(hb.get('narration') or '').strip()}")
+    else:
+        lines.append(f"[ON-SCREEN VISUAL]: Strongest opening B-roll matching '{chosen_topic}'")
+        lines.append(f"[VOICEOVER]: {str(script.get('hook') or '').strip()}")
+    lines.append("")
+
+    # 2. NUMBERED COUNTDOWN
+    lines.append("=== NUMBERED COUNTDOWN ===")
+    ch_meta_map: dict[int, dict[str, Any]] = {
+        int(c.get("chapter_number") or i): c for i, c in enumerate(chapters, start=1) if isinstance(c, dict)
+    }
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for b in body_beats:
+        cn = int(b.get("chapter_number") or 1)
+        grouped.setdefault(cn, []).append(b)
+
+    ordered_nums = sorted(set(ch_meta_map.keys()) | set(grouped.keys()))
+    for seq_idx, ch_num in enumerate(ordered_nums, start=1):
+        ch_meta = ch_meta_map.get(ch_num, {})
+        ch_title = str(ch_meta.get("chapter_title") or ch_meta.get("proper_name") or f"Chapter {seq_idx}").strip()
+        lines.append(f"Number {seq_idx}: {ch_title}")
+        c_beats = grouped.get(ch_num, [])
+        for b_idx, cb in enumerate(c_beats):
+            lines.append(f"[ON-SCREEN VISUAL]: {_beat_visual(cb, bold_num=seq_idx if b_idx == 0 else 0)}")
+            lines.append(f"[VOICEOVER]: {str(cb.get('narration') or '').strip()}")
+        bridge = str(ch_meta.get("open_loop_bridge") or "").strip()
+        if bridge:
+            lines.append(f"[OPEN-LOOP BRIDGE]: {bridge}")
+        lines.append("")
+
+    # 3. ENDING & ENGAGEMENT QUESTION
+    lines.append("=== ENDING & ENGAGEMENT QUESTION ===")
+    if takeaway:
+        lines.append(f"Takeaway: {takeaway}")
+    if comment_q:
+        lines.append(f"Engagement Question: {comment_q}")
+    if not takeaway and not comment_q and body_beats:
+        lines.append(f"Takeaway: {str(body_beats[-1].get('narration') or '').strip()}")
     lines.append("")
 
     if hashtags:

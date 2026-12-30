@@ -47,8 +47,11 @@ from longform_qa import (  # noqa: E402
 )
 from edge_tts_director import (  # noqa: E402
     DEFAULT_TTS_RATE,
+    LONG_SCRIPT_STRUCTURE_RULES,
     PRIMARY_VOICE,
     ensure_spoken_number_lead,
+    format_structured_long_script,
+    infer_item_label,
     number_word,
     ordinal_word,
 )
@@ -200,6 +203,15 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 9. Set ONE consistent `"music_mood"` for the whole episode from ["mysterious", "solemn", "eerie_arctic", "tense_disaster"], and place subtle `"sfx"` hits (`"chapter_boom"`, `"whoosh"`, `"boom_impact"`, `"roar_growl"`, `"wind_ambience"`) ONLY on transitions or dramatic reveals (`"none"` everywhere else).
 10. Write narration cleanly for Edge TTS: natural spoken sentences ONLY — zero `[SFX]`, `(pause)`, `*sigh*`, or stage directions.
 
+=== 2B. MANDATORY SCRIPT EDITING STRUCTURE (STRICT ORDER — SAME AS SHORTS) ===
+1. THE HOOK (`hook_beats`): State the topic clearly and immediately follow with a compelling question or intriguing Curiosity Gap statement that makes viewers watch until the end. Pair with the strongest `on_screen_visual`.
+2. NUMBERED COUNTDOWN (`chapters` 1..N): Present every point in bold ascending sequence (`#1`, `#2`, `#3`, ... `#N`).
+3. VISUAL & AUDIO CUES (on every beat):
+   - `on_screen_visual`: For Beat 1 of each numbered chapter, state the bold number pop-up FIRST (e.g., "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to: ..."), followed by the exact image or video clip needed. On other beats, describe the exact matching visual/B-roll clip.
+   - `narration` (`[VOICEOVER]`): Engaging, conversational spoken narration. Beat 1 of each chapter MUST announce the number/ordinal transition (e.g., "Number one. The first place is ...").
+   - Also include `on_screen_text` (2–4 punchy uppercase words) and subtle `music_cue`.
+4. ENDING & METADATA: Include `chosen_topic`, `thumbnail_idea`, `thumbnail_text` (2–3 bold words), `ending_takeaway` (1-sentence main takeaway), `comment_prompt` (1 simple comment question), and `hashtags` (3–5 specific hashtags).
+
 === 3. VISUAL QUERY & HYBRID FALLBACK ===
 - FOR STOCK SCENES (`"visual_source": "stock"`):
   * Provide `stock_queries`: 3 literal 2-4 word search queries matching the beat's `anchor_phrase` using concrete filmable nouns (never metaphors like "blood", "fall", "red", "apple", "fruit", "cells").
@@ -219,7 +231,13 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 
 Return ONLY valid JSON matching this schema (no markdown fences, no trailing commas, no commentary):
 {
+  "chosen_topic": "Exact single topic in 1 line",
   "title": "Clickable calm documentary title (max 65 chars)",
+  "thumbnail_idea": "Simple high-contrast visual concept",
+  "thumbnail_text": "2-3 BOLD WORDS",
+  "ending_takeaway": "1-sentence main takeaway tied to the hook",
+  "comment_prompt": "1 easy question to spark comments",
+  "hashtags": ["#ExactTopic", "#Documentary", "#Mystery", "#History"],
   "music_mood": "solemn",
   "mood": "solemn",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
@@ -228,8 +246,11 @@ Return ONLY valid JSON matching this schema (no markdown fences, no trailing com
     {
       "chapter_number": 0,
       "chapter_title": "Cold Open",
-      "narration": "Beneath two miles of Antarctic ice, water bleeds.",
+      "narration": "Beneath two miles of Antarctic ice, water bleeds. Which place hides the strangest secret?",
       "anchor_phrase": "Antarctic ice",
+      "on_screen_visual": "Dramatic aerial drone shot pushing toward crimson waterfall pouring from stark white Antarctic glacier ice.",
+      "on_screen_text": "WATER THAT BLEEDS",
+      "music_cue": "low solemn pulse builds",
       "media_type": "video",
       "visual_source": "stock",
       "stock_queries": ["antarctica glacier aerial", "polar ice cliff", "frozen valley mist"],
@@ -244,7 +265,7 @@ Return ONLY valid JSON matching this schema (no markdown fences, no trailing com
   "chapters": [
     {
       "chapter_number": 1,
-      "chapter_label": "#5",
+      "chapter_label": "#1",
       "chapter_title": "01. Blood Falls — Antarctica",
       "proper_name": "Blood Falls",
       "open_loop_bridge": "Short teasing bridge line leading into the next chapter."
@@ -254,8 +275,11 @@ Return ONLY valid JSON matching this schema (no markdown fences, no trailing com
     {
       "chapter_number": 1,
       "chapter_title": "01. Blood Falls — Antarctica",
-      "narration": "In nineteen eleven, Griffith Taylor mapped Blood Falls.",
-      "anchor_phrase": "mapped Blood Falls",
+      "narration": "Number one. The first place is Blood Falls in Antarctica.",
+      "anchor_phrase": "Blood Falls",
+      "on_screen_visual": "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to archival expedition map of Taylor Glacier in Antarctica.",
+      "on_screen_text": "NUMBER 1: BLOOD FALLS",
+      "music_cue": "steady solemn bed",
       "media_type": "image",
       "visual_source": "stock",
       "stock_queries": ["Blood Falls map", "Taylor Glacier Antarctica", "Antarctica historical map"],
@@ -835,6 +859,15 @@ def _normalize_single_beat(
         merged_queries = merged_queries[:6]
 
     scene_mood = normalize_mood(raw_beat.get("mood"), context_text=f"{narration} {ch_title} {proper_name}")
+    on_screen_visual = clean_narration_for_tts(
+        str(raw_beat.get("on_screen_visual") or raw_beat.get("onScreenVisual") or ai_prompt or align_note or exact_q)
+    )[:280]
+    on_screen_text = clean_narration_for_tts(
+        str(raw_beat.get("on_screen_text") or raw_beat.get("onScreenText") or anchor_phrase)
+    )[:48]
+    music_cue = clean_narration_for_tts(
+        str(raw_beat.get("music_cue") or raw_beat.get("musicCue") or "")
+    )[:90]
 
     return {
         "beat_number": idx,
@@ -847,6 +880,9 @@ def _normalize_single_beat(
         "coordinates_or_context": coordinates_or_context,
         "narration": narration,
         "anchor_phrase": anchor_phrase,
+        "on_screen_visual": on_screen_visual,
+        "on_screen_text": on_screen_text,
+        "music_cue": music_cue,
         "media_type": preferred_media_type,
         "target_duration_sec": est_dur,
         "visual_source": visual_source,
@@ -1050,6 +1086,32 @@ def normalize_script(
             beat["sfx_tag"] = ev
             beat["sfx_event"] = ev
 
+    # Enforce bold ascending sequential numbering (#1, #2, #3...) and matching spoken/visual leads on every chapter start
+    item_lbl = infer_item_label(topic)
+    seen_ch_lead: set[int] = set()
+    ordered_ch_nums = sorted(k for k in chapter_map.keys() if k >= 1)
+    ch_seq_map: dict[int, int] = {cn: i for i, cn in enumerate(ordered_ch_nums, start=1)}
+    for ch_num, seq_n in ch_seq_map.items():
+        chapter_map[ch_num]["chapter_label"] = f"#{seq_n}"
+
+    for beat in normalized_beats:
+        ch_n = int(beat.get("chapter_number") or 0)
+        if ch_n >= 1 and ch_n not in seen_ch_lead:
+            seen_ch_lead.add(ch_n)
+            seq_n = ch_seq_map.get(ch_n, ch_n)
+            beat["chapter_label"] = f"#{seq_n}"
+            beat["narration"] = ensure_spoken_number_lead(str(beat.get("narration") or ""), seq_n, item_label=item_lbl)
+            cur_vis = str(beat.get("on_screen_visual") or beat.get("ai_prompt") or beat.get("exact_query") or beat.get("chapter_title") or "").strip()
+            if cur_vis and not cur_vis.upper().startswith(f"BOLD NUMBER {seq_n}"):
+                cur_vis = re.sub(r"^BOLD\s+NUMBER\s+\d+\s*(?:pops up alone on screen FIRST\s*[—-]\s*then cut to:\s*|[—-]\s*)", "", cur_vis, flags=re.IGNORECASE).strip()
+                beat["on_screen_visual"] = f"BOLD NUMBER {seq_n} pops up alone on screen FIRST — then cut to: {cur_vis}"[:280]
+            elif not cur_vis:
+                beat["on_screen_visual"] = f"BOLD NUMBER {seq_n} pops up alone on screen FIRST"
+            if not str(beat.get("on_screen_text") or "").strip():
+                beat["on_screen_text"] = f"NUMBER {seq_n}"
+        elif ch_n in ch_seq_map:
+            beat["chapter_label"] = f"#{ch_seq_map[ch_n]}"
+
     # Build combined render-ready sequence (`scenes`) starting with hook_beats then body beats
     topic_context = f"{title} {topic} {' '.join(str(b.get('narration') or '') for b in normalized_beats[:8])}"
     primary_mood = normalize_mood(raw.get("music_mood") or raw.get("mood"), context_text=topic_context)
@@ -1062,6 +1124,8 @@ def normalize_script(
         # Keep a consistent episode-wide music_mood on every beat (Rule 5)
         item["music_mood"] = primary_mood
         item["mood"] = primary_mood
+        if not item.get("music_cue"):
+            item["music_cue"] = f"subtle {primary_mood} bed"
         combined_scenes.append(item)
 
     hook = " ".join(hb["narration"] for hb in hook_beats[:3]).strip()
@@ -1070,17 +1134,38 @@ def normalize_script(
 
     chapters = [chapter_map[k] for k in sorted(chapter_map.keys()) if k >= 1]
     if not chapters:
-        chapters = [{"chapter_number": 1, "chapter_label": "", "chapter_title": title, "open_loop_bridge": ""}]
+        chapters = [{"chapter_number": 1, "chapter_label": "#1", "chapter_title": title, "open_loop_bridge": ""}]
 
     description = scrub_banned_fillers(str(raw.get("youtube_description") or "").strip())
     if not description:
         description = f"{hook}\n\nWatch {title} until the final twist."
 
     tags = [str(t).strip() for t in (raw.get("tags") or []) if str(t).strip()][:20]
+    raw_hashtags = raw.get("hashtags") or []
+    hashtags: list[str] = []
+    if isinstance(raw_hashtags, list):
+        for tg in raw_hashtags:
+            slug = re.sub(r"[^A-Za-z0-9_]", "", str(tg or "").strip().lstrip("#"))
+            if slug and f"#{slug}".lower() not in {h.lower() for h in hashtags}:
+                hashtags.append(f"#{slug}")
+            if len(hashtags) >= 5:
+                break
+
+    chosen_topic = scrub_banned_fillers(str(raw.get("chosen_topic") or topic)).strip()[:140]
+    thumbnail_idea = scrub_banned_fillers(str(raw.get("thumbnail_idea") or "")).strip()[:200]
+    thumbnail_text = scrub_banned_fillers(str(raw.get("thumbnail_text") or "")).strip()[:40]
+    ending_takeaway = scrub_banned_fillers(str(raw.get("ending_takeaway") or "")).strip()[:200]
+    comment_prompt = scrub_banned_fillers(str(raw.get("comment_prompt") or "")).strip()[:180]
 
     return {
+        "chosen_topic": chosen_topic,
         "title": title,
         "video_title": title,  # backward compatibility
+        "thumbnail_idea": thumbnail_idea,
+        "thumbnail_text": thumbnail_text,
+        "ending_takeaway": ending_takeaway,
+        "comment_prompt": comment_prompt,
+        "hashtags": hashtags,
         "mood": primary_mood,
         "music_mood": primary_mood,  # backward compatibility
         "expected_count": expected_count,
@@ -1356,14 +1441,17 @@ VOICE & PACING RULES (CRITICAL FOR HUMAN SOUND):
 - Use periods instead of commas for crisp breath breaks between ideas.
 - Spell out numbers and symbols phonetically when helpful so Edge-TTS reads them smoothly.
 - Tie every beat's visual query directly to its spoken `anchor_phrase`. Prefer `"media_type": "video"` (Pixabay/Coverr B-roll) for action, scenes, weather, people, machines, and places; use `"media_type": "image"` (Wikimedia Commons) for exact diagrams, maps, charts, or historical objects. Clean Edge-TTS sentences only (no brackets or stage cues).
-- For every beat include `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], and `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "chapter_boom", "none"].
+- For every beat include `"on_screen_visual"` (for Beat 1 of the chapter, start with `"BOLD NUMBER X pops up alone on screen FIRST — then cut to: ..."` followed by the exact image/video clip needed), `"on_screen_text"` (2–4 bold words), `"music_cue"` (subtle cue), `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], and `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "chapter_boom", "none"].
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
   "open_loop_bridge": "Short teasing transition line to the next chapter.",
   "beats": [
     {
-      "narration": "In nineteen eleven... Griffith Taylor mapped Blood Falls.",
-      "anchor_phrase": "mapped Blood Falls",
+      "narration": "Number one. The first place is Blood Falls in Antarctica.",
+      "anchor_phrase": "Blood Falls",
+      "on_screen_visual": "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to archival expedition map of Taylor Glacier in Antarctica.",
+      "on_screen_text": "NUMBER 1: BLOOD FALLS",
+      "music_cue": "steady solemn bed",
       "media_type": "image",
       "visual_source": "stock",
       "stock_queries": ["Blood Falls map", "Taylor Glacier Antarctica", "polar expedition archive"],
@@ -1985,10 +2073,12 @@ def generate_script(
         f"LOCKED OUTLINE ({len(outline)} entries — MUST match count exactly and use every `proper_name` explicitly):\n"
         f"{outline_json_str}\n\n"
         f"Target duration: {target_minutes} minutes (~{target_words} spoken words across 3-4 `hook_beats` + ~{target_beats} fast 2-4.5 second `beats`, ~5-10 spoken words per beat).\n"
+        f"{LONG_SCRIPT_STRUCTURE_RULES}\n"
         "CRITICAL EDITING RULES:\n"
-        f"- Output EXACTLY {len(outline)} entries in `chapters` matching outline ids 1..{len(outline)}.\n"
+        f"- Output EXACTLY {len(outline)} entries in `chapters` matching outline ids 1..{len(outline)} with ascending `chapter_label` (`#1`, `#2`, ..., `#{len(outline)}`).\n"
+        "- Beat 1 of every chapter MUST explicitly announce the number/ordinal transition (e.g., 'Number one. The first place is ...') AND set `on_screen_visual` starting with 'BOLD NUMBER X pops up alone on screen FIRST — then cut to: ...'.\n"
         "- Never hold one visual for an entire paragraph: break every narration segment into short 2-4.5s visual beats (5-10 spoken words each; 18-24 beats per chapter).\n"
-        "- Include `anchor_phrase` on EVERY beat copying the exact spoken key word/phrase that its visual query illustrates.\n"
+        "- Include `anchor_phrase`, `on_screen_visual`, `on_screen_text`, and `music_cue` on EVERY beat.\n"
         "- Prefer `\"media_type\": \"video\"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places.\n"
         "- Use `\"media_type\": \"image\"` (Wikimedia Commons + Ken Burns) ONLY for exact diagrams, maps, charts, documents, or historical objects.\n"
         "- Consistent episode-wide `music_mood` from [\"mysterious\", \"solemn\", \"eerie_arctic\", \"tense_disaster\"]; subtle `sfx_event` (`\"chapter_boom\"`, `\"whoosh\"`, `\"riser\"`, `\"boom\"`) ONLY on transitions or dramatic beats (`\"none\"` elsewhere).\n"
@@ -1996,7 +2086,7 @@ def generate_script(
         "- Mention the exact `proper_name` inside its own chapter's narration. NEVER write generic placeholders like 'this Brazilian rock', 'a Scottish island', 'the island', or 'that place'.\n"
         "- Every chapter title MUST contain or match its `proper_name` and real factual subject.\n"
         "- Hybrid stock/AI: use `visual_source: \"stock\"` for filmable scenes (`stock_queries`, `must_include_any`, `reject_if_any`, empty `ai_prompt`) and reserve `visual_source: \"ai\"` strictly for 3-6 unfilmable key moments.\n"
-        "- Every chapter must end with a natural open-loop bridge into the next chapter, closing on a calm payoff tied to the hook.\n"
+        "- Every chapter must end with a natural open-loop bridge into the next chapter, closing on a crisp takeaway (`ending_takeaway`), comment prompt (`comment_prompt`), and 3-5 exact `hashtags`.\n"
         f"Do NOT repeat or overlap with these previously published titles:\n{past_titles_list}\n"
         "Return ONLY valid, complete JSON with NO markdown fences and NO trailing commas."
     )
@@ -2260,13 +2350,15 @@ def main() -> int:
     out_path.write_text(json.dumps(script, indent=2, ensure_ascii=False), encoding="utf-8")
     outline_path = out_path.parent / "outline.json"
     outline_path.write_text(json.dumps(script.get("outline") or [], indent=2, ensure_ascii=False), encoding="utf-8")
+    long_script_path = out_path.parent / "long_script.txt"
+    long_script_path.write_text(format_structured_long_script(script), encoding="utf-8")
     save_past_title(history_path, script["title"])
 
     print(
         f"Saved script '{script['title']}' "
         f"({len(script['hook_beats'])} hook beats, {len(script['chapters'])} chapters, "
         f"{len(script['beats'])} body beats, music_mood='{script['music_mood']}') to {out_path} "
-        f"(outline -> {outline_path})"
+        f"(outline -> {outline_path}, editing script -> {long_script_path})"
     )
     return 0
 
