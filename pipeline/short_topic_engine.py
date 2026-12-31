@@ -254,6 +254,7 @@ NICHE (LOCKED): {canon} — {cat_desc}
 STRICT RULES:
 - Return ONLY the single topic sentence (8 to 15 words max). No quotes, no numbering, no hashtags, no extra commentary.
 - Lock 100% inside {canon} — NEVER combine or blend it with the other niches (Nature, Psychology, Earth, Animals, Mysteries).
+- Name the exact subject RIGHT in the topic sentence (e.g., if it's about a fish, animal, plant, or place, use its exact name like "Goblin Shark" or "Coelacanth" — NEVER vague teasers like "This Fish" or "A Hidden Creature").
 - Attach a real NEW / RECENT scientific angle (e.g., newer research finding, satellite/LiDAR/sonar mapping, neuroimaging, DNA/isotope study, or updated field evidence) — never invent fake study years or fake claims.
 - Keep the tone professional, concrete, and visually filmable (real documentary footage exists).
 - Must be 100% DIFFERENT from every topic listed below:

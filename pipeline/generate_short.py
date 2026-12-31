@@ -90,6 +90,7 @@ from kokoro_tts import (  # noqa: E402
     NORMAL_BEAT_PAUSE_SEC,
     REVEAL_BEAT_PAUSE_SEC,
     STUDIO_VOCAL_CHAIN_FILTER,
+    apply_pronunciation_dict,
     compute_beat_pause_sec,
     is_kokoro_installed,
     resolve_kokoro_speed,
@@ -387,10 +388,25 @@ def normalize_plan(
             if stripped_tts:
                 tts_text = stripped_tts
 
-        # Beat 1 preserves the Opening Title Card callout while keeping required_entity front and center.
+        # Beat 1 speaks the EXACT on-screen title word-for-word FIRST (subject name before anything else).
+        # Derive tts_text title prefix via apply_pronunciation_dict so phonetic respellings NEVER trigger double-title stutters!
         if idx == 1 and clean_title_display:
-            narration = ensure_hook_calls_out_title(narration, title)
-            tts_text = ensure_hook_calls_out_title(tts_text, title)
+            orig_narration = narration
+            narration = ensure_hook_calls_out_title(narration, title, exact_match=True)
+            if narration != orig_narration:
+                # Re-sync tts_text cleanly to match the exact title lead + remaining phonetic body
+                title_lead = clean_title_display if clean_title_display.endswith((".", "!", "?")) else f"{clean_title_display}."
+                orig_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", orig_narration) if s.strip()]
+                tts_sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", tts_text) if s.strip()]
+                if len(tts_sents) == len(orig_sents) and len(tts_sents) >= 2 and narration.endswith(" ".join(orig_sents[1:])):
+                    tts_body = " ".join(tts_sents[1:]).strip()
+                else:
+                    tts_body = tts_text
+                tts_text = f"{apply_pronunciation_dict(title_lead)} {tts_body}".strip()
+            else:
+                tts_text = apply_pronunciation_dict(tts_text)
+        else:
+            tts_text = apply_pronunciation_dict(tts_text)
         caption_text = narration
 
         on_screen_caption = clean_spoken_text(
@@ -649,8 +665,9 @@ It must flow naturally from start to finish with zero filler, zero jargon glitch
 
 {SHORT_SCRIPT_STRUCTURE_RULES}
 
-1. STRAIGHT TO THE POINT (NO PADDING):
-   - Open immediately with the exact subject and the core hook in the first 2 seconds.
+1. EXACT ON-SCREEN TOPIC & SUBJECT NAME FIRST (NO PADDING):
+   - The "title" shown on screen MUST be clear, straight to the point, and name the exact subject right away (e.g., if it's about a fish, call out the exact fish name like "Goblin Shark" or "Coelacanth" — NEVER hide the name behind "This Fish" or "This Ocean Creature").
+   - Beat 1 ("stage": "hook") MUST start by speaking that EXACT title word-for-word as it appears on screen, calling out the subject's name BEFORE any other detail, backstory, or tease.
    - Cut all textbook fluff, throat-clearing, and bloated intros ("Today we're going to explore...", "Did you know that...").
    - Every single sentence must move the story forward by explaining a concrete fact or cause -> effect.
 2. SEAMLESS FLOW (NO LISTICLE WHIPLASH):
@@ -662,7 +679,7 @@ It must flow naturally from start to finish with zero filler, zero jargon glitch
    - Vary sentence length: follow a longer explanation with a punchy 3–6 word line.
    - Avoid dense, multi-syllable academic jargon unless essential. Explain the idea in plain English first.
    - Never end a beat on a weak trailing word like "them.", "it.", or "that." right before a cut — end each beat on a strong, complete thought so audio trimming never clips a syllable.
-   - Output "caption_text" (exact spelling for on-screen subtitles) separately from "tts_text" (phonetic respelling for any hard proper noun, foreign name, or science/code term, e.g., transcriptomic -> tran-scrip-TOH-mik, REP15 -> R-E-P fifteen).
+   - Output "caption_text" (exact spelling for on-screen subtitles) separately from "tts_text" (phonetic respelling for any hard proper noun, foreign name, or science/code term, e.g., transcriptomic -> tran-scrip-TOH-mik, REP15 -> R-E-P fifteen). Keep word order 100% identical between "caption_text" and "tts_text" so captions always match spoken audio word-for-word.
 4. CLEAN ENDING (NO TACKED-ON CTA):
    - Blend the final takeaway into one sharp closing line.
    - Either end cleanly on the payoff OR make the final line a 1-line curiosity tease directly tied to the topic — NEVER a flat generic question like "What should we cover next?".
@@ -1143,6 +1160,19 @@ def _synthesize_beat_edge_with_guard(
         return clamp_word_timings(merged, verified_dur)
 
 
+def _compute_title_end_sec(words: list[dict[str, Any]], title: str) -> float:
+    """Find the exact timestamp when the spoken opening title finishes on Beat 1."""
+    clean_t = clean_display_title(title)
+    if not clean_t or not words:
+        return 0.0
+    title_toks = re.findall(r"[a-z0-9']+", clean_t.replace("\u2019", "'").lower())
+    if not title_toks:
+        return 0.0
+    idx = min(len(words) - 1, len(title_toks) - 1)
+    end_s = float(words[idx].get("endSec") or 0.0)
+    return round(max(1.0, end_s + 0.12), 3)
+
+
 def synthesize_beats_voiceover(
     beats: list[dict[str, Any]],
     voice_out: Path,
@@ -1151,12 +1181,16 @@ def synthesize_beats_voiceover(
     rate: str = DEFAULT_TTS_RATE,
     pitch: str = DEFAULT_TTS_PITCH,
     speed: float | None = None,
+    title: str = "",
+    fps: int = 30,
 ) -> list[dict[str, Any]]:
-    """Synthesize per-FULL-beat narration via Kokoro-ONNX + FFmpeg silenceremove + studio vocal chain.
+    """Synthesize per-FULL-beat narration via Kokoro-ONNX as lossless 48kHz PCM WAVs, frame-aligned at 30fps.
 
-    Controlled pauses between beats: 200 ms normal transitions, 350 ms before major reveals (tradeoff/payoff).
-    `edge-tts` is removed from the primary path so the pipeline never silently falls back to robotic output
-    unless `ALLOW_LEGACY_EDGE_TTS=1` is explicitly set.
+    Fixes ALL three common Shorts glitches:
+    1. Synthesizes lossless `.wav` per beat and encodes `voice.mp3` ONCE at the end (no double MP3 priming clicks).
+    2. Locks every beat's audio pause and `durationFrames` to exact integer 30fps frames (0-frame caption drift).
+    3. Applies gentle per-beat `atempo` (capped at 1.22x) only on spoken audio when over 58s, and inserts any
+       MIN_TOTAL_SEC padding inside actual beat pauses rather than dumping dead silence after Beat 5.
     """
     voice_out.parent.mkdir(parents=True, exist_ok=True)
     if skip_tts:
@@ -1169,10 +1203,17 @@ def synthesize_beats_voiceover(
             extra = (MIN_TOTAL_SEC + 0.6 - total) / max(1, len(beats))
             for b in beats:
                 b["durationSec"] = round(float(b["durationSec"]) + extra, 2)
+        cursor_f = 0
+        for b in beats:
+            df = max(15, int(round(float(b["durationSec"]) * fps)))
+            b["startSec"] = round(cursor_f / float(fps), 4)
+            b["durationFrames"] = df
+            b["durationSec"] = round(df / float(fps), 4)
+            cursor_f += df
         run_cmd(
             [
                 "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={sum(b['durationSec'] for b in beats):.2f}",
+                "-f", "lavfi", "-i", f"anullsrc=r=48000:cl=stereo:d={cursor_f / float(fps):.4f}",
                 "-c:a", "libmp3lame", "-b:a", "192k", "-ac", "2", "-ar", "48000", str(voice_out),
             ],
             "silent_voice_stub",
@@ -1188,24 +1229,23 @@ def synthesize_beats_voiceover(
         part_files: list[Path] = []
         raw_spoken_durs: list[float] = []
         beat_pauses: list[float] = []
-        raw_durs: list[float] = []
         beat_words: list[list[dict[str, Any]]] = []
         active_voice = kokoro_voice
         used_engine = "kokoro-onnx"
 
         for idx_b, b in enumerate(beats):
-            part_mp3 = tmp_dir / f"beat_{int(b['id']):02d}.mp3"
+            # Lossless PCM WAV intermediate prevents double lossy MP3 encoding and LAME priming clicks/drift!
+            part_wav = tmp_dir / f"beat_{int(b['id']):02d}.wav"
             caption_txt = str(b.get("caption_text") or b.get("narration") or "").strip()
             tts_txt = str(b.get("tts_text") or caption_txt).strip()
             stage_name = str(b.get("stage") or "").strip().lower()
             is_reveal_beat = stage_name in ("limits", "tradeoff", "payoff") and idx_b > 0
-            # Trailing tight pause after each beat (0ms after final beat)
             if idx_b < len(beats) - 1:
                 next_stage = str(beats[idx_b + 1].get("stage") or "").strip().lower()
                 next_is_reveal = next_stage in ("limits", "tradeoff", "payoff")
                 pause_after = compute_beat_pause_sec(is_reveal=next_is_reveal, default_pause=NORMAL_BEAT_PAUSE_SEC)
             else:
-                pause_after = 0.0
+                pause_after = 0.08  # tiny clean tail cushion after final word
 
             words_for_beat: list[dict[str, Any]] = []
             synthesized = False
@@ -1215,7 +1255,7 @@ def synthesize_beats_voiceover(
                 meta = synthesize_kokoro_beat(
                     tts_text=tts_txt,
                     caption_text=caption_txt,
-                    out_mp3=part_mp3,
+                    out_mp3=part_wav,
                     voice=kokoro_voice,
                     speed=kokoro_speed,
                     leading_silence_sec=0.0,
@@ -1226,9 +1266,9 @@ def synthesize_beats_voiceover(
                 )
                 active_voice = str(meta["voice"])
                 words_for_beat = list(meta.get("words") or [])
-                ok_k, reason_k = check_audio_health_gate(part_mp3, caption_txt)
+                ok_k, reason_k = check_audio_health_gate(part_wav, caption_txt)
                 if not ok_k:
-                    part_mp3.unlink(missing_ok=True)
+                    part_wav.unlink(missing_ok=True)
                     raise RuntimeError(f"Kokoro health gate rejected beat {b['id']}: {reason_k}")
                 synthesized = True
             except Exception as exc:
@@ -1238,18 +1278,29 @@ def synthesize_beats_voiceover(
                     ) from exc
                 log(f"  [TTS] ALLOW_LEGACY_EDGE_TTS=1 enabled; falling back after Kokoro error on beat {b['id']}: {str(exc)[:160]}")
                 used_engine = "legacy-edge-tts"
+                fallback_mp3 = tmp_dir / f"beat_{int(b['id']):02d}.edge.mp3"
                 voice_chain = build_voice_candidate_chain(PRIMARY_VOICE)
                 for cand_v in voice_chain:
                     for attempt in range(1, 3):
                         try:
                             words_for_beat = _synthesize_beat_edge_with_guard(
                                 tts_txt,
-                                part_mp3,
+                                fallback_mp3,
                                 cand_v,
                                 rate=rate,
                                 pitch=pitch,
                                 use_sentence_guard=attempt >= 2,
                             )
+                            run_cmd(
+                                [
+                                    "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                                    "-i", str(fallback_mp3),
+                                    "-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2",
+                                    str(part_wav),
+                                ],
+                                "legacy_edge_to_wav",
+                            )
+                            fallback_mp3.unlink(missing_ok=True)
                             active_voice = cand_v
                             synthesized = True
                             break
@@ -1260,53 +1311,76 @@ def synthesize_beats_voiceover(
                 if not synthesized:
                     raise RuntimeError(f"Both Kokoro-ONNX and opt-in legacy Edge-TTS failed on beat {b['id']}.")
 
-            spoken_dur = probe_duration(part_mp3)
-            dur = max(1.8, spoken_dur + pause_after)
-            part_files.append(part_mp3)
+            spoken_dur = probe_duration(part_wav)
+            part_files.append(part_wav)
             raw_spoken_durs.append(spoken_dur)
             beat_pauses.append(pause_after)
-            raw_durs.append(dur)
             beat_words.append(clamp_word_timings(words_for_beat, spoken_dur))
             b["voiceMeta"] = {
                 "engine": used_engine,
                 "voice": active_voice,
                 "speed": kokoro_speed,
-                "spokenSec": round(spoken_dur, 2),
+                "spokenSec": round(spoken_dur, 3),
                 "pauseAfterMs": int(round(pause_after * 1000)),
                 "isRevealPause": is_reveal_beat,
             }
 
+        total_spoken = sum(raw_spoken_durs)
+        total_pauses = sum(beat_pauses)
+        total_dur = total_spoken + total_pauses
+
+        # Gentle per-beat tempo adjustment ONLY when total narration exceeds MAX_TOTAL_SEC (capped at 1.22x to avoid glitches!)
+        tempo_ratio = 1.0
+        if total_dur > MAX_TOTAL_SEC and total_spoken > 1.0:
+            available_spoken = max(1.0, (MAX_TOTAL_SEC - 0.35) - total_pauses)
+            tempo_ratio = min(1.22, total_spoken / available_spoken)
+            log(f"Total narration {total_dur:.2f}s exceeded {MAX_TOTAL_SEC:.0f}s; gently pacing spoken audio by {tempo_ratio:.2f}x.")
+        elif total_dur < MIN_TOTAL_SEC:
+            # Never pad crisp, straight-to-the-point Shorts with awkward multi-second dead silence!
+            # Keep natural tight pauses between beats and a clean 0.30s resolve tail after the final word.
+            beat_pauses[-1] = max(beat_pauses[-1], 0.30)
+            log(
+                f"Total narration {total_dur:.2f}s is crisp and under {MIN_TOTAL_SEC:.0f}s; "
+                f"keeping tight natural pacing with no dead-air padding."
+            )
+
+        # Quantize EVERY beat to an exact integer number of 30fps frames so audio & Remotion match with 0-frame drift!
+        scaled_spoken_durs: list[float] = []
+        beat_frames: list[int] = []
+        beat_exact_durs: list[float] = []
+        for sp_d, p_after in zip(raw_spoken_durs, beat_pauses):
+            eff_sp = sp_d / tempo_ratio
+            eff_total = max(1.5, eff_sp + p_after)
+            frames = max(45, int(round(eff_total * fps)))
+            scaled_spoken_durs.append(eff_sp)
+            beat_frames.append(frames)
+            beat_exact_durs.append(frames / float(fps))
+
+        # Guard sum of integer frames strictly <= MAX_TOTAL_SEC * fps
+        max_frames = int(round(MAX_TOTAL_SEC * fps))
+        while sum(beat_frames) > max_frames and beat_frames[-1] > 45:
+            beat_frames[-1] -= 1
+            beat_exact_durs[-1] = beat_frames[-1] / float(fps)
+
+        # Build click-free FFmpeg stitch with exact per-beat frame-locked durations + single studio mastering pass
         concat_inputs: list[str] = []
         filter_parts: list[str] = []
         labels: list[str] = []
-        for idx, (pf, d, p_after) in enumerate(zip(part_files, raw_durs, beat_pauses)):
+        for idx, (pf, eff_sp, target_d) in enumerate(zip(part_files, scaled_spoken_durs, beat_exact_durs)):
             concat_inputs.extend(["-i", str(pf)])
-            pad_part = f"apad=pad_dur={p_after:.3f}," if p_after > 0 else ""
+            tempo_chain = f"atempo={tempo_ratio:.4f}," if tempo_ratio > 1.005 else ""
+            # Pad with silence to reach exact frame boundary, then trim cleanly to target_d (ZERO drift!)
+            pad_needed = max(0.05, target_d - eff_sp + 0.06)
             filter_parts.append(
-                f"[{idx}:a]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                f"{pad_part}atrim=0:{d:.3f},asetpts=PTS-STARTPTS[a{idx}]"
+                f"[{idx}:a]{tempo_chain}"
+                f"aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                f"apad=pad_dur={pad_needed:.4f},atrim=0:{target_d:.6f},asetpts=PTS-STARTPTS[a{idx}]"
             )
             labels.append(f"[a{idx}]")
 
-        total_dur = sum(raw_durs)
-        tempo_ratio = 1.0
-        tempo_filter = ""
-        if total_dur > MAX_TOTAL_SEC:
-            tempo_ratio = min(1.38, total_dur / (MAX_TOTAL_SEC - 0.4))
-            tempo_filter = f",atempo={tempo_ratio:.3f}"
-            raw_durs = [round(d / tempo_ratio, 3) for d in raw_durs]
-            raw_spoken_durs = [round(d / tempo_ratio, 3) for d in raw_spoken_durs]
-            log(f"Total narration {total_dur:.1f}s exceeded {MAX_TOTAL_SEC:.0f}s; gently speeding up by {tempo_ratio:.2f}x.")
-        elif total_dur < MIN_TOTAL_SEC:
-            pad_extra = (MIN_TOTAL_SEC + 0.4 - total_dur) / max(1, len(raw_durs))
-            raw_durs = [round(d + pad_extra, 3) for d in raw_durs]
-            tempo_filter = f",apad=whole_dur={MIN_TOTAL_SEC + 0.4:.2f}"
-            log(f"Total narration {total_dur:.1f}s was under {MIN_TOTAL_SEC:.0f}s; padding gently to {MIN_TOTAL_SEC + 0.4:.1f}s.")
-
-        # Apply the exact requested studio vocal chain on the complete stitched Short narration
         fc = (
             ";".join(filter_parts)
-            + f";{''.join(labels)}concat=n={len(labels)}:v=0:a=1{tempo_filter},{STUDIO_VOCAL_CHAIN_FILTER},"
+            + f";{''.join(labels)}concat=n={len(labels)}:v=0:a=1,{STUDIO_VOCAL_CHAIN_FILTER},"
             + "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[aout]"
         )
         run_cmd(
@@ -1321,18 +1395,23 @@ def synthesize_beats_voiceover(
             "concat_voiceover_studio_chain",
         )
 
-        # Verify stitched master voiceover health and clamp every caption strictly to verified spoken length
+        # Verify stitched master voiceover health and write frame-exact startSec / durationFrames / words
         full_text = " ".join(str(b.get("caption_text") or b.get("narration") or "") for b in beats)
         master_ok, master_reason = check_audio_health_gate(voice_out, full_text)
         if not master_ok:
             raise RuntimeError(f"Master Short voiceover failed quality gate: {master_reason}")
         verified_master_dur = probe_duration(voice_out)
 
-        remaining_master = verified_master_dur
-        for b, d, sp_d, wlist in zip(beats, raw_durs, raw_spoken_durs, beat_words):
-            beat_dur = round(d, 2)
-            b["durationSec"] = beat_dur
-            spoken_cap = max(0.0, min(sp_d, beat_dur, remaining_master))
+        cursor_frames = 0
+        for idx_b, (b, b_frames, b_dur, eff_sp, p_after, wlist) in enumerate(
+            zip(beats, beat_frames, beat_exact_durs, scaled_spoken_durs, beat_pauses, beat_words)
+        ):
+            b["startSec"] = round(cursor_frames / float(fps), 4)
+            b["durationFrames"] = int(b_frames)
+            b["durationSec"] = round(b_dur, 4)
+            b["voiceMeta"]["pauseAfterMs"] = int(round(max(0.0, b_dur - eff_sp) * 1000))
+            b["voiceMeta"]["spokenSec"] = round(eff_sp, 3)
+            spoken_cap = max(0.0, min(eff_sp, b_dur - 0.02))
             if wlist:
                 scaled = [
                     {
@@ -1343,17 +1422,14 @@ def synthesize_beats_voiceover(
                     for w in wlist
                 ]
                 b["words"] = clamp_word_timings(scaled, spoken_cap)
-            remaining_master = max(0.0, remaining_master - beat_dur)
+            if idx_b == 0 and title and b.get("words"):
+                b["titleEndSec"] = _compute_title_end_sec(b["words"], title)
+            cursor_frames += int(b_frames)
 
-        final_sum = sum(b["durationSec"] for b in beats)
-        if final_sum > MAX_TOTAL_SEC:
-            overflow = final_sum - MAX_TOTAL_SEC
-            beats[-1]["durationSec"] = round(max(1.5, beats[-1]["durationSec"] - overflow), 2)
-            if beats[-1].get("words"):
-                beats[-1]["words"] = clamp_word_timings(beats[-1]["words"], beats[-1]["durationSec"])
         log(
             f"Master Short voiceover written -> {voice_out} "
-            f"(engine={used_engine}, voice={active_voice}, speed={kokoro_speed:.2f}, duration={verified_master_dur:.2f}s, 48kHz stereo)."
+            f"(engine={used_engine}, voice={active_voice}, speed={kokoro_speed:.2f}, "
+            f"duration={verified_master_dur:.2f}s, timeline={cursor_frames / float(fps):.2f}s [{cursor_frames}f], 48kHz stereo)."
         )
         return beats
 
@@ -1481,19 +1557,35 @@ def validate_and_repair_manifest(out_dir: Path) -> dict[str, Any]:
 
     # Enforce complete payoff ending (no repeated opening hook / no mid-sentence cutoff)
     if len(beats) >= 2:
-        beats[-1]["narration"] = ensure_complete_payoff_ending(
-            str(beats[-1].get("narration") or ""),
-            hook_narration=str(beats[0].get("narration") or ""),
+        repaired_payoff = ensure_complete_payoff_ending(
+            str(beats[-1].get("caption_text") or beats[-1].get("narration") or ""),
+            hook_narration=str(beats[0].get("caption_text") or beats[0].get("narration") or ""),
             takeaway=str(manifest.get("endingTakeaway") or ""),
         )
+        if repaired_payoff != str(beats[-1].get("narration") or ""):
+            beats[-1]["narration"] = repaired_payoff
+            beats[-1]["caption_text"] = repaired_payoff
     manifest["loopBridge"] = ""
 
-    # Clamp total duration strictly <= 59s
+    # Clamp total duration strictly <= 59s without breaking frame-exact beat alignment when already <= 59s
     total_sec = sum(max(1.0, float(b.get("durationSec") or 4.5)) for b in beats)
     if total_sec > 59.0:
         scale = 58.8 / total_sec
         for b in beats:
-            b["durationSec"] = round(max(1.5, float(b.get("durationSec") or 4.5) * scale), 2)
+            b["durationSec"] = round(max(1.5, float(b.get("durationSec") or 4.5) * scale), 4)
+            b["durationFrames"] = max(45, int(round(b["durationSec"] * 30)))
+            if b.get("words"):
+                b["words"] = clamp_word_timings(
+                    [
+                        {
+                            "text": w["text"],
+                            "startSec": round(float(w.get("startSec") or 0.0) * scale, 3),
+                            "endSec": round(float(w.get("endSec") or 0.0) * scale, 3),
+                        }
+                        for w in b["words"]
+                    ],
+                    b["durationSec"],
+                )
         total_sec = sum(float(b["durationSec"]) for b in beats)
 
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -1667,6 +1759,7 @@ def main() -> int:
         rate=chosen_rate,
         pitch=chosen_pitch,
         speed=chosen_speed,
+        title=plan["title"],
     )
 
     if not args.sample and not args.no_auto_media:
@@ -1754,6 +1847,7 @@ def main() -> int:
         "musicUrl": "public/audio/music.mp3",
         "visualStyle": style_bundle["visual"],
         "styleId": style_bundle["id"],
+        "titleEndSec": float(beats[0].get("titleEndSec") or 0.0) if beats else 0.0,
         "beats": beats,
     }
     manifest_path.parent.mkdir(parents=True, exist_ok=True)

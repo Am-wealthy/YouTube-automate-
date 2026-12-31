@@ -47,14 +47,14 @@ NORMAL_BEAT_PAUSE_SEC = 0.20   # 150-250 ms for normal transitions
 REVEAL_BEAT_PAUSE_SEC = 0.35   # 300-400 ms before a major reveal
 
 # Small tail padding around silence trimming so audio seams never clip final words/syllables
-TTS_TAIL_PAD_SEC = 0.12        # padded before silenceremove so trailing phonemes stay intact
-TTS_POST_TRIM_PAD_SEC = 0.06   # gentle cushion after trim before stitching next beat
+TTS_TAIL_PAD_SEC = 0.14        # padded before silenceremove so trailing phonemes stay intact
+TTS_POST_TRIM_PAD_SEC = 0.05   # gentle cushion after trim before stitching next beat
 
-# Exact requested leading/trailing silence trim filter (preserves natural mid-sentence breathing)
+# Gentle leading/trailing silence trim filter (-45dB preserves quiet consonants like f/s/t/k/p and natural breathing)
 KOKORO_SILENCEREMOVE_FILTER = (
-    "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-40dB,"
+    "silenceremove=start_periods=1:start_duration=0.06:start_threshold=-45dB,"
     "areverse,"
-    "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-40dB,"
+    "silenceremove=start_periods=1:start_duration=0.06:start_threshold=-45dB,"
     "areverse"
 )
 
@@ -367,13 +367,236 @@ def _probe_duration(media_path: Path) -> float:
 
 
 def clean_text_for_kokoro(text: str, extra_pronunciations: dict[str, str] | None = None) -> str:
-    """Clean spoken text, keep natural pause punctuation, and apply pre-TTS pronunciation dictionary."""
+    """Clean spoken text, keep natural pause punctuation, normalize quotes/dashes, and apply pronunciation dictionary."""
     s = re.sub(r"\[[^\]]*\]|\([^)]*\)|<[^>]*>", " ", str(text or ""))
+    # Normalize Unicode smart quotes/apostrophes so espeak-ng handles contractions cleanly without glitches
+    s = (
+        s.replace("\u2019", "'")
+        .replace("\u2018", "'")
+        .replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2026", "...")
+    )
     s = re.sub(r"[*_`#]+", "", s)
     s = re.sub(r"\.{4,}", "...", s)
-    s = re.sub(r"\s*—\s*", " — ", s)
+    # Replace spaced em/en dashes with crisp commas so Kokoro pauses cleanly instead of glitching on bare dash tokens
+    s = re.sub(r"\s*[\u2014\u2013]+\s*", ", ", s)
+    s = re.sub(r",\s*,+", ", ", s)
+    s = re.sub(r"\s+([,.!?;:])", r"\1", s)
     s = re.sub(r"\s+", " ", s).strip()
     return apply_pronunciation_dict(s, extra_dict=extra_pronunciations)
+
+
+def _estimate_word_speech_weight(word: str) -> float:
+    """Estimate relative spoken duration weight using syllable count + trailing punctuation pause."""
+    core = re.sub(r"[^A-Za-z0-9']", "", word).lower()
+    if not core:
+        return 0.6
+    # Count vowel clusters as rough syllable estimate (e.g., 'coelacanth' -> 4, 'fish' -> 1)
+    vowel_groups = re.findall(r"[aeiouy]+", core)
+    syllables = max(1, len(vowel_groups))
+    if core.endswith("e") and syllables > 1 and not core.endswith(("le", "ee", "ie")):
+        syllables -= 1
+    if core.isdigit():
+        syllables = max(syllables, len(core) * 1.4)
+    weight = 0.85 + syllables * 1.15 + min(len(core), 12) * 0.14
+    if word.endswith(("...", "\u2026")):
+        weight += 0.9
+    elif word.endswith((".", "!", "?")):
+        weight += 0.65
+    elif word.endswith((",", ";", ":", "\u2014", "\u2013")):
+        weight += 0.35
+    return weight
+
+
+def _split_caption_into_phrases(words: list[str]) -> list[list[str]]:
+    """Group caption words into natural spoken phrases separated by strong/medium punctuation."""
+    if not words:
+        return []
+    phrases: list[list[str]] = []
+    cur: list[str] = []
+    for w in words:
+        cur.append(w)
+        if w.endswith((".", "!", "?", "...", "\u2026", "\u2014", "\u2013", ";", ":")):
+            phrases.append(cur)
+            cur = []
+        elif w.endswith(",") and len(cur) >= 3:
+            phrases.append(cur)
+            cur = []
+    if cur:
+        phrases.append(cur)
+    return phrases
+
+
+def _distribute_words_in_span(
+    words: list[str],
+    start_sec: float,
+    end_sec: float,
+) -> list[dict[str, Any]]:
+    span = max(0.04, float(end_sec) - float(start_sec))
+    weights = [_estimate_word_speech_weight(w) for w in words]
+    total_w = max(0.01, sum(weights))
+    cursor = float(start_sec)
+    out: list[dict[str, Any]] = []
+    for idx, (word, wt) in enumerate(zip(words, weights)):
+        w_end = float(end_sec) if idx == len(words) - 1 else min(float(end_sec), cursor + (wt / total_w) * span)
+        if w_end <= cursor + 0.018:
+            w_end = min(float(end_sec), cursor + 0.025)
+        out.append({"text": word, "startSec": round(cursor, 3), "endSec": round(w_end, 3)})
+        cursor = w_end
+    return out
+
+
+def detect_speech_islands_from_wav(
+    wav_path: Path,
+    frame_ms: float = 20.0,
+    min_silence_ms: float = 130.0,
+    min_speech_ms: float = 80.0,
+) -> tuple[list[tuple[float, float]], float]:
+    """Detect real spoken time islands [(start_sec, end_sec), ...] from a PCM WAV using pure-Python RMS energy."""
+    import math
+    import struct
+    import wave
+
+    try:
+        with wave.open(str(wav_path), "rb") as wf:
+            n_ch = wf.getnchannels()
+            sw = wf.getsampwidth()
+            sr = wf.getframerate()
+            n_frames = wf.getnframes()
+            if sr <= 0 or n_frames <= 0 or sw not in (2,):
+                return [], 0.0
+            raw = wf.readframes(n_frames)
+    except Exception:
+        return [], 0.0
+
+    dur_sec = n_frames / float(sr)
+    total_samples = len(raw) // 2
+    if total_samples <= 0:
+        return [], dur_sec
+
+    step_frames = max(1, int(round(sr * (frame_ms / 1000.0))))
+    step_samples = step_frames * n_ch
+    rms_vals: list[float] = []
+    for start_s in range(0, total_samples, step_samples):
+        end_s = min(total_samples, start_s + step_samples)
+        count = end_s - start_s
+        if count <= 0:
+            break
+        # Unpack mono or stride-average stereo samples cleanly
+        if n_ch == 1:
+            samples = struct.unpack_from(f"<{count}h", raw, start_s * 2)
+        else:
+            all_s = struct.unpack_from(f"<{count}h", raw, start_s * 2)
+            samples = all_s[0::n_ch]
+        if not samples:
+            break
+        mean_sq = sum(float(v) * float(v) for v in samples) / len(samples)
+        rms_vals.append(math.sqrt(mean_sq) / 32768.0)
+
+    if not rms_vals:
+        return [], dur_sec
+
+    sorted_rms = sorted(rms_vals)
+    peak_rms = sorted_rms[max(0, int(len(sorted_rms) * 0.96) - 1)]
+    floor_rms = sorted_rms[max(0, int(len(sorted_rms) * 0.10))]
+    if peak_rms <= 1e-4:
+        return [], dur_sec
+
+    # Adaptive speech threshold safely above noise floor and well below speech peaks
+    thresh = max(floor_rms * 2.5, peak_rms * 0.055, 0.004)
+    active = [v >= thresh for v in rms_vals]
+
+    # Bridge tiny consonant dips (< min_silence_ms) so words aren't broken mid-syllable
+    min_sil_frames = max(1, int(round(min_silence_ms / frame_ms)))
+    min_sp_frames = max(1, int(round(min_speech_ms / frame_ms)))
+    i = 0
+    n = len(active)
+    while i < n:
+        if not active[i]:
+            j = i
+            while j < n and not active[j]:
+                j += 1
+            if i > 0 and j < n and (j - i) < min_sil_frames:
+                for k in range(i, j):
+                    active[k] = True
+            i = j
+        else:
+            i += 1
+
+    islands: list[tuple[float, float]] = []
+    i = 0
+    while i < n:
+        if active[i]:
+            j = i
+            while j < n and active[j]:
+                j += 1
+            if (j - i) >= min_sp_frames:
+                st = max(0.0, i * (frame_ms / 1000.0))
+                en = min(dur_sec, j * (frame_ms / 1000.0))
+                if en > st + 0.04:
+                    islands.append((st, en))
+            i = j
+        else:
+            i += 1
+    return islands, dur_sec
+
+
+def align_words_to_speech_wav(
+    caption_text: str,
+    wav_path: Path,
+    fallback_duration_sec: float = 0.0,
+) -> list[dict[str, Any]]:
+    """Lock caption words to actual spoken islands and pauses detected in the synthesized beat WAV."""
+    words = [w for w in str(caption_text or "").split() if w.strip()]
+    if not words:
+        return []
+    islands, wav_dur = detect_speech_islands_from_wav(wav_path)
+    total_dur = wav_dur if wav_dur > 0.05 else float(fallback_duration_sec)
+    if total_dur <= 0.05:
+        return []
+    if not islands:
+        return build_word_timings_for_duration(caption_text, total_dur)
+
+    # Single continuous speech island: clamp start/end directly to actual first/last spoken phoneme
+    if len(islands) == 1:
+        st, en = islands[0]
+        return _distribute_words_in_span(words, st, en)
+
+    phrases = _split_caption_into_phrases(words)
+    # If detected speech islands match phrase groups 1-to-1, align every phrase directly to its real audio span!
+    if len(phrases) == len(islands):
+        out: list[dict[str, Any]] = []
+        for phr, (st, en) in zip(phrases, islands):
+            out.extend(_distribute_words_in_span(phr, st, en))
+        return out
+
+    # Otherwise map cumulative speaking time ONLY across active speech islands (skipping real silence gaps!)
+    island_durs = [max(0.04, en - st) for st, en in islands]
+    total_speech_dur = sum(island_durs)
+    weights = [_estimate_word_speech_weight(w) for w in words]
+    total_w = max(0.01, sum(weights))
+
+    def _speech_time_to_real_time(t_speech: float) -> float:
+        rem = max(0.0, min(total_speech_dur, t_speech))
+        for (st, en), d in zip(islands, island_durs):
+            if rem <= d + 1e-6:
+                return min(en, st + rem)
+            rem -= d
+        return islands[-1][1]
+
+    out = []
+    cum_w = 0.0
+    for idx, (word, wt) in enumerate(zip(words, weights)):
+        st_speech = (cum_w / total_w) * total_speech_dur
+        cum_w += wt
+        en_speech = total_speech_dur if idx == len(words) - 1 else (cum_w / total_w) * total_speech_dur
+        st_real = _speech_time_to_real_time(st_speech)
+        en_real = _speech_time_to_real_time(en_speech)
+        if en_real <= st_real + 0.018:
+            en_real = min(total_dur, st_real + 0.025)
+        out.append({"text": word, "startSec": round(st_real, 3), "endSec": round(en_real, 3)})
+    return out
 
 
 def build_caption_cues_for_duration(
@@ -410,43 +633,22 @@ def build_word_timings_for_duration(
     caption_text: str,
     duration_sec: float,
 ) -> list[dict[str, Any]]:
-    """Generate smooth word-level timing weights aligned to exact `caption_text` over post-trim audio duration."""
+    """Generate smooth syllable-aware word timings aligned to exact `caption_text` over post-trim audio duration."""
     words = [w for w in str(caption_text or "").split() if w.strip()]
     if not words or duration_sec <= 0.05:
         return []
-    # Give slightly more weight to longer words and words ending in punctuation for natural caption pacing
-    weights: list[float] = []
-    for w in words:
-        core_len = max(2, len(re.sub(r"[^A-Za-z0-9]", "", w)))
-        pause_bonus = 0.0
-        if w.endswith(("...", "—")):
-            pause_bonus = 3.2
-        elif w.endswith((".", "!", "?")):
-            pause_bonus = 2.4
-        elif w.endswith((",", ";", ":")):
-            pause_bonus = 1.2
-        weights.append(float(core_len) + pause_bonus)
-    total_w = max(1.0, sum(weights))
-    cursor = 0.0
-    out: list[dict[str, Any]] = []
-    for idx, (word, wt) in enumerate(zip(words, weights)):
-        end_s = float(duration_sec) if idx == len(words) - 1 else min(float(duration_sec), cursor + (wt / total_w) * float(duration_sec))
-        if end_s <= cursor + 0.02:
-            end_s = min(float(duration_sec), cursor + 0.03)
-        out.append({"text": word, "startSec": round(cursor, 3), "endSec": round(end_s, 3)})
-        cursor = end_s
-    return out
+    return _distribute_words_in_span(words, 0.0, float(duration_sec))
 
 
 def build_silenceremove_ffmpeg_cmd(
     raw_wav: Path,
-    out_mp3: Path,
+    out_audio: Path,
     leading_silence_sec: float = 0.0,
     apply_vocal_chain: bool = False,
     tail_pad_sec: float = TTS_TAIL_PAD_SEC,
     post_trim_pad_sec: float = TTS_POST_TRIM_PAD_SEC,
 ) -> list[str]:
-    """Build FFmpeg command adding a small tail pad before silenceremove so final words never clip."""
+    """Build FFmpeg command with tail padding, gentle silence trim, micro edge fades (zero clicks), and lossless WAV support."""
     lead = max(0.0, float(leading_silence_sec))
     pre_pad = max(0.0, float(tail_pad_sec))
     post_pad = max(0.0, float(post_trim_pad_sec))
@@ -454,23 +656,36 @@ def build_silenceremove_ffmpeg_cmd(
     if pre_pad >= 0.01:
         af_parts.append(f"apad=pad_dur={pre_pad:.3f}")
     af_parts.append(KOKORO_SILENCEREMOVE_FILTER)
+    # Click-free micro fades on both ends (fade-in 12ms + reversed fade-out 25ms) before adding post-trim cushion
+    af_parts.extend([
+        "afade=t=in:st=0:d=0.012",
+        "areverse",
+        "afade=t=in:st=0:d=0.025",
+        "areverse",
+    ])
     if post_pad >= 0.01:
         af_parts.append(f"apad=pad_dur={post_pad:.3f}")
     if apply_vocal_chain:
         af_parts.append(STUDIO_VOCAL_CHAIN_FILTER)
     af_parts.extend([
-        "aresample=48000:async=1:first_pts=0",
-        "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
+        "aresample=48000:first_pts=0",
+        "aformat=sample_fmts=s16:sample_rates=48000:channel_layouts=stereo",
     ])
     if lead >= 0.01:
         lead_ms = int(round(lead * 1000))
         af_parts.append(f"adelay={lead_ms}|{lead_ms}")
+
+    if out_audio.suffix.lower() == ".wav":
+        codec_args = ["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2"]
+    else:
+        codec_args = ["-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", "-ac", "2"]
+
     return [
         "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
         "-i", str(raw_wav),
         "-af", ",".join(af_parts),
-        "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-        str(out_mp3),
+        *codec_args,
+        str(out_audio),
     ]
 
 
@@ -493,6 +708,8 @@ def synthesize_kokoro_beat(
 ) -> dict[str, Any]:
     """Synthesize ONE FULL beat (NOT sentence-by-sentence!) with Kokoro-ONNX + FFmpeg silenceremove.
 
+    Writes lossless PCM WAV directly when `out_mp3` has a `.wav` suffix (recommended for multi-beat stitching).
+    Aligns `caption_text` word timings strictly to real acoustic speech islands detected in the trimmed WAV.
     Returns dict with keys: `voice`, `speed`, `durationSec`, `spokenDurationSec`, `cues`, `words`.
     """
     import soundfile as sf
@@ -517,7 +734,9 @@ def synthesize_kokoro_beat(
         lang = _voice_lang(cand_voice)
         try:
             with tempfile.TemporaryDirectory(prefix="kokoro_beat_") as td:
-                raw_wav = Path(td) / "beat_raw.wav"
+                td_path = Path(td)
+                raw_wav = td_path / "beat_raw.wav"
+                aligned_wav = out_mp3 if out_mp3.suffix.lower() == ".wav" else td_path / "beat_trimmed.wav"
                 # Full-beat synthesis so intonation flows naturally across every sentence inside the beat
                 with _KOKORO_LOCK:
                     samples, sr = kokoro.create(spoken, voice=cand_voice, speed=req_speed, lang=lang)
@@ -527,26 +746,53 @@ def synthesize_kokoro_beat(
                 res = subprocess.run(
                     build_silenceremove_ffmpeg_cmd(
                         raw_wav=raw_wav,
-                        out_mp3=out_mp3,
+                        out_audio=aligned_wav,
                         leading_silence_sec=leading_silence_sec,
                         apply_vocal_chain=apply_vocal_chain,
                     ),
                     capture_output=True,
                     text=True,
                 )
-                if res.returncode != 0 or not out_mp3.is_file() or out_mp3.stat().st_size < 512:
+                if res.returncode != 0 or not aligned_wav.is_file() or aligned_wav.stat().st_size < 512:
                     raise RuntimeError(f"FFmpeg silenceremove failed: {(res.stderr or '')[-300:]}")
 
-            total_dur = _probe_duration(out_mp3)
-            lead = max(0.0, float(leading_silence_sec))
-            spoken_dur = max(0.05, total_dur - lead)
+                if aligned_wav != out_mp3:
+                    res_mp3 = subprocess.run(
+                        [
+                            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                            "-i", str(aligned_wav),
+                            "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                            str(out_mp3),
+                        ],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if res_mp3.returncode != 0 or not out_mp3.is_file() or out_mp3.stat().st_size < 512:
+                        raise RuntimeError(f"FFmpeg MP3 encode failed: {(res_mp3.stderr or '')[-300:]}")
+
+                total_dur = _probe_duration(aligned_wav)
+                lead = max(0.0, float(leading_silence_sec))
+                spoken_dur = max(0.05, total_dur - lead)
+                raw_words = align_words_to_speech_wav(display, aligned_wav, fallback_duration_sec=total_dur)
+
+            # Shift word timings inside [lead, total_dur] if leading silence was added
+            if lead > 0.0:
+                words = [
+                    {
+                        "text": w["text"],
+                        "startSec": round(max(lead, min(total_dur, float(w["startSec"]))), 3),
+                        "endSec": round(max(lead + 0.02, min(total_dur, float(w["endSec"]))), 3),
+                    }
+                    for w in raw_words
+                ]
+            else:
+                words = raw_words
             cues = build_caption_cues_for_duration(display, start_sec=lead, duration_sec=spoken_dur)
-            words = build_word_timings_for_duration(display, duration_sec=spoken_dur)
             if log_fn:
                 tag = f" {beat_label}" if beat_label else ""
                 log_fn(
                     f"  [Kokoro{tag}] voice={cand_voice} speed={req_speed:.2f} "
-                    f"duration={total_dur:.2f}s (spoken={spoken_dur:.2f}s, lead_pause={lead*1000:.0f}ms)"
+                    f"duration={total_dur:.2f}s (spoken={spoken_dur:.2f}s, lead_pause={lead*1000:.0f}ms, words={len(words)})"
                 )
             return {
                 "voice": cand_voice,

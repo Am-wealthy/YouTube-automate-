@@ -125,13 +125,14 @@ STORYTELLING_NO_FLUFF_RULES = """### STORYTELLING, CAPTIVATION & ZERO-FLUFF RULE
 5. Complete every thought cleanly: finish each point or beat with a decisive closing line before moving on — never trail off, overlap two subjects in the same breath, or cut a sentence short."""
 
 SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT-FORM CONVERSATIONAL STRUCTURE (45–60 SECONDS, 5 CONNECTED BEATS — NO LISTICLE WHIPLASH):
-1. STRAIGHT TO THE POINT (Beat 1 — stage: "hook", ~8–10s):
-   - Open immediately with the exact subject and the core hook in the first 2 seconds.
+1. EXACT TOPIC & SUBJECT NAME FIRST (Beat 1 — stage: "hook", ~8–10s):
+   - The topic/title shown on screen MUST name the exact subject right away (e.g., if it's about a fish, call out the exact fish name like "Goblin Shark" or "Coelacanth" — NEVER vague teasers like "This Fish" or "This Ocean Creature").
+   - Beat 1's voiceover MUST speak that EXACT on-screen title word-for-word as it appears on screen, BEFORE any other detail, hook, or backstory.
    - Cut all textbook fluff, throat-clearing, and bloated intros ("Today we're going to explore...", "Did you know that...").
    - Every single sentence must move the story forward by explaining a concrete fact or cause -> effect.
    - Set "entryNumber": 0 and "badgeLabel": "HOOK".
 2. SEAMLESS FLOW (5-beat arc written as ONE continuous conversation):
-   - hook: Subject + core hook & misconception
+   - hook: Exact on-screen title + exact subject name + core misconception
    - mechanism: What makes it work (plain English first, cause -> effect)
    - advantage: Why that matters in the real world
    - limits: The real catch, cost, or vulnerability
@@ -191,8 +192,8 @@ def choose_recommended_voice(topic: str) -> str:
     return PRIMARY_VOICE
 
 
-def format_human_tts_narration(text: str, max_words_per_sentence: int = 12) -> str:
-    """Clean and lightly enforce crisp breath breaks & human pacing without mangling ellipses."""
+def format_human_tts_narration(text: str, max_words_per_sentence: int = 26) -> str:
+    """Clean narration while preserving natural commas, contractions, and ellipses for smooth Kokoro intonation."""
     s = re.sub(r"\[[^\]]*\]|\([^)]*\)|<[^>]*>", " ", str(text or ""))
     s = re.sub(r"[*_`#]+", "", s)
     s = re.sub(r"\.{4,}", "...", s)
@@ -200,13 +201,12 @@ def format_human_tts_narration(text: str, max_words_per_sentence: int = 12) -> s
     s = re.sub(r"\.\.\.\s*", "... ", s)
     s = re.sub(r"\s+", " ", s).strip()
 
-    # Split overly long multi-comma sentences into crisp period-separated beats
+    # Preserve natural commas inside normal sentences; only split genuinely runaway sentences (>26 words)
     parts: list[str] = []
     for raw_sent in re.split(r"(?<=[.!?])\s+", s):
         sent = raw_sent.strip()
         if not sent:
             continue
-        # Preserve intentional dramatic ellipses
         if "..." in sent:
             parts.append(sent)
             continue
@@ -214,17 +214,24 @@ def format_human_tts_narration(text: str, max_words_per_sentence: int = 12) -> s
         if len(words) > max_words_per_sentence and "," in sent:
             clauses = [c.strip().rstrip(",") for c in sent.split(",") if c.strip()]
             rebuilt: list[str] = []
+            buf: list[str] = []
             for idx, cl in enumerate(clauses):
-                if not cl:
-                    continue
-                if idx == len(clauses) - 1 and not cl.endswith((".", "!", "?")):
-                    cl = cl + "."
-                elif idx < len(clauses) - 1 and not cl.endswith((".", "!", "?")):
-                    cl = cl + "."
-                    cl = cl[0].upper() + cl[1:] if len(cl) > 1 else cl.upper()
-                if idx > 0 and cl:
-                    cl = cl[0].upper() + cl[1:]
-                rebuilt.append(cl)
+                cand = " ".join([*buf, cl]).strip() if buf else cl
+                is_last = idx == len(clauses) - 1
+                if buf and len(cand.split()) > max_words_per_sentence:
+                    chunk = ", ".join(buf).strip()
+                    if not chunk.endswith((".", "!", "?")):
+                        chunk += "."
+                    rebuilt.append(chunk[0].upper() + chunk[1:] if len(chunk) > 1 else chunk.upper())
+                    buf = [cl]
+                else:
+                    buf.append(cl)
+                if is_last and buf:
+                    chunk = ", ".join(buf).strip()
+                    if not chunk.endswith((".", "!", "?")):
+                        chunk += "."
+                    rebuilt.append(chunk[0].upper() + chunk[1:] if len(chunk) > 1 else chunk.upper())
+                    buf = []
             parts.append(" ".join(rebuilt))
         else:
             parts.append(sent)
@@ -1041,28 +1048,55 @@ def clean_display_title(title: str) -> str:
     return s
 
 
-def ensure_hook_calls_out_title(hook_narration: str, title: str) -> str:
-    """Ensure the opening voiceover calls out the Clickable Title FIRST before the compelling question."""
+def _norm_compare_tokens(text: str) -> str:
+    norm = str(text or "").replace("\u2019", "'").replace("\u2018", "'").lower()
+    return " ".join(re.findall(r"[a-z0-9']+", norm))
+
+
+def ensure_hook_calls_out_title(hook_narration: str, title: str, exact_match: bool = True) -> str:
+    """Ensure the opening voiceover speaks the exact on-screen title word-for-word FIRST before anything else.
+
+    When `hook_narration` opens with a close paraphrase of the title instead of the exact title,
+    replaces that opening sentence so the voiceover never repeats the title twice.
+    """
     clean_hook = str(hook_narration or "").strip()
     clean_t = clean_display_title(title)
     if not clean_t:
         return clean_hook
     if not clean_hook:
-        return f"{clean_t}."
+        return f"{clean_t}." if not clean_t.endswith((".", "!", "?")) else clean_t
+
+    lead = clean_t if clean_t.endswith((".", "!", "?")) else f"{clean_t}."
+    norm_t = _norm_compare_tokens(clean_t)
+    norm_h = _norm_compare_tokens(clean_hook)
+    # Already begins with the exact on-screen title word-for-word
+    if norm_t and norm_h.startswith(norm_t):
+        return clean_hook
+
     stop_w = {
         "a", "an", "the", "of", "in", "on", "at", "to", "for", "and", "or",
         "by", "with", "from", "into", "is", "are", "was", "were", "that", "this",
         "how", "why", "what", "when", "where", "your", "you", "no", "not",
     }
     title_words = [w.lower() for w in re.findall(r"[A-Za-z0-9]+", clean_t) if len(w) >= 3 and w.lower() not in stop_w]
-    opening_slice = " ".join(clean_hook.split()[:18]).lower()
-    if clean_t.lower() in opening_slice:
-        return clean_hook
-    if title_words:
-        hits = sum(1 for w in title_words if w in opening_slice)
-        if hits >= max(1, int(round(len(title_words) * 0.65))):
+
+    if not exact_match:
+        opening_slice = " ".join(clean_hook.split()[:18]).lower()
+        if clean_t.lower() in opening_slice:
             return clean_hook
-    lead = clean_t if clean_t.endswith((".", "!", "?")) else f"{clean_t}."
+        if title_words and sum(1 for w in title_words if w in opening_slice) >= max(1, int(round(len(title_words) * 0.65))):
+            return clean_hook
+        return f"{lead} {clean_hook}"
+
+    # Check if the first sentence is a close paraphrase of the title -> replace it cleanly to avoid repeating it twice
+    sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean_hook) if s.strip()]
+    if sents and len(sents) >= 2 and title_words:
+        first_norm = _norm_compare_tokens(sents[0])
+        hits = sum(1 for w in title_words if w in first_norm.split())
+        if hits >= max(2, int(round(len(title_words) * 0.72))):
+            rest = " ".join(sents[1:]).strip()
+            if rest:
+                return f"{lead} {rest}"
     return f"{lead} {clean_hook}"
 
 

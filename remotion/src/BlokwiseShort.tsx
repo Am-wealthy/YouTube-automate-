@@ -711,8 +711,9 @@ const OutlinedCaption: React.FC<{
   narration: string;
   wordTimings?: WordTiming[];
   durationInFrames: number;
+  hideBeforeFrame?: number;
   style: Required<ShortVisualStyle>;
-}> = ({narration, wordTimings, durationInFrames, style}) => {
+}> = ({narration, wordTimings, durationInFrames, hideBeforeFrame = 0, style}) => {
   const frame = useCurrentFrame();
   const {fps} = useVideoConfig();
 
@@ -722,6 +723,10 @@ const OutlinedCaption: React.FC<{
   );
   const chunks = useMemo(() => groupWordsIntoChunks(timedWords), [timedWords]);
   if (!chunks.length) return null;
+  // Wait until the opening title card finishes reading the exact title so captions never bleed underneath it
+  if (hideBeforeFrame > 0 && frame < Math.max(0, hideBeforeFrame - 6)) return null;
+  // Do not flash words before the narrator actually starts speaking
+  if (frame < Math.max(0, chunks[0][0].startFrame - 2)) return null;
 
   let activeChunkIdx = 0;
   let activeWordIdxInChunk = 0;
@@ -859,6 +864,7 @@ interface SequencedBeat {
 
 export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
   title = '',
+  titleEndSec,
   voiceUrl,
   musicUrl,
   visualStyle,
@@ -874,12 +880,31 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
   const sequencedBeats: SequencedBeat[] = useMemo(() => {
     let cursor = 0;
     return beats.map((beat, index) => {
-      const durationFrames = getBeatDurationInFrames(beat.durationSec, fps);
+      const durationFrames =
+        typeof beat.durationFrames === 'number' && Number.isFinite(beat.durationFrames) && beat.durationFrames > 0
+          ? Math.max(15, Math.round(beat.durationFrames))
+          : getBeatDurationInFrames(beat.durationSec, fps);
       const from = cursor;
       cursor += durationFrames;
       return {beat, from, durationFrames, index};
     });
   }, [beats, fps]);
+
+  // Lock OpeningTitleCard duration to the exact moment the voiceover finishes reading the title
+  const openingTitleCardFrames = useMemo(() => {
+    if (sequencedBeats.length === 0 || !cleanDisplayTitle(title)) return 0;
+    const beat0Frames = sequencedBeats[0].durationFrames;
+    const measuredSec =
+      typeof titleEndSec === 'number' && titleEndSec > 0
+        ? titleEndSec
+        : typeof sequencedBeats[0].beat.titleEndSec === 'number' && sequencedBeats[0].beat.titleEndSec > 0
+          ? sequencedBeats[0].beat.titleEndSec
+          : 0;
+    if (measuredSec > 0) {
+      return Math.min(Math.max(36, Math.round(measuredSec * fps)), Math.max(36, Math.min(135, beat0Frames - 18)));
+    }
+    return Math.min(82, Math.max(48, Math.round(beat0Frames * 0.55)));
+  }, [sequencedBeats, title, titleEndSec, fps]);
 
   let activeIdx = 0;
   let localProgress = 0;
@@ -933,9 +958,10 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
             ) : null}
 
             <OutlinedCaption
-              narration={beat.narration}
+              narration={beat.caption_text || beat.narration}
               wordTimings={beat.words}
               durationInFrames={durationFrames}
+              hideBeforeFrame={index === 0 ? openingTitleCardFrames : 0}
               style={style}
             />
 
@@ -956,17 +982,17 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
         />
       ) : null}
 
-      {/* Bold Clickable Title pasted front-center at 0:00 while voiceover calls it out */}
-      {sequencedBeats.length > 0 && cleanDisplayTitle(title) ? (
+      {/* Bold Clickable Title pasted front-center at 0:00 while voiceover calls it out word-for-word */}
+      {openingTitleCardFrames > 0 && sequencedBeats.length > 0 ? (
         <Sequence
           key="opening-title-card"
           from={sequencedBeats[0].from}
-          durationInFrames={Math.min(82, Math.max(48, Math.round(sequencedBeats[0].durationFrames * 0.62)))}
+          durationInFrames={openingTitleCardFrames}
           name="Opening Title Card"
         >
           <OpeningTitleCard
             title={title}
-            durationInFrames={Math.min(82, Math.max(48, Math.round(sequencedBeats[0].durationFrames * 0.62)))}
+            durationInFrames={openingTitleCardFrames}
             style={style}
           />
         </Sequence>

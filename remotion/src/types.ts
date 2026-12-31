@@ -19,6 +19,9 @@ export interface BlokwiseBeat {
   required_entity?: string;
   forbidden_domains?: string[];
   durationSec: number;
+  durationFrames?: number;
+  startSec?: number;
+  titleEndSec?: number;
   min_duration_sec?: number;
   attemptNumber: number;
   entryNumber?: number;
@@ -26,6 +29,7 @@ export interface BlokwiseBeat {
   stageTitle: string;
   anchorPhrase: string;
   narration: string;
+  caption_text?: string;
   onScreenVisual?: string;
   onScreenText?: string;
   on_screen_caption?: string;
@@ -84,6 +88,7 @@ export type BlokwiseShortManifest = {
   voiceUrl: string;
   musicUrl: string;
   visualStyle?: ShortVisualStyle;
+  titleEndSec?: number;
   beats: BlokwiseBeat[];
 };
 
@@ -105,7 +110,12 @@ export function getClampedTotalFrames(
   if (!Array.isArray(beats) || beats.length === 0) {
     return fps * 10;
   }
-  const sum = beats.reduce((acc, b) => acc + getBeatDurationInFrames(b.durationSec, fps), 0);
+  const sum = beats.reduce((acc, b) => {
+    const exact = typeof b.durationFrames === 'number' && Number.isFinite(b.durationFrames) && b.durationFrames > 0
+      ? Math.round(b.durationFrames)
+      : getBeatDurationInFrames(b.durationSec, fps);
+    return acc + exact;
+  }, 0);
   return Math.max(fps, Math.min(fps * SHORT_MAX_SEC, Math.round(sum)));
 }
 
