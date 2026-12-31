@@ -13,6 +13,7 @@ Used as the PRIMARY (and non-robotic) voice engine for BOTH Shorts and Long-form
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -45,6 +46,10 @@ MAX_KOKORO_SPEED = 1.15
 NORMAL_BEAT_PAUSE_SEC = 0.20   # 150-250 ms for normal transitions
 REVEAL_BEAT_PAUSE_SEC = 0.35   # 300-400 ms before a major reveal
 
+# Small tail padding around silence trimming so audio seams never clip final words/syllables
+TTS_TAIL_PAD_SEC = 0.12        # padded before silenceremove so trailing phonemes stay intact
+TTS_POST_TRIM_PAD_SEC = 0.06   # gentle cushion after trim before stitching next beat
+
 # Exact requested leading/trailing silence trim filter (preserves natural mid-sentence breathing)
 KOKORO_SILENCEREMOVE_FILTER = (
     "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-40dB,"
@@ -65,6 +70,128 @@ STUDIO_VOCAL_CHAIN_FILTER = (
 # Subtle background music target (-24 dB, squarely inside requested -22 dB to -26 dB)
 DEFAULT_BGM_VOLUME_DB = -24.0
 DEFAULT_BGM_VOLUME_LINEAR = round(10 ** (DEFAULT_BGM_VOLUME_DB / 20.0), 4)  # 0.0631
+
+# Topic-agnostic pre-TTS pronunciation dictionary for tricky place names, species, people, and technical terms.
+# Applied strictly to `tts_text` only — never modifies on-screen `caption_text`.
+DEFAULT_PRONUNCIATION_DICT: dict[str, str] = {
+    "Reykjavik": "RAY-kyah-vik",
+    "Eyjafjallajokull": "ay-yah-fyaht-lah-YOH-kuhl",
+    "Svalbard": "SVAHL-bard",
+    "Kilauea": "kee-lah-WAY-ah",
+    "Krakatoa": "krah-kah-TOH-ah",
+    "Yucatan": "yoo-kah-TAHN",
+    "Mariana": "mar-ee-AH-nah",
+    "Chernobyl": "cher-NOH-bil",
+    "Pompeii": "pahm-PAY",
+    "Antikythera": "an-tih-kih-THEER-uh",
+    "Fennoscandia": "fen-oh-SKAN-dee-uh",
+    "Tardigrade": "TAR-dih-grayd",
+    "Tardigrades": "TAR-dih-graydz",
+    "Nautilus": "NAW-tuh-lus",
+    "Coelacanth": "SEE-luh-kanth",
+    "Axolotl": "AK-suh-lah-tul",
+    "Cephalopod": "SEF-uh-loh-pahd",
+    "Cephalopods": "SEF-uh-loh-pahdz",
+    "Siphuncle": "SY-fun-kul",
+    "Chromatophore": "kroh-MAT-uh-for",
+    "Chromatophores": "kroh-MAT-uh-fors",
+    "Transcriptomic": "tran-scrip-TOH-mik",
+    "Epigenetic": "ep-ih-juh-NET-ik",
+    "Cavitation": "kav-ih-TAY-shun",
+    "Subglacial": "sub-GLAY-shul",
+    "Chemosynthesis": "kee-moh-SIN-thuh-sis",
+    "Bioluminescence": "by-oh-loo-muh-NES-uns",
+    "Bioluminescent": "by-oh-loo-muh-NES-unt",
+    "Bathyscaphe": "BATH-ih-skaf",
+    "Piezophile": "pee-EH-zoh-fyl",
+    "Extremophile": "ek-STREE-moh-fyl",
+    "Extremophiles": "ek-STREE-moh-fylz",
+    "Halocline": "HAL-oh-klyn",
+    "Thermocline": "THUR-moh-klyn",
+    "Pleistocene": "PLY-stoh-seen",
+    "Miocene": "MY-oh-seen",
+    "Cretaceous": "kruh-TAY-shus",
+    "Mycelium": "my-SEE-lee-um",
+    "Neuroplasticity": "noor-oh-plas-TIS-ih-tee",
+    "Amygdala": "uh-MIG-duh-luh",
+    "Hippocampus": "hip-oh-KAM-pus",
+    "Dopaminergic": "doh-puh-muh-NUR-jik",
+    "Circadian": "sur-KAY-dee-un",
+    "Quetzalcoatlus": "ket-sal-koh-AHT-lus",
+}
+
+_NUMBER_WORDS_0_19: tuple[str, ...] = (
+    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+    "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+)
+_TENS_WORDS: tuple[str, ...] = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety")
+
+
+def _spell_small_int(n: int) -> str:
+    if 0 <= n < 20:
+        return _NUMBER_WORDS_0_19[n]
+    if 20 <= n < 100:
+        t, r = divmod(n, 10)
+        return _TENS_WORDS[t] if r == 0 else f"{_TENS_WORDS[t]} {_NUMBER_WORDS_0_19[r]}"
+    return str(n)
+
+
+def load_pronunciation_dict(extra_dict: dict[str, str] | None = None) -> dict[str, str]:
+    """Load default dictionary merged with optional JSON override file and caller overrides."""
+    merged = dict(DEFAULT_PRONUNCIATION_DICT)
+    override_paths: list[Path] = []
+    env_dict = os.getenv("KOKORO_PRONUNCIATION_DICT", "").strip()
+    if env_dict:
+        override_paths.append(Path(env_dict).expanduser())
+    override_paths.append(ROOT_DIR / "config" / "pronunciation_dict.json")
+    for p in override_paths:
+        if p.is_file():
+            try:
+                loaded = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    for k, v in loaded.items():
+                        ks, vs = str(k).strip(), str(v).strip()
+                        if ks and vs:
+                            merged[ks] = vs
+            except Exception:
+                pass
+    if extra_dict:
+        for k, v in extra_dict.items():
+            ks, vs = str(k).strip(), str(v).strip()
+            if ks and vs:
+                merged[ks] = vs
+    return merged
+
+
+def apply_pronunciation_dict(text: str, extra_dict: dict[str, str] | None = None) -> str:
+    """Apply pre-TTS phonetic respellings and normalize short alphanumeric codes (e.g., REP15 -> R-E-P fifteen).
+
+    Always call ONLY on `tts_text` — never overwrite `caption_text`.
+    """
+    out = str(text or "")
+    if not out:
+        return out
+    pdict = load_pronunciation_dict(extra_dict)
+    # Longest terms first so plural/compound forms match cleanly before shorter stems
+    for term in sorted(pdict.keys(), key=len, reverse=True):
+        repl = pdict[term]
+        if not term or not repl:
+            continue
+        out = re.sub(rf"\b{re.escape(term)}\b", repl, out, flags=re.IGNORECASE)
+
+    # Common chemical formulas & alphanumeric science/code identifiers (e.g. CO2, H2O, REP15)
+    out = re.sub(r"\bCO2\b", "C-O-two", out)
+    out = re.sub(r"\bH2O\b", "H-two-O", out)
+
+    def _code_repl(match: re.Match[str]) -> str:
+        letters = match.group(1)
+        num = int(match.group(2))
+        if letters in {"WW", "AM", "PM", "BC", "AD"}:
+            return match.group(0)
+        return f"{'-'.join(letters)} {_spell_small_int(num)}"
+
+    out = re.sub(r"\b([A-Z]{2,5})(\d{1,2})\b", _code_repl, out)
+    return re.sub(r"\s+", " ", out).strip()
 
 _MODEL_URLS: dict[str, tuple[str, ...]] = {
     "kokoro-v1.0.onnx": (
@@ -239,14 +366,14 @@ def _probe_duration(media_path: Path) -> float:
     return max(0.05, float((res.stdout or "0").strip()))
 
 
-def clean_text_for_kokoro(text: str) -> str:
-    """Clean spoken text while keeping contractions, em-dashes, commas, and ellipses for natural breathing."""
+def clean_text_for_kokoro(text: str, extra_pronunciations: dict[str, str] | None = None) -> str:
+    """Clean spoken text, keep natural pause punctuation, and apply pre-TTS pronunciation dictionary."""
     s = re.sub(r"\[[^\]]*\]|\([^)]*\)|<[^>]*>", " ", str(text or ""))
     s = re.sub(r"[*_`#]+", "", s)
     s = re.sub(r"\.{4,}", "...", s)
     s = re.sub(r"\s*—\s*", " — ", s)
     s = re.sub(r"\s+", " ", s).strip()
-    return s
+    return apply_pronunciation_dict(s, extra_dict=extra_pronunciations)
 
 
 def build_caption_cues_for_duration(
@@ -316,10 +443,19 @@ def build_silenceremove_ffmpeg_cmd(
     out_mp3: Path,
     leading_silence_sec: float = 0.0,
     apply_vocal_chain: bool = False,
+    tail_pad_sec: float = TTS_TAIL_PAD_SEC,
+    post_trim_pad_sec: float = TTS_POST_TRIM_PAD_SEC,
 ) -> list[str]:
-    """Build FFmpeg command applying exact leading/trailing silenceremove (+ optional studio vocal chain)."""
+    """Build FFmpeg command adding a small tail pad before silenceremove so final words never clip."""
     lead = max(0.0, float(leading_silence_sec))
-    af_parts = [KOKORO_SILENCEREMOVE_FILTER]
+    pre_pad = max(0.0, float(tail_pad_sec))
+    post_pad = max(0.0, float(post_trim_pad_sec))
+    af_parts: list[str] = []
+    if pre_pad >= 0.01:
+        af_parts.append(f"apad=pad_dur={pre_pad:.3f}")
+    af_parts.append(KOKORO_SILENCEREMOVE_FILTER)
+    if post_pad >= 0.01:
+        af_parts.append(f"apad=pad_dur={post_pad:.3f}")
     if apply_vocal_chain:
         af_parts.append(STUDIO_VOCAL_CHAIN_FILTER)
     af_parts.extend([

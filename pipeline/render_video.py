@@ -5122,7 +5122,21 @@ def main() -> int:
                 f"anchor='{anchor_phrase or '-'}' entity='{proper_name or '-'}' exact='{exact_q}'..."
             )
             must_include_any = sc.get("must_include_any") if isinstance(sc.get("must_include_any"), list) else None
-            reject_if_any = sc.get("reject_if_any") if isinstance(sc.get("reject_if_any"), list) else None
+            base_reject = [str(t).strip() for t in (sc.get("reject_if_any") or []) if str(t).strip()] if isinstance(sc.get("reject_if_any"), list) else []
+            for ft in (sc.get("forbidden_terms") if isinstance(sc.get("forbidden_terms"), list) else []):
+                fts = str(ft).strip()
+                if fts and fts.lower() not in {r.lower() for r in base_reject}:
+                    base_reject.append(fts)
+            for u_block in ("green screen", "chroma key", "pet", "dog", "cat", "puppy", "kitten", "meme", "cartoon"):
+                if u_block not in {r.lower() for r in base_reject}:
+                    base_reject.append(u_block)
+            reject_if_any = base_reject or None
+            subject_type = str(sc.get("subject_type") or "").strip().lower()
+            if subject_type and subject_type not in ("generic", "scene", "video", "image"):
+                if subject_type not in exact_q.lower() and subject_type in ("map", "diagram", "archival", "macro"):
+                    exact_q = f"{exact_q} {subject_type}".strip()
+                    preferred_media_type = "image" if subject_type in ("map", "diagram") else preferred_media_type
+                    visual_mode = "photo_motion" if preferred_media_type == "image" else visual_mode
             stock_queries = sc.get("stock_queries") if isinstance(sc.get("stock_queries"), list) else None
             scene_visual_prompt = str(sc.get("ai_prompt") or sc.get("visual_prompt") or "").strip()
             scene_visual_source = str(sc.get("visual_source") or "stock").strip().lower()

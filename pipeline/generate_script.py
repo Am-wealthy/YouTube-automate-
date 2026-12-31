@@ -67,6 +67,125 @@ from edge_tts_director import (  # noqa: E402
     number_word,
     ordinal_word,
 )
+from kokoro_tts import apply_pronunciation_dict  # noqa: E402
+
+LONG_CHAPTER_ROLES: tuple[str, ...] = ("scene_hook", "mechanism", "catch", "bridge")
+UNIVERSAL_FORBIDDEN_TERMS: tuple[str, ...] = (
+    "pet", "dog", "cat", "puppy", "kitten", "food", "recipe", "cooking",
+    "green screen", "chroma key", "unkeyed", "cartoon", "meme", "selfie",
+)
+
+
+def normalize_chapter_role(raw_role: str, beat_pos: int = 0, chapter_len: int = 4) -> str:
+    """Normalize a long-form beat role into scene_hook | mechanism | catch | bridge."""
+    low = re.sub(r"[^a-z_]+", "", str(raw_role or "").strip().lower())
+    if low in LONG_CHAPTER_ROLES:
+        return low
+    if "hook" in low or "scene" in low or "open" in low:
+        return "scene_hook"
+    if "mech" in low or "how" in low or "cause" in low or "explain" in low:
+        return "mechanism"
+    if "catch" in low or "limit" in low or "trade" in low or "unknown" in low or "risk" in low:
+        return "catch"
+    if "bridge" in low or "trans" in low or "next" in low or "tease" in low:
+        return "bridge"
+    if chapter_len <= 1:
+        return "scene_hook"
+    ratio = beat_pos / max(1, chapter_len - 1)
+    if ratio < 0.25:
+        return "scene_hook"
+    if ratio < 0.62:
+        return "mechanism"
+    if ratio < 0.86:
+        return "catch"
+    return "bridge"
+
+
+def infer_subject_type(query: str, media_type: str = "video", visual_desc: str = "") -> str:
+    """Infer a concise visual grounding subject_type (map, diagram, archival, macro, habitat, landscape, specimen, close_up)."""
+    txt = f"{query} {visual_desc}".lower()
+    if any(k in txt for k in ("map", "atlas", "route", "chart", "globe", "coordinates")):
+        return "map"
+    if any(k in txt for k in ("diagram", "cross-section", "cutaway", "schematic", "infographic", "blueprint")):
+        return "diagram"
+    if any(k in txt for k in ("archive", "archival", "historic", "expedition photo", "document", "manuscript", "artifact")):
+        return "archival"
+    if any(k in txt for k in ("macro", "microscop", "cell", "crystal", "molecule", "texture close")):
+        return "macro"
+    if any(k in txt for k in ("close-up", "close up", "closeup", "portrait", "detail shot")):
+        return "close_up"
+    if any(k in txt for k in ("specimen", "fossil", "skull", "skeleton", "sample")):
+        return "specimen"
+    if any(k in txt for k in ("reef", "forest", "trench", "jungle", "habitat", "ecosystem", "underwater", "savanna")):
+        return "habitat"
+    return "archival" if media_type == "image" else "landscape"
+
+
+def build_long_documentary_json_output(script: dict[str, Any]) -> dict[str, Any]:
+    """Export the clean long-form documentary JSON format: {title, central_thread, chapters:[{chapter_title, beats:[...]}]}."""
+    title = str(script.get("title") or "").strip()
+    central_thread = str(script.get("central_thread") or script.get("hook") or "").strip()
+    ch_meta_list = [c for c in (script.get("chapters") or []) if isinstance(c, dict)]
+    ch_title_map = {
+        int(c.get("chapter_number") or i): str(c.get("chapter_title") or f"Chapter {i}").strip()
+        for i, c in enumerate(ch_meta_list, start=1)
+    }
+    grouped: dict[int, list[dict[str, Any]]] = {}
+    for b in (script.get("beats") or []):
+        if not isinstance(b, dict):
+            continue
+        cn = int(b.get("chapter_number") or 1)
+        if cn < 1:
+            cn = 1
+        grouped.setdefault(cn, []).append(b)
+
+    chapters_out: list[dict[str, Any]] = []
+    for cn in sorted(grouped.keys()):
+        raw_ch_beats = grouped[cn]
+        ch_len = len(raw_ch_beats)
+        beats_out: list[dict[str, Any]] = []
+        for pos, b in enumerate(raw_ch_beats):
+            role = normalize_chapter_role(str(b.get("role") or ""), beat_pos=pos, chapter_len=ch_len)
+            cap = str(b.get("caption_text") or b.get("narration") or "").strip()
+            tts = str(b.get("tts_text") or apply_pronunciation_dict(cap)).strip()
+            vq = str(b.get("visual_query") or b.get("exact_query") or b.get("broad_query") or "").strip()
+            stype = str(b.get("subject_type") or infer_subject_type(vq, str(b.get("media_type") or "video"), str(b.get("on_screen_visual") or ""))).strip()
+            forb: list[str] = []
+            for ft in (b.get("forbidden_terms") or b.get("reject_if_any") or UNIVERSAL_FORBIDDEN_TERMS):
+                fts = str(ft).strip().lower()
+                if fts and fts not in forb:
+                    forb.append(fts)
+            for u in UNIVERSAL_FORBIDDEN_TERMS:
+                if u not in forb:
+                    forb.append(u)
+            if beats_out and beats_out[-1]["role"] == role:
+                # Re-join paced sub-beats belonging to the same chapter story role for a clean 4-beat arc
+                if cap and cap not in beats_out[-1]["caption_text"]:
+                    beats_out[-1]["caption_text"] = f"{beats_out[-1]['caption_text']} {cap}".strip()
+                if tts and tts not in beats_out[-1]["tts_text"]:
+                    beats_out[-1]["tts_text"] = f"{beats_out[-1]['tts_text']} {tts}".strip()
+                for f_item in forb:
+                    if f_item not in beats_out[-1]["forbidden_terms"] and len(beats_out[-1]["forbidden_terms"]) < 18:
+                        beats_out[-1]["forbidden_terms"].append(f_item)
+            else:
+                beats_out.append({
+                    "role": role,
+                    "caption_text": cap,
+                    "tts_text": tts,
+                    "visual_query": vq,
+                    "subject_type": stype,
+                    "forbidden_terms": forb[:18],
+                })
+        chapters_out.append({
+            "chapter_title": ch_title_map.get(cn) or str(raw_ch_beats[0].get("chapter_title") or f"Chapter {cn}"),
+            "beats": beats_out,
+        })
+
+    return {
+        "title": title,
+        "central_thread": central_thread,
+        "chapters": chapters_out,
+    }
 
 PRIMARY_MODEL = "gemini-helium"
 FALLBACK_MODEL = "gemini-3.5-flash-lite"
@@ -220,18 +339,23 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 9. Set ONE consistent `"music_mood"` for the whole episode from ["mysterious", "solemn", "eerie_arctic", "tense_disaster"], and place subtle `"sfx"` hits (`"chapter_boom"`, `"whoosh"`, `"boom_impact"`, `"roar_growl"`, `"wind_ambience"`) ONLY on transitions or dramatic reveals (`"none"` everywhere else).
 10. Write narration cleanly for Edge TTS: natural spoken sentences ONLY — zero `[SFX]`, `(pause)`, `*sigh*`, or stage directions.
 
-=== 2B. MANDATORY STORYTELLING & SMART-NUMBERING STRUCTURE ===
-1. THE HOOK (`hook_beats`, ALWAYS `chapter_number: 0`, NEVER `#1`!): Paste the Clickable Title boldly front-center from 0:00 while `[VOICEOVER]` calls out that Clickable Title FIRST, then immediately hit a gripping, straight-to-the-point story hook with ZERO fluff or filler talk. NEVER show any number card during the hook!
-2. SMART NUMBERING (`"is_numbered"` boolean):
-   - Set `"is_numbered": true` ONLY when the video is a list/ranking countdown (e.g., "5 Most Beautiful Places in the World", "7 Deadliest Animals", "Top 10 Mysteries").
-   - Set `"is_numbered": false` for single-subject documentaries, stories, mysteries, and science/psychology explainers.
-   - If `is_numbered` is `true`: present points in clean ascending `#1, #2, ..., #N` sequence AFTER the hook finishes completely, finish EVERY previous point completely on a decisive payoff line before moving to the next, and announce each transition unmistakably ("Number two. Next, we move to...").
-   - If `is_numbered` is `false`: flow smoothly like one captivating story across acts — NO "Number one / Number two" prefixes, NO `#1 / #2` labels, NO solo number reveal cards!
-3. VISUAL & AUDIO CUES (on every beat):
-   - `on_screen_visual`: Exact matching visual/B-roll clip. ONLY start Beat 1 with `"BOLD NUMBER X pops up alone on screen FIRST — then cut to: ..."` when `is_numbered` is `true`.
-   - `narration` (`[VOICEOVER]`): Captivating, irresistible, human storytelling — straight to the point, zero unnecessary talk, zero topic drift.
-   - Also include `on_screen_text` (2–4 punchy uppercase words) and subtle `music_cue`.
-4. ENDING & METADATA: Include `is_numbered`, `chosen_topic`, `thumbnail_idea`, `thumbnail_text` (2–3 bold words), `ending_takeaway` (1-sentence main takeaway), `comment_prompt` (1 simple comment question), and `hashtags` (3–5 specific hashtags).
+=== 2B. MANDATORY STORYTELLING & SMART-NUMBERING STRUCTURE (ONE CONNECTED STORY) ===
+1. CENTRAL THREAD ("central_thread" SPINE) & COLD OPEN (`hook_beats`, ALWAYS `chapter_number: 0`, NEVER `#1`!):
+   - Establish ONE central mystery or thread (`"central_thread"`) in the cold open and weave every chapter back to it.
+   - Paste the Clickable Title boldly front-center from 0:00 while `[VOICEOVER]` calls out that Clickable Title FIRST, then drop immediately into the central mystery with ZERO fluff. NEVER show any number card during the hook!
+2. 4-BEAT STORY ARC INSIDE EVERY CHAPTER:
+   - `scene_hook`: Vivid Scene/Hook (drop the viewer into the moment — place, tension, stakes).
+   - `mechanism`: How It Works (plain English first; show cause -> effect, never dump textbook jargon).
+   - `catch`: The Catch / Limit (real-world trade-off or what scientists still can't solve).
+   - `bridge`: Seamless Story Bridge (conversational line handing momentum straight to the next chapter — NO abrupt jumps or "Chapter 2" robotic resets).
+3. RHYTHM, TTS SEPARATION & VISUAL GROUNDING:
+   - Follow a rich descriptive line with a sharp, punchy 3–6 word line. Use natural contractions ("don't", "it's", "can't", "there's").
+   - Output BOTH `"caption_text"` (exact spelling/casing for subtitles — never overwritten by ASR/STT) and `"tts_text"` (phonetic/normalized spoken form for Kokoro-ONNX).
+   - On every beat include `"visual_query"`, `"subject_type"` (e.g., map, diagram, habitat, macro, archival, landscape, close_up, specimen), and `"forbidden_terms"` (blocking pets, unrelated food/objects, unkeyed green screens, cartoons, memes).
+4. SMART NUMBERING (`"is_numbered"` boolean):
+   - Set `"is_numbered": true` ONLY for explicit list/ranking countdowns (e.g., "5 Most Beautiful Places in the World").
+   - Set `"is_numbered": false` for single-subject documentaries, stories, mysteries, and science/psychology explainers — NO "Number one / Chapter 2" robotic resets!
+5. ENDING & METADATA: Tie the ending directly back to the opening scene/question (`central_thread`) so the entire documentary feels complete and intentional. Include `central_thread`, `is_numbered`, `chosen_topic`, `thumbnail_idea`, `thumbnail_text`, `ending_takeaway`, `comment_prompt`, and `hashtags`.
 
 === 3. VISUAL QUERY & HYBRID FALLBACK ===
 - FOR STOCK SCENES (`"visual_source": "stock"`):
@@ -553,26 +677,37 @@ def _split_text_into_beat_chunks(text: str, max_words: int = BEAT_MAX_WORDS) -> 
 
 
 def _split_long_beats_for_pacing(beats: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Enforce Editing Rule 1 deterministically: split any beat longer than ~4.5s (11 words) into short beats."""
+    """Enforce Editing Rule 1 deterministically: split any beat longer than ~4.5s (11 words) into short beats,
+    keeping caption_text and tts_text strictly aligned with each sub-beat chunk so nothing is ever spoken twice."""
     paced: list[dict[str, Any]] = []
     for beat in beats:
-        narration = clean_narration_for_tts(str(beat.get("narration") or ""))
+        narration = clean_narration_for_tts(str(beat.get("caption_text") or beat.get("narration") or ""))
         if not narration:
             continue
+        raw_tts = clean_narration_for_tts(str(beat.get("tts_text") or ""))
         chunks = _split_text_into_beat_chunks(narration, max_words=BEAT_MAX_WORDS)
         if len(chunks) <= 1:
             b = dict(beat)
-            b["narration"] = chunks[0] if chunks else narration
+            one = chunks[0] if chunks else narration
+            b["narration"] = one
+            b["caption_text"] = one
+            b["tts_text"] = apply_pronunciation_dict(raw_tts) if raw_tts else apply_pronunciation_dict(one)
             w_cnt = len(b["narration"].split())
             b["target_duration_sec"] = round(max(BEAT_MIN_SEC, min(BEAT_MAX_SEC, w_cnt / TTS_WORDS_PER_SEC)), 2)
             paced.append(b)
             continue
 
+        tts_chunks = _split_text_into_beat_chunks(raw_tts, max_words=BEAT_MAX_WORDS) if raw_tts else []
         pname = str(beat.get("proper_name") or "").strip()
         base_queries = list(beat.get("stock_queries") or [])
         for s_idx, chunk in enumerate(chunks):
             sub = dict(beat)
             sub["narration"] = chunk
+            sub["caption_text"] = chunk
+            if len(tts_chunks) == len(chunks):
+                sub["tts_text"] = apply_pronunciation_dict(tts_chunks[s_idx])
+            else:
+                sub["tts_text"] = apply_pronunciation_dict(chunk)
             w_cnt = len(chunk.split())
             sub["target_duration_sec"] = round(max(BEAT_MIN_SEC, min(BEAT_MAX_SEC, w_cnt / TTS_WORDS_PER_SEC)), 2)
             sub["anchor_phrase"] = _extract_anchor_phrase(
@@ -740,7 +875,9 @@ def _normalize_single_beat(
     raw_tts_text = str(raw_beat.get("tts_text") or raw_beat.get("ttsText") or "").strip()
     if is_opening and raw_tts_text:
         raw_tts_text = strip_banned_intro(raw_tts_text)
-    tts_text = scrub_banned_fillers(raw_tts_text) if raw_tts_text else caption_text
+    tts_base = scrub_banned_fillers(raw_tts_text) if raw_tts_text else caption_text
+    # Apply pre-TTS pronunciation dictionary ONLY to tts_text — never alter caption_text!
+    tts_text = apply_pronunciation_dict(tts_base) or caption_text
 
     ch_num = 0 if is_hook else int(raw_beat.get("chapter_number") or 1)
     ch_meta = chapter_map.get(ch_num, {})
@@ -872,16 +1009,21 @@ def _normalize_single_beat(
     stock_queries = stock_queries[:3]
 
     must_include_any = _clean_list(raw_beat.get("must_include_any"), limit=8)
-    reject_if_any = _clean_list(raw_beat.get("reject_if_any"), limit=12)
+    raw_reject = _clean_list(raw_beat.get("reject_if_any"), limit=12)
+    raw_forbidden = _clean_list(raw_beat.get("forbidden_terms") or raw_beat.get("forbiddenTerms"), limit=14)
+    forbidden_terms: list[str] = []
+    for t in [*raw_forbidden, *raw_reject, *UNIVERSAL_FORBIDDEN_TERMS]:
+        ts = str(t).strip().lower()
+        if ts and ts not in forbidden_terms:
+            forbidden_terms.append(ts)
+    forbidden_terms = forbidden_terms[:18]
+    reject_if_any = list(forbidden_terms)
 
     if visual_source == "ai":
         stock_queries = []
         must_include_any = []
-        reject_if_any = []
     else:
         ai_prompt = ""
-        if not reject_if_any:
-            reject_if_any = list(DEFAULT_REJECT_IF_ANY)
         # Keep stock_queries & search_queries aligned so render_video uses literal filmable queries
         for sq in stock_queries:
             if sq.lower() not in {x.lower() for x in merged_queries}:
@@ -898,6 +1040,11 @@ def _normalize_single_beat(
     music_cue = clean_narration_for_tts(
         str(raw_beat.get("music_cue") or raw_beat.get("musicCue") or "")
     )[:90]
+    visual_query = str(raw_beat.get("visual_query") or raw_beat.get("visualQuery") or exact_q).strip() or exact_q
+    raw_subject_type = re.sub(r"[^a-z_]+", "_", str(raw_beat.get("subject_type") or raw_beat.get("subjectType") or "").strip().lower()).strip("_")
+    subject_type = raw_subject_type or infer_subject_type(visual_query, preferred_media_type, on_screen_visual)
+    role_raw = str(raw_beat.get("role") or "").strip()
+    role = normalize_chapter_role(role_raw) if role_raw else ""
 
     return {
         "beat_number": idx,
@@ -905,6 +1052,7 @@ def _normalize_single_beat(
         "chapter_number": ch_num,
         "chapter_label": ch_label,
         "chapter_title": ch_title,
+        "role": role,
         "proper_name": proper_name,
         "country_or_region": country_or_region,
         "coordinates_or_context": coordinates_or_context,
@@ -918,6 +1066,9 @@ def _normalize_single_beat(
         "media_type": preferred_media_type,
         "target_duration_sec": est_dur,
         "visual_source": visual_source,
+        "visual_query": visual_query,
+        "subject_type": subject_type,
+        "forbidden_terms": forbidden_terms,
         "stock_queries": stock_queries,
         "must_include_any": must_include_any,
         "reject_if_any": reject_if_any,
@@ -1258,10 +1409,25 @@ def normalize_script(
         str(raw.get("recent_knowledge") or raw.get("recent_knowledge_anchor") or "")
     ).strip()[:280]
 
+    # Backfill 4-beat chapter story roles (`scene_hook | mechanism | catch | bridge`) per chapter when omitted
+    ch_role_groups: dict[int, list[dict[str, Any]]] = {}
+    for b in normalized_beats:
+        ch_role_groups.setdefault(int(b.get("chapter_number") or 1), []).append(b)
+    for _cn, ch_bs in ch_role_groups.items():
+        ch_len = len(ch_bs)
+        for pos, b in enumerate(ch_bs):
+            if not str(b.get("role") or "").strip():
+                b["role"] = normalize_chapter_role("", beat_pos=pos, chapter_len=ch_len)
+
+    central_thread = scrub_banned_fillers(
+        str(raw.get("central_thread") or raw.get("centralThread") or hook or ending_takeaway or title)
+    ).strip()[:280]
+
     return {
         "primary_niche": locked_niche,
         "is_numbered": is_numbered,
         "recent_knowledge": recent_knowledge,
+        "central_thread": central_thread,
         "chosen_topic": chosen_topic,
         "title": title,
         "video_title": title,  # backward compatibility
@@ -1556,35 +1722,40 @@ def generate_outline(
     raise ValueError(f"Failed to produce a valid entity-locked outline after 3 attempts: {last_errors}")
 
 
-CHAPTER_SYSTEM_INSTRUCTION = """You are an expert YouTube documentary storyteller and automated video pipeline director writing ONE compact chapter JSON object for human-sounding TTS + FFmpeg documentary assembly (gripping, calm late-night BBC/NatGeo tone).
-CORE RETENTION, STORYTELLING, RECENT KNOWLEDGE & NICHE ISOLATION RULES (DO NOT SKIP ANY):
-- NICHE ISOLATION (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Nature | Psychology | Earth | Animals | Mysteries]. One video = one niche = one central premise. NEVER blend or combine niches.
-- RECENT KNOWLEDGE & PROFESSIONAL EXPLANATION: Incorporate a concrete newer finding, modern measurement, or contemporary research consensus (never invent fake citations/dates) and explain cause -> effect calmly and professionally.
-- STORYTELLING, ZERO FLUFF & TOPIC STABILITY: Feel like a captivating, irresistible story — straight to the point, zero unnecessary talk, zero rambling, zero off-topic drift.
-- COMPLETE EACH POINT: Finish this chapter's point completely on a decisive closing payoff sentence BEFORE introducing the transition bridge into the next point.
-- Change the visual or camera action every 3 to 5 seconds so every beat matches its exact spoken words.
-VOICE & PACING RULES (WRITE FOR THE EAR — KOKORO-ONNX):
-- Use natural contractions ("don't", "it's", "can't", "there's", "you'll") everywhere appropriate.
-- Vary sentence length deliberately: mix short 3–6 word punchy lines with medium flowing sentences. Never write monotonous textbook blocks.
-- Use punctuation ("—", "...", commas) to guide natural breathing and dramatic pauses before key reveals.
-- Output BOTH `"caption_text"` (exact spelling for on-screen subtitles) and `"tts_text"` (phonetic respelling for any tricky proper nouns, foreign names, or technical/medical terms so Kokoro-ONNX never mispronounces them). If no respelling is needed, omit `"tts_text"` or match `"caption_text"`.
-- Tie every beat's visual query directly to its spoken `anchor_phrase`. Prefer `"media_type": "video"` (Pixabay/Coverr B-roll) for action, scenes, weather, people, machines, and places; use `"media_type": "image"` (Wikimedia Commons) for exact diagrams, maps, charts, or historical objects. Clean spoken sentences only (no brackets or stage cues).
-- For every beat include `"on_screen_visual"` (ONLY prefix Beat 1 with `"BOLD NUMBER X pops up alone on screen FIRST — then cut to: ..."` when the prompt specifies `LISTICLE` / `is_numbered: true`), `"on_screen_text"` (2–4 bold words), `"music_cue"` (subtle cue), `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], and `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "chapter_boom", "none"].
+CHAPTER_SYSTEM_INSTRUCTION = """You are an expert YouTube documentary storyteller and automated video pipeline director writing ONE cohesive chapter JSON object for Kokoro-ONNX narration + FFmpeg documentary assembly. Every chapter must feel like part of ONE gripping, continuous story — never a dry list of facts or separate mini-essays stitched together.
+STORYTELLING & 4-BEAT CHAPTER ARC (WEAVE BACK TO `central_thread`):
+- NICHE ISOLATION (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Nature | Psychology | Earth | Animals | Mysteries].
+- Structure every chapter using this 4-beat story arc via `"role"`:
+  (a) `"scene_hook"`: Vivid Scene/Hook — drop the viewer into the moment (place, tension, stakes).
+  (b) `"mechanism"`: How It Works — plain English first; show cause -> effect, never dump textbook jargon.
+  (c) `"catch"`: The Catch / Limit — real-world trade-off or what scientists still can't solve.
+  (d) `"bridge"`: Seamless Story Bridge — conversational line handing momentum directly to the next chapter (NO abrupt jumps or "Chapter 2" robotic resets).
+- Vary sentence rhythm: follow a rich descriptive line with a sharp, punchy 3–6 word line. Use natural contractions ("don't", "it's", "can't", "there's").
+- Tie the final chapter back to the opening scene/question (`central_thread`) so the whole documentary feels complete and intentional.
+GLITCH-PROOF TTS & VISUAL GROUNDING:
+- Output BOTH `"caption_text"` (exact spelling/casing for subtitles — never overwritten by ASR/STT) and `"tts_text"` (phonetic/normalized spoken form for tricky places, species, people, and technical terms).
+- Every beat MUST include `"visual_query"`, `"subject_type"` (map, diagram, habitat, macro, archival, landscape, close_up, specimen), and `"forbidden_terms"` (include off-domain blockers like pets, unrelated food/objects, unkeyed green screens, cartoons, memes).
+- Also include `"anchor_phrase"`, `"on_screen_visual"`, `"on_screen_text"` (2–4 bold words), `"music_cue"`, `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], and `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "chapter_boom", "none"].
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
-  "open_loop_bridge": "Clean closing transition line to the next chapter or act.",
+  "open_loop_bridge": "Clean conversational transition line handing momentum to the next chapter.",
   "beats": [
     {
-      "narration": "Beneath Taylor Glacier, oxygen-free saltwater has stayed sealed for millennia.",
+      "role": "scene_hook",
+      "caption_text": "Beneath Taylor Glacier, oxygen-free saltwater has stayed sealed for millennia. No sunlight ever reaches it.",
+      "tts_text": "Beneath Taylor Glacier, oxygen-free saltwater has stayed sealed for millennia. No sunlight ever reaches it.",
       "anchor_phrase": "Taylor Glacier",
       "on_screen_visual": "Archival expedition photograph of Taylor Glacier in Antarctica with crimson brine staining the white ice face.",
       "on_screen_text": "SEALED BENEATH ICE",
       "music_cue": "steady solemn bed",
       "media_type": "image",
       "visual_source": "stock",
+      "visual_query": "Taylor Glacier Antarctica Blood Falls map",
+      "subject_type": "map",
+      "forbidden_terms": ["pet", "dog", "cat", "food", "recipe", "green screen", "chroma key", "cartoon", "meme", "fruit"],
       "stock_queries": ["Blood Falls map", "Taylor Glacier Antarctica", "polar expedition archive"],
       "must_include_any": ["glacier", "map", "antarctica"],
-      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
+      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon", "green screen", "pet"],
       "ai_prompt": "",
       "camera_motion": "zoom_in_slow",
       "overlay": "fog_mist",
@@ -2245,20 +2416,21 @@ def generate_script(
         f"{outline_json_str}\n\n"
         f"Target duration: {target_minutes} minutes (~{target_words} spoken words across 3-4 `hook_beats` + ~{target_beats} fast 2-4.5 second `beats`, ~5-10 spoken words per beat).\n"
         f"{LONG_SCRIPT_STRUCTURE_RULES}\n"
-        "CRITICAL EDITING RULES:\n"
-        f"- Set `\"is_numbered\": {'true' if is_numbered_topic else 'false'}` explicitly in the top-level JSON.\n"
+        "CRITICAL EDITING & CONNECTED-STORY RULES:\n"
+        f"- Set `\"is_numbered\": {'true' if is_numbered_topic else 'false'}` and include `\"central_thread\"` (ONE central mystery/question spine established in the cold open and woven into every chapter, then resolved at the ending).\n"
         f"{numbering_edit_rule}"
-        "- Beat 1 of `hook_beats` (`chapter_number: 0`, NEVER `1`!) MUST call out the Clickable Title FIRST before launching straight into a captivating, zero-fluff Curiosity Gap hook (it displays boldly front-center on screen from 0:00).\n"
+        "- Structure each chapter using the 4-beat story arc via `\"role\"`: `scene_hook` (vivid place/tension/stakes) -> `mechanism` (plain English first, cause -> effect) -> `catch` (real trade-off or unsolved limit) -> `bridge` (seamless conversational handoff to the next chapter, NO abrupt 'Chapter 2' resets).\n"
+        "- Vary sentence rhythm: follow a rich descriptive line with a sharp punchy 3–6 word line using natural contractions (`don't`, `it's`, `can't`, `there's`).\n"
+        "- Output BOTH `\"caption_text\"` (exact spelling/casing) and `\"tts_text\"` (phonetic/normalized spoken form for tricky places, species, people, and technical terms) on EVERY beat.\n"
+        "- Visual Grounding: include `\"visual_query\"`, `\"subject_type\"` (map, diagram, habitat, macro, archival, landscape, close_up, specimen), and `\"forbidden_terms\"` (blocking pets, unrelated food/objects, unkeyed green screens, cartoons, memes) on every beat.\n"
+        "- Beat 1 of `hook_beats` (`chapter_number: 0`, NEVER `1`!) MUST call out the Clickable Title FIRST before launching straight into the central mystery spine.\n"
         "- Never hold one visual for an entire paragraph: break every narration segment into short 2-4.5s visual beats (5-10 spoken words each; 18-24 beats per chapter).\n"
         "- Include `anchor_phrase`, `on_screen_visual`, `on_screen_text`, and `music_cue` on EVERY beat.\n"
-        "- Prefer `\"media_type\": \"video\"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places.\n"
-        "- Use `\"media_type\": \"image\"` (Wikimedia Commons + Ken Burns) ONLY for exact diagrams, maps, charts, documents, or historical objects.\n"
+        "- Prefer `\"media_type\": \"video\"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places; use `\"media_type\": \"image\"` (Wikimedia Commons + Ken Burns) ONLY for exact diagrams, maps, charts, documents, or historical objects.\n"
         "- Consistent episode-wide `music_mood` from [\"mysterious\", \"solemn\", \"eerie_arctic\", \"tense_disaster\"]; subtle `sfx_event` (`\"chapter_boom\"`, `\"whoosh\"`, `\"riser\"`, `\"boom\"`) ONLY on transitions or dramatic beats (`\"none\"` elsewhere).\n"
-        "- Clean spoken narration ONLY: natural human storytelling sentences with NO brackets, parentheses, asterisks, filler talk, or stage cues.\n"
         "- Mention the exact `proper_name` inside its own chapter's narration. NEVER write generic placeholders like 'this Brazilian rock', 'a Scottish island', 'the island', or 'that place'.\n"
         "- Every chapter title MUST contain or match its `proper_name` and real factual subject.\n"
-        "- Hybrid stock/AI: use `visual_source: \"stock\"` for filmable scenes (`stock_queries`, `must_include_any`, `reject_if_any`, empty `ai_prompt`) and reserve `visual_source: \"ai\"` strictly for 3-6 unfilmable key moments.\n"
-        "- Every chapter must finish its point COMPLETELY on a crisp payoff line before bridging cleanly into the next chapter, closing on a crisp takeaway (`ending_takeaway`), comment prompt (`comment_prompt`), and 3-5 exact `hashtags`.\n"
+        "- Tie the final ending directly back to the opening scene/question (`central_thread`), closing on a crisp takeaway (`ending_takeaway`), comment prompt (`comment_prompt`), and 3-5 exact `hashtags`.\n"
         f"Do NOT repeat or overlap with these previously published titles:\n{past_titles_list}\n"
         "Return ONLY valid, complete JSON with NO markdown fences and NO trailing commas."
     )
@@ -2543,6 +2715,8 @@ def main() -> int:
     out_path = Path(args.out).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(script, indent=2, ensure_ascii=False), encoding="utf-8")
+    doc_json_path = out_path.parent / "documentary_script.json"
+    doc_json_path.write_text(json.dumps(build_long_documentary_json_output(script), indent=2, ensure_ascii=False), encoding="utf-8")
     outline_path = out_path.parent / "outline.json"
     outline_path.write_text(json.dumps(script.get("outline") or [], indent=2, ensure_ascii=False), encoding="utf-8")
     long_script_path = out_path.parent / "long_script.txt"
@@ -2554,7 +2728,7 @@ def main() -> int:
         f"Saved script '{script['title']}' [niche='{script.get('primary_niche', '')}'] "
         f"({len(script['hook_beats'])} hook beats, {len(script['chapters'])} chapters, "
         f"{len(script['beats'])} body beats, music_mood='{script['music_mood']}') to {out_path} "
-        f"(outline -> {outline_path}, editing script -> {long_script_path})"
+        f"(documentary JSON -> {doc_json_path}, outline -> {outline_path}, editing script -> {long_script_path})"
     )
     return 0
 
