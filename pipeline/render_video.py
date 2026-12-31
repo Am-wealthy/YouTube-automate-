@@ -54,6 +54,7 @@ from longform_qa import (  # noqa: E402
     evaluate_media_candidate,
     evaluate_pre_upload_qa,
     generate_contact_sheet,
+    is_listicle_topic,
     render_map_coordinate_card,
     sanitize_chapter_title,
 )
@@ -93,6 +94,12 @@ from edge_tts_director import (  # noqa: E402
     split_short_sentences_guard,
     synthesize_director_sfx_pack,
     verify_final_audio_sync,
+)
+from kokoro_tts import (  # noqa: E402
+    DEFAULT_KOKORO_SPEED,
+    DEFAULT_KOKORO_VOICE,
+    is_kokoro_installed,
+    synthesize_kokoro_voiceover,
 )
 
 ALLOWED_MOTIONS = (
@@ -143,8 +150,8 @@ DEFAULT_DOC_VOICE = PRIMARY_VOICE
 DOC_VOICE_OPTIONS: tuple[str, ...] = VOICE_FALLBACK_CHAIN
 EDGE_TTS_RATE = DEFAULT_TTS_RATE
 EDGE_TTS_PITCH = DEFAULT_TTS_PITCH
-SENTENCE_PAUSE_SEC = 0.24
-CHAPTER_PAUSE_SEC = 0.70
+SENTENCE_PAUSE_SEC = 0.22
+CHAPTER_PAUSE_SEC = 0.85
 BGM_FADE_IN_SEC = 2.5
 BGM_FADE_OUT_SEC = 3.5
 DEFAULT_BGM_FALLBACK_FILE = "dark_ambient.mp3"
@@ -2254,6 +2261,54 @@ async def _try_edge_tts_single(
     return cues
 
 
+_kokoro_disabled_for_run = False
+_kokoro_active_voice = ""
+
+
+def _scene_chapter_number(scene: dict[str, Any], default: int = 1) -> int:
+    """Parse chapter_number WITHOUT turning explicit hook beat `0` into `1`."""
+    raw = scene.get("chapter_number")
+    if raw is None or str(raw).strip() == "":
+        return int(default)
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return int(default)
+
+
+def _apply_silenceremove_in_place(audio_mp3: Path, leading_silence_sec: float = 0.0) -> None:
+    """Trim dead air from fallback Edge-TTS/gTTS audio so Long-form cadence stays tight & human."""
+    from kokoro_tts import KOKORO_SILENCEREMOVE_FILTER
+
+    if not audio_mp3.is_file() or audio_mp3.stat().st_size < 1024:
+        return
+    tmp_out = audio_mp3.with_name(f"{audio_mp3.stem}.trim.mp3")
+    lead = max(0.0, float(leading_silence_sec))
+    af = [KOKORO_SILENCEREMOVE_FILTER, "aresample=48000:async=1:first_pts=0", "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"]
+    if lead >= 0.01:
+        lead_ms = int(round(lead * 1000))
+        af.append(f"adelay={lead_ms}|{lead_ms}")
+    try:
+        res = subprocess.run(
+            [
+                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+                "-i", str(audio_mp3),
+                "-af", ",".join(af),
+                "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                str(tmp_out),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if res.returncode == 0 and tmp_out.is_file() and tmp_out.stat().st_size > 1024:
+            tmp_out.replace(audio_mp3)
+        else:
+            tmp_out.unlink(missing_ok=True)
+    except Exception:
+        tmp_out.unlink(missing_ok=True)
+
+
 async def synthesize_voiceover_with_cues(
     text: str,
     voice: str,
@@ -2263,14 +2318,51 @@ async def synthesize_voiceover_with_cues(
     sentence_pause_sec: float = SENTENCE_PAUSE_SEC,
     leading_silence_sec: float = 0.0,
 ) -> list[tuple[float, float, str]]:
-    """Generate solemn documentary voiceover via Edge-TTS (`-10%` rate, `-6Hz` pitch) with
-    exact FFmpeg silence pauses (`0.4s` between sentences, `1.0s` before new chapters) and gTTS fallback.
+    """Generate human-sounding Long-form voiceover via Kokoro-ONNX + FFmpeg silenceremove (primary),
+    falling back gracefully to Edge-TTS (with silenceremove) and gTTS if Kokoro is unavailable.
     """
     global _edge_tts_circuit_open, _edge_tts_consecutive_failures, _edge_tts_working_voice
+    global _kokoro_disabled_for_run, _kokoro_active_voice
 
     sentences = split_narration_sentences(text)
     if not sentences:
         raise ValueError("Cannot synthesize empty narration text.")
+
+    tts_engine = os.getenv("LONG_TTS_ENGINE", "kokoro").strip().lower()
+    if tts_engine in ("kokoro", "kokoro-onnx", "auto") and not _kokoro_disabled_for_run:
+        if is_kokoro_installed():
+            try:
+                kokoro_voice = os.getenv("KOKORO_VOICE", "").strip() or DEFAULT_KOKORO_VOICE
+                try:
+                    kokoro_speed = float(os.getenv("KOKORO_SPEED", "").strip() or DEFAULT_KOKORO_SPEED)
+                except ValueError:
+                    kokoro_speed = DEFAULT_KOKORO_SPEED
+                loop = asyncio.get_running_loop()
+                cues_k, used_k = await loop.run_in_executor(
+                    None,
+                    lambda: synthesize_kokoro_voiceover(
+                        sentences=sentences,
+                        out_mp3=out_mp3,
+                        voice=kokoro_voice,
+                        speed=kokoro_speed,
+                        sentence_pause_sec=sentence_pause_sec,
+                        leading_silence_sec=leading_silence_sec,
+                        allow_download=True,
+                    ),
+                )
+                healthy_k, reason_k = _check_voice_audio_health(out_mp3, text, leading_silence_sec=leading_silence_sec)
+                if healthy_k:
+                    _kokoro_active_voice = f"kokoro:{used_k}"
+                    verified_dur = probe_duration(out_mp3)
+                    return clamp_caption_cues(cues_k, verified_dur)
+                out_mp3.unlink(missing_ok=True)
+                log(f"  [TTS] Kokoro-ONNX health check warning ({reason_k}); falling back to Edge-TTS...")
+            except Exception as exc:
+                _kokoro_disabled_for_run = True
+                log(f"  [TTS] Kokoro-ONNX unavailable for this run ({str(exc)[:180]}); falling back to Edge-TTS...")
+        else:
+            _kokoro_disabled_for_run = True
+            log("  [TTS] kokoro-onnx not installed in environment; falling back to Edge-TTS + silenceremove...")
 
     last_err: Exception | None = None
     if not _edge_tts_circuit_open:
@@ -2391,6 +2483,7 @@ async def synthesize_voiceover_with_cues(
                 sentence_pause_sec=0.0,
                 leading_silence_sec=leading_silence_sec,
             )
+            _apply_silenceremove_in_place(out_mp3, leading_silence_sec=leading_silence_sec)
             ok_g, reason_g = _check_voice_audio_health(out_mp3, text, leading_silence_sec=leading_silence_sec)
             if not ok_g:
                 out_mp3.unlink(missing_ok=True)
@@ -2598,8 +2691,16 @@ def write_solo_number_cards_ass(
     lower_thirds: list[dict[str, Any]] | None,
     accent_hex: str = "0xD4AF37",
     total_dur: float = 0.0,
+    is_numbered: bool = True,
+    min_start_sec: float = 3.95,
 ) -> bool:
-    """Render a dedicated full-screen bold number reveal card ALONE on screen before each numbered chapter."""
+    """Render a dedicated full-screen bold number reveal card ALONE on screen before each numbered chapter.
+
+    NEVER renders on non-listicle narrative videos (`is_numbered=False`) and NEVER renders before the opening
+    topic title card finishes (`start_s >= min_start_sec`).
+    """
+    if not is_numbered:
+        return False
     items = [it for it in (lower_thirds or []) if int(it.get("chapter_number") or 0) >= 1]
     if not items:
         return False
@@ -2633,7 +2734,7 @@ def write_solo_number_cards_ass(
         ch_n = int(item.get("chapter_number") or 0)
         if ch_n < 1:
             continue
-        start_s = max(0.0, float(item.get("num_card_start_sec") if item.get("num_card_start_sec") is not None else item.get("start_sec") or 0.0))
+        start_s = max(float(min_start_sec), float(item.get("num_card_start_sec") if item.get("num_card_start_sec") is not None else item.get("start_sec") or 0.0))
         dur_s = max(0.9, float(item.get("num_card_dur_sec") or CHAPTER_NUMBER_CARD_SEC))
         end_s = start_s + dur_s
         if total_dur > 0 and end_s > total_dur - 0.15:
@@ -2775,12 +2876,12 @@ def write_graphics_ass_file(
             continue
 
         m_ch = re.match(r"^(\d{1,2})\.\s*(.+)$", raw_text)
-        eyebrow = f"CHAPTER {int(m_ch.group(1)):02d}" if m_ch else "CHAPTER"
+        eyebrow = f"#{int(m_ch.group(1)):02d}" if m_ch else "NEXT CHAPTER"
         rest = m_ch.group(2).strip() if m_ch else raw_text
         if " — " in rest:
             headline, region = [p.strip() for p in rest.split(" — ", 1)]
             if region:
-                eyebrow = f"{eyebrow}   •   {region.upper()}"
+                eyebrow = f"{eyebrow}   •   {region.upper()}" if m_ch else region.upper()
         else:
             headline = rest
 
@@ -3500,8 +3601,13 @@ def format_chapter_lower_third(
     chapter_title: str,
     country_or_region: str = "",
     proper_name: str = "",
+    is_numbered: bool = True,
 ) -> str:
-    """Format a clean uppercase documentary chapter lower-third (e.g., '02. LAKE NYOS — CAMEROON')."""
+    """Format a clean uppercase documentary chapter lower-third.
+
+    Prefixes '02. ' ONLY for numbered listicles (`is_numbered=True`).
+    Non-listicle stories omit numeric prefixes for clean cinematic chapter headers.
+    """
     base = str(chapter_title or proper_name or f"Chapter {chapter_number}").strip()
     # Strip any leading "02." / "CH 02" prefix so we never duplicate chapter numbering
     base = re.sub(r"^(?:CH(?:APTER)?\s*)?\d+\s*[.:—–-]\s*", "", base, flags=re.IGNORECASE).strip()
@@ -3510,7 +3616,7 @@ def format_chapter_lower_third(
         text = f"{base} — {region}"
     else:
         text = base
-    if chapter_number >= 1:
+    if is_numbered and chapter_number >= 1:
         text = f"{chapter_number:02d}. {text}"
     return text.upper()[:72]
 
@@ -4223,6 +4329,7 @@ def finalize_with_subtitles_and_ducked_bgm(
     accent_hex: str = "0xD4AF37",
     panel_bg_hex: str = "0x080D18",
     lower_third_align: str = "bottom_left",
+    is_numbered: bool = True,
 ) -> None:
     """Apply cinema 35mm color grade + optical halation + organic grain, velvety bottom scrim,
     animated ASS opening title & two-tier serif chapter lower-thirds, burned-in captions,
@@ -4268,6 +4375,8 @@ def finalize_with_subtitles_and_ducked_bgm(
         lower_thirds=chapter_lower_thirds,
         accent_hex=accent_hex,
         total_dur=total_dur,
+        is_numbered=is_numbered,
+        min_start_sec=3.95,
     )
     if use_num_ass:
         temp_gfx_files.append(num_ass)
@@ -4740,7 +4849,7 @@ def main() -> int:
         seen_ch: set[int] = set()
         cursor = 0.0
         for sc in scenes:
-            ch_num = int(sc.get("chapter_number") or 1)
+            ch_num = _scene_chapter_number(sc, default=1)
             if ch_num not in seen_ch:
                 seen_ch.add(ch_num)
                 est_chapters.append({
@@ -4833,15 +4942,26 @@ def main() -> int:
     # Require genuinely long-form runtime for full listicles (e.g. >= 225s for 5 items, >= 180s default)
     min_duration_sec = max(180.0, expected_n_int * 45.0) if expected_n_int >= 3 else 180.0
 
+    # Determine smart numbering strictly once for the entire Long-form render
+    raw_script_num = script.get("is_numbered")
+    is_numbered_video = is_listicle_topic(
+        title,
+        expected_count=expected_count if isinstance(expected_count, int) else None,
+        explicit_flag=raw_script_num if isinstance(raw_script_num, bool) else None,
+    )
+    log(
+        f"Chapter numbering mode: {'NUMBERED LISTICLE (#1..#N after topic hook)' if is_numbered_video else 'STORY DOCUMENTARY (unnumbered smooth flow)'}"
+    )
+
     try:
-        # Pre-synthesize all narration voiceovers concurrently (4x faster than sequential per-beat calls)
+        # Pre-synthesize all narration voiceovers concurrently (Kokoro-ONNX + silenceremove primary)
         tts_jobs: list[tuple[int, str, float, Path]] = []
         _pre_seen_ch: set[int] = set()
         for idx, sc in enumerate(scenes, start=1):
             narr = str(sc.get("narration") or "").strip()
             if not narr:
                 continue
-            ch_n = int(sc.get("chapter_number") or 1)
+            ch_n = _scene_chapter_number(sc, default=0 if idx == 1 else 1)
             is_new_ch = ch_n not in _pre_seen_ch
             _pre_seen_ch.add(ch_n)
             lead_p = CHAPTER_PAUSE_SEC if (is_new_ch and ch_n >= 1 and len(tts_jobs) > 0) else 0.0
@@ -4849,7 +4969,8 @@ def main() -> int:
 
         pre_cues: dict[int, list[tuple[float, float, str]]] = {}
         if tts_jobs:
-            log(f"Pre-synthesizing {len(tts_jobs)} voiceover beats concurrently (concurrency={TTS_CONCURRENCY}, voice={args.voice})...")
+            active_tts_label = os.getenv("LONG_TTS_ENGINE", "kokoro").strip().lower()
+            log(f"Pre-synthesizing {len(tts_jobs)} voiceover beats concurrently (engine={active_tts_label}, concurrency={TTS_CONCURRENCY}, voice={args.voice})...")
             t_tts0 = datetime.now(timezone.utc)
 
             async def _batch_tts() -> dict[int, list[tuple[float, float, str]]]:
@@ -4868,7 +4989,7 @@ def main() -> int:
                                 sentence_pause_sec=SENTENCE_PAUSE_SEC,
                                 leading_silence_sec=b_lead,
                             ),
-                            timeout=90,
+                            timeout=120,
                         )
                         results[b_idx] = cues_out
 
@@ -4877,7 +4998,7 @@ def main() -> int:
 
             pre_cues = asyncio.run(_batch_tts())
             tts_elapsed = (datetime.now(timezone.utc) - t_tts0).total_seconds()
-            log(f"Voiceover batch finished in {tts_elapsed:.1f}s ({len(pre_cues)}/{len(tts_jobs)} beats ready, voice={_edge_tts_working_voice or args.voice}).")
+            log(f"Voiceover batch finished in {tts_elapsed:.1f}s ({len(pre_cues)}/{len(tts_jobs)} beats ready, voice={_kokoro_active_voice or _edge_tts_working_voice or args.voice}).")
 
         for idx, sc in enumerate(scenes, start=1):
             narration = str(sc.get("narration") or "").strip()
@@ -4885,7 +5006,7 @@ def main() -> int:
                 continue
             exact_q = str(sc.get("exact_query") or sc.get("broad_query") or title).strip()
             broad_q = str(sc.get("broad_query") or exact_q).strip()
-            ch_num = int(sc.get("chapter_number") or 1)
+            ch_num = _scene_chapter_number(sc, default=0 if idx == 1 else 1)
             ch_label = str(sc.get("chapter_label") or "").strip()
             ch_title = str(sc.get("chapter_title") or "").strip()
             proper_name = str(sc.get("proper_name") or "").strip()
@@ -5042,8 +5163,8 @@ def main() -> int:
             pattern_interrupt = str(sc.get("pattern_interrupt") or "none").strip().lower()
             next_is_new_chapter = (
                 idx < total
-                and int(scenes[idx].get("chapter_number") or 1) != ch_num
-                and int(scenes[idx].get("chapter_number") or 1) >= 1
+                and _scene_chapter_number(scenes[idx], default=1) != ch_num
+                and _scene_chapter_number(scenes[idx], default=1) >= 1
             )
             next_trans = (
                 active_chapter_xfade
@@ -5222,21 +5343,27 @@ def main() -> int:
                 off_entry = offset_by_idx[seg_idx]
                 trans_t = float(off_entry["offset"])
                 chapter_transition_times.append(trans_t)
-                num_card_start = max(0.0, trans_t)
+                num_card_start = max(3.95, trans_t)
             else:
-                num_card_start = float(item["start_sec"])
-            lt_start = num_card_start + CHAPTER_NUMBER_CARD_SEC + 0.08
+                num_card_start = max(3.95, float(item["start_sec"]))
+            # Only offset lower-third for the solo bold number reveal card when this IS a numbered listicle!
+            lt_start = (
+                num_card_start + CHAPTER_NUMBER_CARD_SEC + 0.08
+                if is_numbered_video
+                else max(4.0, num_card_start + 0.15)
+            )
             lt_text = format_chapter_lower_third(
                 chapter_number=ch_n,
                 chapter_title=str(item.get("chapter_title") or ""),
                 country_or_region=str(item.get("country_or_region") or ""),
                 proper_name=str(item.get("proper_name") or ""),
+                is_numbered=is_numbered_video,
             )
             chapter_lower_thirds.append({
                 "chapter_number": ch_n,
                 "text": lt_text,
                 "num_card_start_sec": round(num_card_start, 3),
-                "num_card_dur_sec": CHAPTER_NUMBER_CARD_SEC,
+                "num_card_dur_sec": CHAPTER_NUMBER_CARD_SEC if is_numbered_video else 0.0,
                 "start_sec": round(lt_start, 3),
                 "duration_sec": CHAPTER_LOWER_THIRD_SEC,
             })
@@ -5281,6 +5408,7 @@ def main() -> int:
             accent_hex=str(long_vis.get("accentHex") or "0xD4AF37"),
             panel_bg_hex=str(long_vis.get("panelBgHex") or "0x080D18"),
             lower_third_align=str(long_vis.get("lowerThirdAlign") or "bottom_left"),
+            is_numbered=is_numbered_video,
         )
 
         final_duration_sec = probe_duration(final_video)

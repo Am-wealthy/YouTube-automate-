@@ -61,10 +61,16 @@ jobs:
           cache: "pip"
           cache-dependency-path: pipeline/requirements.txt
 
-      - name: Install FFmpeg and fonts
+      - name: Install FFmpeg, espeak-ng, and fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fonts-liberation fonts-noto-core
+          sudo apt-get install -y --no-install-recommends ffmpeg espeak-ng fonts-dejavu-core fonts-liberation fonts-noto-core
+
+      - name: Cache Kokoro-ONNX voice model
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/kokoro-onnx
+          key: kokoro-onnx-v1.0-models
 
       - name: Install Python dependencies
         run: |
@@ -72,10 +78,26 @@ jobs:
           pip install -r pipeline/requirements.txt
           pip install --upgrade edge-tts gTTS
 
+      - name: Pre-fetch Kokoro-ONNX models (with safe fallback)
+        run: |
+          python3 - <<'PY'
+          import sys
+          sys.path.insert(0, "pipeline")
+          try:
+              from kokoro_tts import ensure_kokoro_models
+              m, v = ensure_kokoro_models(allow_download=True)
+              print(f"Kokoro-ONNX ready: {m} ({m.stat().st_size} bytes), {v} ({v.stat().st_size} bytes)")
+          except Exception as exc:
+              print(f"WARNING: Kokoro-ONNX model prefetch failed ({exc}); Edge-TTS fallback will be used if needed.")
+          PY
+
       - name: Run long-form documentary pipeline
         env:
           PYTHONUNBUFFERED: "1"
           FORMAT: long
+          LONG_TTS_ENGINE: "kokoro"
+          KOKORO_VOICE: "am_michael"
+          KOKORO_SPEED: "1.0"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

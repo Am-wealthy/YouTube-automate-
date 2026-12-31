@@ -106,6 +106,13 @@ RECENT_KNOWLEDGE_PROFESSIONAL_RULES = """### RECENT KNOWLEDGE & PROFESSIONAL EXP
 3. Explain professionally: use calm, clear, authoritative documentary language with precise cause -> effect logic (no hype, no slang, no exaggerated clickbait claims, no filler adjectives).
 4. Clarify real boundaries: distinguish established evidence from what scientists or investigators still actively debate or cannot yet measure."""
 
+STORYTELLING_NO_FLUFF_RULES = """### STORYTELLING, CAPTIVATION & ZERO-FLUFF RULES (APPLY TO EVERY SHORT & LONG SCRIPT):
+1. Write like an irresistible, gripping story — NOT a textbook, encyclopedia dump, or rambling chat. Every beat must pull the viewer forward with momentum ("but then", "yet beneath the surface", "that mistake changed everything").
+2. Go straight to the point from the very first sentence. Cut ALL unnecessary talk, throat-clearing, meta commentary, repeated phrasing, vague hype, and filler intros.
+3. Unbreakable topic stability: stay 100% locked onto the single central topic from word one to the final period — ZERO side tangents, ZERO unrelated trivia, ZERO drifting away from the core promise.
+4. Earn curiosity organically: open a real question or tension early, build clear cause -> effect stakes, and deliver a genuinely satisfying payoff so viewers feel compelled to finish watching.
+5. Complete every thought cleanly: finish each point or beat with a decisive closing line before moving on — never trail off, overlap two subjects in the same breath, or cut a sentence short."""
+
 SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT-FORM DOCUMENTARY STRUCTURE (45–60 SECONDS, 4–5 CONNECTED BEATS — NO ROBOTIC "NUMBER 1, 2, 3" CARDS):
 After the Clickable Title card display and spoken callout:
 1. SUBJECT FIRST, EARNED HOOK (Beat 1 — stage: "hook", ~8–10s):
@@ -132,21 +139,27 @@ After the Clickable Title card display and spoken callout:
 6. REJECT MISMATCHES:
    - Any candidate clip or image that does not clearly depict required_entity or matches forbidden_domains MUST be discarded before rendering."""
 
-LONG_SCRIPT_STRUCTURE_RULES = """### MANDATORY LONG-FORM VIDEO EDITING STRUCTURE (STRICT ORDER — DO NOT SKIP ANY):
-1. THE HOOK (`hook_beats`, 0–15 seconds):
-   - Paste the Clickable Title (short, clear topic title with main keyword) boldly in front-center of the screen FIRST from 0:00 while the [VOICEOVER] calls it out aloud.
-   - Immediately follow the spoken title with a compelling question or intriguing Curiosity Gap statement that makes viewers want to watch until the very end (e.g., "Number four is the most surprising.").
-   - Pair every spoken line with the strongest [ON-SCREEN VISUAL] right away.
-2. NUMBERED COUNTDOWN (`chapters` 1..N in bold ascending sequence: #1, #2, #3, ... #N):
-   - Present every chapter/entry in a clear, bold, numbered ascending sequence (Number 1, Number 2, Number 3, ...).
-   - Beat 1 of every chapter MUST explicitly announce the number/ordinal transition in `[VOICEOVER]` (e.g., "Number one. The first place is ...").
-   - A full-screen dark card flashes ONLY the giant bold number FIRST before footage, lower-thirds, and captions appear.
+LONG_SCRIPT_STRUCTURE_RULES = """### MANDATORY LONG-FORM STORYTELLING & SMART-NUMBERING STRUCTURE:
+1. THE HOOK (`hook_beats`, 0–15 seconds — ALWAYS `chapter_number: 0`, NEVER `#1`!):
+   - Paste the Clickable Title (short, clear topic title with main keyword) boldly front-center FIRST from 0:00 while the [VOICEOVER] calls it out aloud.
+   - NEVER show any number card (`#1` / `1`) during the hook or before the topic finishes presenting!
+   - Immediately follow the spoken title with a gripping, straight-to-the-point story hook or real curiosity gap (no fluff, no filler talk).
+2. CONDITIONAL NUMBERING (`is_numbered` — ONLY WHEN THE TOPIC IS A LIST/COUNTDOWN):
+   - Set `"is_numbered": true` ONLY for explicit listicle/ranking topics (e.g., "5 Most Beautiful Places in the World", "7 Deadliest Animals", "Top 10 Hidden Cities").
+   - Set `"is_numbered": false` for single-subject documentaries, mysteries, psychology/science explainers, and story-driven deep dives — do NOT force "Number 1, Number 2, Number 3" onto videos that don't need numbering!
+   - WHEN `is_numbered` IS `true`:
+     * Present entries in clean ascending order (#1, #2, ..., #N) AFTER the hook finishes completely.
+     * EVERY entry MUST start with an unmistakable transition: brief breath pause -> full-screen bold number card -> spoken announcement (e.g., "Number two. Next, we travel to...").
+     * EVERY previous entry MUST finish its thought completely on a crisp payoff sentence BEFORE the next entry begins — never blur or jump mid-point into the next item.
+   - WHEN `is_numbered` IS `false`:
+     * Write cohesive story chapters/acts that flow like a gripping documentary film — NO "Number one / Number two" prefixes, NO `#1 / #2` labels, NO solo number reveal cards.
+     * Still finish each act cleanly with a smooth narrative bridge into the next part of the story.
 3. VISUAL & AUDIO CUES (on every beat):
-   - [ON-SCREEN VISUAL] (`on_screen_visual`): On the opening beat of each numbered chapter, state the BOLD NUMBER pop-up FIRST (e.g., "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to: ..."), followed by the exact image or video clip needed for that point. On continuation beats, describe the exact matching visual/B-roll clip (change visual or camera action every 3–5 seconds).
-   - [VOICEOVER] (`narration`): Engaging, conversational, child-simple spoken narration explaining that point clearly with zero fluff or filler — every sentence adds new info.
+   - [ON-SCREEN VISUAL] (`on_screen_visual`): Describe the exact matching visual/B-roll clip. Only prefix with `"BOLD NUMBER X pops up alone on screen FIRST — then cut to: ..."` when `is_numbered` is `true` and it is Beat 1 of a chapter.
+   - [VOICEOVER] (`narration`): Engaging, human, straight-to-the-point documentary storytelling. Zero fluff, zero rambling, zero off-topic drift.
    - Also provide concise `on_screen_text` highlights (2–4 words), `camera_motion`, `overlay`, subtle `sfx`, and subtle `music_cue`.
 4. ENDING, COMMENT PROMPT & METADATA:
-   - Include `chosen_topic` (1 line), `title` (short, clear keyword title <= 65 chars), `thumbnail_idea` (simple high-contrast visual concept), `thumbnail_text` (2–3 bold words), `ending_takeaway` (1-sentence main takeaway tied back to the hook), `comment_prompt` (1 simple question to spark comments), and `hashtags` (3–5 specific hashtags matching the exact topic)."""
+   - Include `chosen_topic` (1 line), `title` (short, clear keyword title <= 65 chars), `thumbnail_idea`, `thumbnail_text` (2–3 bold words), `ending_takeaway` (1-sentence payoff tied back to the hook), `comment_prompt` (1 simple question), and `hashtags` (3–5 specific hashtags matching the exact topic)."""
 
 WIKIMEDIA_SFX_QUERIES: dict[str, tuple[str, ...]] = {
     "roar_growl": ("lion roar", "tiger roar", "growl", "roar"),

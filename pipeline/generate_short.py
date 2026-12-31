@@ -58,6 +58,7 @@ from edge_tts_director import (  # noqa: E402
     SHORT_SCRIPT_STRUCTURE_RULES,
     SHORT_STAGE_BADGES,
     SHORT_VOICE as DIRECTOR_SHORT_VOICE,
+    STORYTELLING_NO_FLUFF_RULES,
     TARGET_LOUDNORM_FILTER,
     build_short_json_output,
     build_voice_candidate_chain,
@@ -601,6 +602,8 @@ Produce a cohesive 45–60 second vertical documentary script that builds real a
 {niche_lock}
 
 {RECENT_KNOWLEDGE_PROFESSIONAL_RULES}
+
+{STORYTELLING_NO_FLUFF_RULES}
 
 {HUMAN_PACING_RULES}
 

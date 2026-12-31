@@ -45,6 +45,7 @@ from longform_qa import (  # noqa: E402
     extract_listicle_count,
     find_generic_placeholders,
     is_broad_multi_niche_prompt,
+    is_listicle_topic,
     normalize_outline_entries,
     sanitize_chapter_title,
     validate_outline,
@@ -55,6 +56,7 @@ from edge_tts_director import (  # noqa: E402
     LONG_SCRIPT_STRUCTURE_RULES,
     PRIMARY_VOICE,
     RECENT_KNOWLEDGE_PROFESSIONAL_RULES,
+    STORYTELLING_NO_FLUFF_RULES,
     call_groq_chat_completion,
     clean_display_title,
     ensure_hook_calls_out_title,
@@ -217,14 +219,18 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 9. Set ONE consistent `"music_mood"` for the whole episode from ["mysterious", "solemn", "eerie_arctic", "tense_disaster"], and place subtle `"sfx"` hits (`"chapter_boom"`, `"whoosh"`, `"boom_impact"`, `"roar_growl"`, `"wind_ambience"`) ONLY on transitions or dramatic reveals (`"none"` everywhere else).
 10. Write narration cleanly for Edge TTS: natural spoken sentences ONLY — zero `[SFX]`, `(pause)`, `*sigh*`, or stage directions.
 
-=== 2B. MANDATORY SCRIPT EDITING STRUCTURE (STRICT ORDER — SAME AS SHORTS) ===
-1. THE HOOK (`hook_beats`): Paste the Clickable Title boldly front-center from 0:00 while `[VOICEOVER]` calls out that Clickable Title FIRST, then immediately follow with a compelling question or intriguing Curiosity Gap statement that makes viewers watch until the end. Pair with the strongest `on_screen_visual`.
-2. NUMBERED COUNTDOWN (`chapters` 1..N): Present every point in bold ascending sequence (`#1`, `#2`, `#3`, ... `#N`).
+=== 2B. MANDATORY STORYTELLING & SMART-NUMBERING STRUCTURE ===
+1. THE HOOK (`hook_beats`, ALWAYS `chapter_number: 0`, NEVER `#1`!): Paste the Clickable Title boldly front-center from 0:00 while `[VOICEOVER]` calls out that Clickable Title FIRST, then immediately hit a gripping, straight-to-the-point story hook with ZERO fluff or filler talk. NEVER show any number card during the hook!
+2. SMART NUMBERING (`"is_numbered"` boolean):
+   - Set `"is_numbered": true` ONLY when the video is a list/ranking countdown (e.g., "5 Most Beautiful Places in the World", "7 Deadliest Animals", "Top 10 Mysteries").
+   - Set `"is_numbered": false` for single-subject documentaries, stories, mysteries, and science/psychology explainers.
+   - If `is_numbered` is `true`: present points in clean ascending `#1, #2, ..., #N` sequence AFTER the hook finishes completely, finish EVERY previous point completely on a decisive payoff line before moving to the next, and announce each transition unmistakably ("Number two. Next, we move to...").
+   - If `is_numbered` is `false`: flow smoothly like one captivating story across acts — NO "Number one / Number two" prefixes, NO `#1 / #2` labels, NO solo number reveal cards!
 3. VISUAL & AUDIO CUES (on every beat):
-   - `on_screen_visual`: For Beat 1 of each numbered chapter, state the bold number pop-up FIRST (e.g., "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to: ..."), followed by the exact image or video clip needed. On other beats, describe the exact matching visual/B-roll clip.
-   - `narration` (`[VOICEOVER]`): Engaging, conversational spoken narration. Beat 1 of each chapter MUST announce the number/ordinal transition (e.g., "Number one. The first place is ...").
+   - `on_screen_visual`: Exact matching visual/B-roll clip. ONLY start Beat 1 with `"BOLD NUMBER X pops up alone on screen FIRST — then cut to: ..."` when `is_numbered` is `true`.
+   - `narration` (`[VOICEOVER]`): Captivating, irresistible, human storytelling — straight to the point, zero unnecessary talk, zero topic drift.
    - Also include `on_screen_text` (2–4 punchy uppercase words) and subtle `music_cue`.
-4. ENDING & METADATA: Include `chosen_topic`, `thumbnail_idea`, `thumbnail_text` (2–3 bold words), `ending_takeaway` (1-sentence main takeaway), `comment_prompt` (1 simple comment question), and `hashtags` (3–5 specific hashtags).
+4. ENDING & METADATA: Include `is_numbered`, `chosen_topic`, `thumbnail_idea`, `thumbnail_text` (2–3 bold words), `ending_takeaway` (1-sentence main takeaway), `comment_prompt` (1 simple comment question), and `hashtags` (3–5 specific hashtags).
 
 === 3. VISUAL QUERY & HYBRID FALLBACK ===
 - FOR STOCK SCENES (`"visual_source": "stock"`):
@@ -239,13 +245,14 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 === 4. STRICT ENTITY LOCK & ACCURACY ===
 - When a locked `outline` is provided, cover EVERY outline entry in exact order (count == N), meeting each `target_words` budget (160-220 words per item across 18-26 fast 2-4.5s beats).
 - Spell every proper noun accurately and consistently; NEVER use generic placeholders ("this Brazilian rock", "a Scottish island", "the island", "that place").
-- Keep every `chapter_title` short, factual, and clean for lower-thirds (e.g., "01. Blood Falls — Antarctica").
-- End every chapter with an open-loop bridge and close the video with a crisp payoff tied to the opening hook.
+- Keep every `chapter_title` short, factual, and clean for lower-thirds (e.g., "Blood Falls — Antarctica").
+- Finish every chapter completely with a clean payoff line and transition bridge, and close the video with a crisp payoff tied to the opening hook.
 - High-curiosity, calm YouTube title strictly 65 characters or fewer.
 
 Return ONLY valid JSON matching this schema (no markdown fences, no trailing commas, no commentary):
 {
   "primary_niche": "Earth",
+  "is_numbered": false,
   "recent_knowledge": "1-sentence summary of the newer scientific finding, survey, or modern consensus anchored in this episode",
   "chosen_topic": "Exact single topic in 1 line",
   "title": "Clickable calm documentary title (max 65 chars)",
@@ -1123,16 +1130,50 @@ def normalize_script(
             beat["sfx_tag"] = ev
             beat["sfx_event"] = ev
 
-    # Enforce bold ascending sequential numbering (#1, #2, #3...) and matching spoken/visual leads on every chapter start
-    item_lbl = infer_item_label(topic)
+    # Smart conditional numbering: ONLY number listicle/countdown videos (e.g., "5 Most Beautiful Places...").
+    # Single-subject stories & documentaries flow cleanly with NO "#1" cards and NO "Number one." voice prefixes.
+    raw_is_num = raw.get("is_numbered")
+    explicit_num_flag = raw_is_num if isinstance(raw_is_num, bool) else None
+    is_numbered = bool(
+        is_listicle_topic(title, expected_count=expected_count, explicit_flag=explicit_num_flag)
+        or (explicit_num_flag is None and is_listicle_topic(topic, expected_count=expected_count))
+    )
+
+    item_lbl = infer_item_label(title or topic)
     seen_ch_lead: set[int] = set()
     ordered_ch_nums = sorted(k for k in chapter_map.keys() if k >= 1)
     ch_seq_map: dict[int, int] = {cn: i for i, cn in enumerate(ordered_ch_nums, start=1)}
     for ch_num, seq_n in ch_seq_map.items():
-        chapter_map[ch_num]["chapter_label"] = f"#{seq_n}"
+        if is_numbered:
+            chapter_map[ch_num]["chapter_label"] = f"#{seq_n}"
+        else:
+            existing_lbl = str(chapter_map[ch_num].get("chapter_label") or "").strip()
+            if re.match(r"^(?:#\s*\d+|CH(?:APTER)?\s*\d+)$", existing_lbl, flags=re.IGNORECASE):
+                chapter_map[ch_num]["chapter_label"] = ""
 
     for beat in normalized_beats:
         ch_n = int(beat.get("chapter_number") or 0)
+        beat["is_numbered"] = is_numbered
+        if not is_numbered:
+            # Ensure non-listicle stories NEVER accidentally show "#1" labels or robotic "Number one." prefixes
+            existing_lbl = str(beat.get("chapter_label") or "").strip()
+            if re.match(r"^(?:#\s*\d+|CH(?:APTER)?\s*\d+)$", existing_lbl, flags=re.IGNORECASE):
+                beat["chapter_label"] = ""
+            if ch_n >= 1 and ch_n not in seen_ch_lead:
+                seen_ch_lead.add(ch_n)
+                cur_vis = str(beat.get("on_screen_visual") or "").strip()
+                if cur_vis:
+                    beat["on_screen_visual"] = re.sub(
+                        r"^BOLD\s+NUMBER\s+\d+\s*(?:pops up alone on screen FIRST\s*[—-]\s*then cut to:\s*|[—-]\s*)",
+                        "",
+                        cur_vis,
+                        flags=re.IGNORECASE,
+                    ).strip()[:280]
+                cur_txt = str(beat.get("on_screen_text") or "").strip()
+                if re.match(r"^NUMBER\s+\d+\s*[:—–-]\s*", cur_txt, flags=re.IGNORECASE):
+                    beat["on_screen_text"] = re.sub(r"^NUMBER\s+\d+\s*[:—–-]\s*", "", cur_txt, flags=re.IGNORECASE).strip()[:48]
+            continue
+
         if ch_n >= 1 and ch_n not in seen_ch_lead:
             seen_ch_lead.add(ch_n)
             seq_n = ch_seq_map.get(ch_n, ch_n)
@@ -1149,6 +1190,12 @@ def normalize_script(
         elif ch_n in ch_seq_map:
             beat["chapter_label"] = f"#{ch_seq_map[ch_n]}"
 
+    # Ensure hook beats explicitly carry chapter_number=0 and is_numbered flag
+    for hb in hook_beats:
+        hb["chapter_number"] = 0
+        hb["chapter_label"] = ""
+        hb["is_numbered"] = is_numbered
+
     # Build combined render-ready sequence (`scenes`) starting with hook_beats then body beats
     topic_context = f"{title} {topic} {' '.join(str(b.get('narration') or '') for b in normalized_beats[:8])}"
     primary_mood = normalize_mood(raw.get("music_mood") or raw.get("mood"), context_text=topic_context)
@@ -1158,6 +1205,7 @@ def normalize_script(
         item = dict(beat)
         item["beat_number"] = seq_idx
         item["scene_number"] = seq_idx
+        item["is_numbered"] = is_numbered
         # Keep a consistent episode-wide music_mood on every beat (Rule 5)
         item["music_mood"] = primary_mood
         item["mood"] = primary_mood
@@ -1203,6 +1251,7 @@ def normalize_script(
 
     return {
         "primary_niche": locked_niche,
+        "is_numbered": is_numbered,
         "recent_knowledge": recent_knowledge,
         "chosen_topic": chosen_topic,
         "title": title,
@@ -1498,32 +1547,30 @@ def generate_outline(
     raise ValueError(f"Failed to produce a valid entity-locked outline after 3 attempts: {last_errors}")
 
 
-CHAPTER_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director writing ONE compact chapter JSON object for Edge-TTS + FFmpeg documentary assembly (solemn late-night BBC/NatGeo documentary tone).
-CORE RETENTION, RECENT KNOWLEDGE & NICHE ISOLATION RULES (DO NOT SKIP ANY):
+CHAPTER_SYSTEM_INSTRUCTION = """You are an expert YouTube documentary storyteller and automated video pipeline director writing ONE compact chapter JSON object for human-sounding TTS + FFmpeg documentary assembly (gripping, calm late-night BBC/NatGeo tone).
+CORE RETENTION, STORYTELLING, RECENT KNOWLEDGE & NICHE ISOLATION RULES (DO NOT SKIP ANY):
 - NICHE ISOLATION (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Nature | Psychology | Earth | Animals | Mysteries]. One video = one niche = one central premise. NEVER blend or combine niches.
 - RECENT KNOWLEDGE & PROFESSIONAL EXPLANATION: Incorporate a concrete newer finding, modern measurement, or contemporary research consensus (never invent fake citations/dates) and explain cause -> effect calmly and professionally.
-- Lock onto the single chosen topic from first word to last — NEVER drift, ramble, or repeat points in circles.
-- Every single sentence must add NEW information tied directly to the topic — ZERO fluff, filler, or vague intros.
-- Use Curiosity Gap (Open Loops): tease a payoff early (e.g., "The third one is the most surprising" or "And the reason why happens at the very end").
+- STORYTELLING, ZERO FLUFF & TOPIC STABILITY: Feel like a captivating, irresistible story — straight to the point, zero unnecessary talk, zero rambling, zero off-topic drift.
+- COMPLETE EACH POINT: Finish this chapter's point completely on a decisive closing payoff sentence BEFORE introducing the transition bridge into the next point.
 - Change the visual or camera action every 3 to 5 seconds so every beat matches its exact spoken words.
 VOICE & PACING RULES (CRITICAL FOR HUMAN SOUND):
-- Default voice: "en-US-AndrewMultilingualNeural" (primary US baritone) at "+0%" rate and "+0Hz" pitch.
-- Write in short, punchy sentences (6 to 12 words max per sentence).
-- Never use long, complex sentences with multiple commas.
-- Use ellipses ("...") to force natural dramatic pauses before a big reveal (e.g., "In nineteen seventy-three... something went horribly wrong.").
+- Write in short, natural, captivating spoken sentences (6 to 14 words per sentence).
+- Never use long, tangled sentences with multiple commas.
+- Use ellipses ("...") sparingly to force natural dramatic pauses before a big reveal.
 - Use periods instead of commas for crisp breath breaks between ideas.
-- Spell out numbers and symbols phonetically when helpful so Edge-TTS reads them smoothly.
-- Tie every beat's visual query directly to its spoken `anchor_phrase`. Prefer `"media_type": "video"` (Pixabay/Coverr B-roll) for action, scenes, weather, people, machines, and places; use `"media_type": "image"` (Wikimedia Commons) for exact diagrams, maps, charts, or historical objects. Clean Edge-TTS sentences only (no brackets or stage cues).
-- For every beat include `"on_screen_visual"` (for Beat 1 of the chapter, start with `"BOLD NUMBER X pops up alone on screen FIRST — then cut to: ..."` followed by the exact image/video clip needed), `"on_screen_text"` (2–4 bold words), `"music_cue"` (subtle cue), `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], and `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "chapter_boom", "none"].
+- Spell out tricky numbers and symbols phonetically when helpful so TTS reads them naturally.
+- Tie every beat's visual query directly to its spoken `anchor_phrase`. Prefer `"media_type": "video"` (Pixabay/Coverr B-roll) for action, scenes, weather, people, machines, and places; use `"media_type": "image"` (Wikimedia Commons) for exact diagrams, maps, charts, or historical objects. Clean spoken sentences only (no brackets or stage cues).
+- For every beat include `"on_screen_visual"` (ONLY prefix Beat 1 with `"BOLD NUMBER X pops up alone on screen FIRST — then cut to: ..."` when the prompt specifies `LISTICLE` / `is_numbered: true`), `"on_screen_text"` (2–4 bold words), `"music_cue"` (subtle cue), `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], and `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "chapter_boom", "none"].
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
-  "open_loop_bridge": "Short teasing transition line to the next chapter.",
+  "open_loop_bridge": "Clean closing transition line to the next chapter or act.",
   "beats": [
     {
-      "narration": "Number one. The first place is Blood Falls in Antarctica.",
-      "anchor_phrase": "Blood Falls",
-      "on_screen_visual": "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to archival expedition map of Taylor Glacier in Antarctica.",
-      "on_screen_text": "NUMBER 1: BLOOD FALLS",
+      "narration": "Beneath Taylor Glacier, oxygen-free saltwater has stayed sealed for millennia.",
+      "anchor_phrase": "Taylor Glacier",
+      "on_screen_visual": "Archival expedition photograph of Taylor Glacier in Antarctica with crimson brine staining the white ice face.",
+      "on_screen_text": "SEALED BENEATH ICE",
       "music_cue": "steady solemn bed",
       "media_type": "image",
       "visual_source": "stock",
@@ -1627,6 +1674,7 @@ def _generate_script_by_chapter(
 
     chapters: list[dict[str, Any]] = []
     all_beats: list[dict[str, Any]] = []
+    is_numbered_run = is_listicle_topic(topic_or_niche)
     for idx, entry in enumerate(outline):
         eid = int(entry.get("id") or idx + 1)
         pname = entry["proper_name"]
@@ -1635,17 +1683,23 @@ def _generate_script_by_chapter(
         target_w = int(entry.get("target_words") or 180)
         ord_w = ordinal_word(eid)
         num_w = number_word(eid)
+        numbering_rule = (
+            f"NUMBERING RULE (LISTICLE): Beat 1 MUST open by clearly announcing this is entry number {num_w} / the {ord_w} item (e.g., 'Number {num_w}. Next, we move to {pname}.'). Finish the previous point completely before transitioning."
+            if is_numbered_run
+            else f"STORY FLOW RULE (NON-LISTICLE): Do NOT say 'Number {num_w}' or use `#1` / `#2` labels. Continue the single cohesive story straight into {pname} with a natural narrative transition."
+        )
         ch_prompt = (
             f"Write Chapter {eid} ({entry['chapter_label']}) for documentary '{topic_or_niche}'.\n"
             f"{niche_lock}\n"
+            f"{STORYTELLING_NO_FLUFF_RULES}\n"
             f"Entity: {pname} ({region}, {entry['coordinates_or_context']}).\n"
             f"Core factual subject: {entry.get('core_hazard_or_subject') or pname}.\n"
-            f"NUMBERING RULE (MANDATORY): Beat 1 MUST open by clearly announcing this is entry number {num_w} / the {ord_w} place or item (e.g., 'Number {num_w}. The {ord_w} place is {pname}.').\n"
+            f"{numbering_rule}\n"
             f"Target: {target_w} spoken words across 18-24 fast 2-4.5s visual beats (5-10 words each, NO paragraph-long holds).\n"
             f"Include `anchor_phrase` (exact spoken words), `media_type` ('video' for Pixabay B-roll, 'image' for Wikimedia maps/diagrams/history), and `sfx_event` ONLY on chapter start or dramatic reveal.\n"
-            f"STRICT: Mention '{pname}' explicitly multiple times. Clean Edge-TTS sentences only (no brackets or stage cues). "
+            f"STRICT: Mention '{pname}' explicitly multiple times. Clean spoken narration only (no brackets or stage cues). "
             "NEVER write 'this Brazilian rock', 'a Scottish island', 'the island', 'this island', 'that island', or 'that place'.\n"
-            f"End with an open_loop_bridge teasing {next_hint}.\n"
+            f"Finish this point COMPLETELY on a crisp payoff line before ending with an open_loop_bridge teasing {next_hint}.\n"
             "Return valid JSON ONLY."
         )
         ch_obj: dict[str, Any] = {}
@@ -2166,29 +2220,36 @@ def generate_script(
     target_words = max(outline_total_words + 60, max(850, min(1400, target_minutes * 130)))
     target_beats = max(len(outline) * 18, min(115, int(round(target_minutes * 18))))
 
+    is_numbered_topic = is_listicle_topic(topic_or_niche, expected_count=expected_count)
+    numbering_edit_rule = (
+        f"- THIS IS A LISTICLE/COUNTDOWN (`is_numbered: true`): Output EXACTLY {len(outline)} entries in `chapters` matching outline ids 1..{len(outline)} with ascending `chapter_label` (`#1`, `#2`, ..., `#{len(outline)}`). Beat 1 of every chapter MUST explicitly announce the transition (e.g., 'Number one. First up is ...', 'Number two. Next, we move to ...') AND set `on_screen_visual` starting with 'BOLD NUMBER X pops up alone on screen FIRST — then cut to: ...'. Finish each previous point completely before transitioning to the next!\n"
+        if is_numbered_topic
+        else f"- THIS IS A SINGLE-STORY DOCUMENTARY (`is_numbered: false`): Do NOT force 'Number 1, Number 2' prefixes, `#1` labels, or bold solo number cards! Write {len(outline)} cohesive story acts that pull the viewer forward like an irresistible documentary film, finishing each thought cleanly before transitioning.\n"
+    )
     outline_json_str = json.dumps(outline, indent=2, ensure_ascii=False)
     base_prompt = (
         f"Topic / Niche Input: {topic_or_niche}\n"
         f"{niche_lock}\n"
         f"{RECENT_KNOWLEDGE_PROFESSIONAL_RULES}\n"
+        f"{STORYTELLING_NO_FLUFF_RULES}\n"
         f"LOCKED OUTLINE ({len(outline)} entries — MUST match count exactly and use every `proper_name` explicitly):\n"
         f"{outline_json_str}\n\n"
         f"Target duration: {target_minutes} minutes (~{target_words} spoken words across 3-4 `hook_beats` + ~{target_beats} fast 2-4.5 second `beats`, ~5-10 spoken words per beat).\n"
         f"{LONG_SCRIPT_STRUCTURE_RULES}\n"
         "CRITICAL EDITING RULES:\n"
-        f"- Output EXACTLY {len(outline)} entries in `chapters` matching outline ids 1..{len(outline)} with ascending `chapter_label` (`#1`, `#2`, ..., `#{len(outline)}`).\n"
-        "- Beat 1 of `hook_beats` MUST call out the Clickable Title FIRST before asking the compelling Curiosity Gap question (it displays boldly front-center on screen from 0:00).\n"
-        "- Beat 1 of every chapter MUST explicitly announce the number/ordinal transition (e.g., 'Number one. The first place is ...') AND set `on_screen_visual` starting with 'BOLD NUMBER X pops up alone on screen FIRST — then cut to: ...'.\n"
+        f"- Set `\"is_numbered\": {'true' if is_numbered_topic else 'false'}` explicitly in the top-level JSON.\n"
+        f"{numbering_edit_rule}"
+        "- Beat 1 of `hook_beats` (`chapter_number: 0`, NEVER `1`!) MUST call out the Clickable Title FIRST before launching straight into a captivating, zero-fluff Curiosity Gap hook (it displays boldly front-center on screen from 0:00).\n"
         "- Never hold one visual for an entire paragraph: break every narration segment into short 2-4.5s visual beats (5-10 spoken words each; 18-24 beats per chapter).\n"
         "- Include `anchor_phrase`, `on_screen_visual`, `on_screen_text`, and `music_cue` on EVERY beat.\n"
         "- Prefer `\"media_type\": \"video\"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places.\n"
         "- Use `\"media_type\": \"image\"` (Wikimedia Commons + Ken Burns) ONLY for exact diagrams, maps, charts, documents, or historical objects.\n"
         "- Consistent episode-wide `music_mood` from [\"mysterious\", \"solemn\", \"eerie_arctic\", \"tense_disaster\"]; subtle `sfx_event` (`\"chapter_boom\"`, `\"whoosh\"`, `\"riser\"`, `\"boom\"`) ONLY on transitions or dramatic beats (`\"none\"` elsewhere).\n"
-        "- Clean Edge-TTS narration ONLY: natural spoken sentences with NO brackets, parentheses, asterisks, or stage cues.\n"
+        "- Clean spoken narration ONLY: natural human storytelling sentences with NO brackets, parentheses, asterisks, filler talk, or stage cues.\n"
         "- Mention the exact `proper_name` inside its own chapter's narration. NEVER write generic placeholders like 'this Brazilian rock', 'a Scottish island', 'the island', or 'that place'.\n"
         "- Every chapter title MUST contain or match its `proper_name` and real factual subject.\n"
         "- Hybrid stock/AI: use `visual_source: \"stock\"` for filmable scenes (`stock_queries`, `must_include_any`, `reject_if_any`, empty `ai_prompt`) and reserve `visual_source: \"ai\"` strictly for 3-6 unfilmable key moments.\n"
-        "- Every chapter must end with a natural open-loop bridge into the next chapter, closing on a crisp takeaway (`ending_takeaway`), comment prompt (`comment_prompt`), and 3-5 exact `hashtags`.\n"
+        "- Every chapter must finish its point COMPLETELY on a crisp payoff line before bridging cleanly into the next chapter, closing on a crisp takeaway (`ending_takeaway`), comment prompt (`comment_prompt`), and 3-5 exact `hashtags`.\n"
         f"Do NOT repeat or overlap with these previously published titles:\n{past_titles_list}\n"
         "Return ONLY valid, complete JSON with NO markdown fences and NO trailing commas."
     )

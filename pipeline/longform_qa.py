@@ -533,6 +533,38 @@ def extract_listicle_count(topic: str) -> int | None:
     return None
 
 
+_LISTICLE_CUE_RE = re.compile(
+    r"\b(?:top\s+\d+|\d+\s+(?:most|best|worst|deadliest|strangest|scariest|weirdest|biggest|largest|"
+    r"smallest|oldest|newest|hidden|secret|unexplained|mysterious|dangerous|beautiful|amazing|incredible|"
+    r"fascinating|terrifying|real|true|rare|forgotten|ancient|modern|ways|reasons|facts|places|animals|"
+    r"creatures|species|mysteries|secrets|discoveries|phenomena|traps|mistakes|habits|signs|tricks|"
+    r"laws|rules|events|disasters|cities|islands|lakes|rivers|mountains|forests|deserts|volcanoes|"
+    r"oceans|caves|ruins|monuments|wonders|sites|spots|locations|destinations|things|objects|signals|"
+    r"cases|theories|experiments|biases|effects|powers|adaptations))\b",
+    flags=re.IGNORECASE,
+)
+
+
+def is_listicle_topic(topic: str, expected_count: int | None = None, explicit_flag: bool | None = None) -> bool:
+    """Return True ONLY when a video genuinely calls for numbered countdown items (#1, #2, ..., #N).
+
+    Single-subject documentaries, stories, mysteries, and science explainers return False
+    so they flow as a seamless narrative without forced 'Number 1' cards.
+    """
+    if explicit_flag is not None:
+        return bool(explicit_flag)
+    if expected_count is not None and int(expected_count) >= 2:
+        return True
+    text = str(topic or "").strip()
+    if not text:
+        return False
+    if extract_listicle_count(text) is not None:
+        return True
+    if _LISTICLE_CUE_RE.search(text):
+        return True
+    return False
+
+
 def _fold_ascii(text: str) -> str:
     nfkd = unicodedata.normalize("NFKD", str(text or ""))
     return nfkd.encode("ascii", "ignore").decode("ascii")
