@@ -59,19 +59,46 @@ jobs:
         with:
           node-version: "20"
 
-      - name: Install FFmpeg and fonts
+      - name: Install FFmpeg, espeak-ng, and fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg fonts-noto-core fonts-liberation
+          sudo apt-get install -y --no-install-recommends ffmpeg espeak-ng fonts-noto-core fonts-liberation
+
+      - name: Cache Kokoro-ONNX voice model
+        uses: actions/cache@v4
+        with:
+          path: models/kokoro
+          key: kokoro-onnx-v1.0
 
       - name: Install Python dependencies
         run: |
           python3 -m pip install --upgrade pip
           pip install -r pipeline/requirements.txt
 
+      - name: Ensure Kokoro-ONNX models exist in models/kokoro
+        env:
+          KOKORO_MODEL_DIR: "models/kokoro"
+        run: |
+          mkdir -p models/kokoro
+          if [ ! -s models/kokoro/kokoro-v1.0.onnx ] || [ ! -s models/kokoro/voices-v1.0.bin ]; then
+            python3 - <<'PY'
+            import sys
+            sys.path.insert(0, "pipeline")
+            from kokoro_tts import ensure_kokoro_models
+            m, v = ensure_kokoro_models(allow_download=True)
+            print(f"Downloaded Kokoro-ONNX models: {m} ({m.stat().st_size} bytes), {v} ({v.stat().st_size} bytes)")
+            PY
+          else
+            ls -lh models/kokoro/kokoro-v1.0.onnx models/kokoro/voices-v1.0.bin
+            echo "Kokoro-ONNX models restored from cache."
+          fi
+
       - name: Generate manifest.json, fetch matched videos/images/AI visuals, voiceover, music, and SFX
         env:
           PYTHONUNBUFFERED: "1"
+          KOKORO_MODEL_DIR: "models/kokoro"
+          KOKORO_VOICE: "am_michael"
+          KOKORO_SPEED: "1.03"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

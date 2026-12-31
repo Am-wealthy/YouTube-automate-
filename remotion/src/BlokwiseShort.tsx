@@ -41,7 +41,9 @@ const DEFAULT_STYLE: Required<ShortVisualStyle> = {
 
 const VOICE_VOLUME = 1.0;
 const SOURCE_VIDEO_VOLUME = 0.16;
-const MUSIC_BASE_VOLUME = 0.02;
+const MUSIC_BASE_VOLUME = 0.063; // -24 dB target (inside -22 dB to -26 dB)
+const MUSIC_DUCK_VOLUME = 0.056; // -25 dB gently ducked during active speech
+const MUSIC_PAUSE_VOLUME = 0.075; // -22.5 dB subtle swell during inter-beat pauses
 const MUSIC_FADE_OUT_SEC = 2.0;
 const SFX_VOLUME = 0.18;
 const ACCENT_YELLOW = '#facc15';
@@ -996,12 +998,26 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
           loop
           volume={(f) => {
             if (durationInFrames <= 1) return MUSIC_BASE_VOLUME;
-            return interpolate(
+            const fadeGain = interpolate(
               f,
               [fadeStartFrame, Math.max(fadeStartFrame + 1, durationInFrames - 1)],
-              [MUSIC_BASE_VOLUME, 0],
+              [1, 0],
               {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'},
             );
+            // Gently duck under active spoken beats (-25 dB) and swell slightly in inter-beat pauses (-22.5 dB)
+            let isInBeatPause = false;
+            for (let i = 0; i < sequencedBeats.length; i++) {
+              const sb = sequencedBeats[i];
+              const beatEnd = sb.from + sb.durationFrames;
+              const isLast = i === sequencedBeats.length - 1;
+              const pauseFrames = isLast ? 18 : 10;
+              if (f >= beatEnd - pauseFrames && f < beatEnd) {
+                isInBeatPause = true;
+                break;
+              }
+            }
+            const targetVol = isInBeatPause ? MUSIC_PAUSE_VOLUME : MUSIC_DUCK_VOLUME;
+            return targetVol * fadeGain;
           }}
         />
       ) : null}

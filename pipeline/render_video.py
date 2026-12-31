@@ -96,9 +96,17 @@ from edge_tts_director import (  # noqa: E402
     verify_final_audio_sync,
 )
 from kokoro_tts import (  # noqa: E402
+    DEFAULT_BGM_VOLUME_LINEAR,
     DEFAULT_KOKORO_SPEED,
     DEFAULT_KOKORO_VOICE,
+    NORMAL_BEAT_PAUSE_SEC,
+    REVEAL_BEAT_PAUSE_SEC,
+    STUDIO_VOCAL_CHAIN_FILTER,
+    compute_beat_pause_sec,
     is_kokoro_installed,
+    resolve_kokoro_speed,
+    resolve_kokoro_voice,
+    synthesize_kokoro_beat,
     synthesize_kokoro_voiceover,
 )
 
@@ -141,17 +149,17 @@ BT709_COLOR_TAGS: tuple[str, ...] = (
     "-color_trc", "bt709",
 )
 TARGET_LOUDNORM_FILTER = DIRECTOR_TARGET_LOUDNORM_FILTER
-BGM_DEFAULT_VOLUME = AMBIENT_BED_VOLUME
+BGM_DEFAULT_VOLUME = DEFAULT_BGM_VOLUME_LINEAR  # -24 dB (0.0631), inside requested -22 dB to -26 dB
 BGM_HISTORY_FILE = Path(__file__).resolve().parent.parent / "data" / "used_music.json"
 BGM_HISTORY_MAX = 25
 
-# Natural documentary voice & audio mastering defaults (Saved Voiceover Procedure)
-DEFAULT_DOC_VOICE = PRIMARY_VOICE
+# Natural documentary voice & audio mastering defaults (Kokoro-ONNX primary)
+DEFAULT_DOC_VOICE = DEFAULT_KOKORO_VOICE
 DOC_VOICE_OPTIONS: tuple[str, ...] = VOICE_FALLBACK_CHAIN
 EDGE_TTS_RATE = DEFAULT_TTS_RATE
 EDGE_TTS_PITCH = DEFAULT_TTS_PITCH
-SENTENCE_PAUSE_SEC = 0.22
-CHAPTER_PAUSE_SEC = 0.85
+SENTENCE_PAUSE_SEC = NORMAL_BEAT_PAUSE_SEC   # 200 ms normal beat transition
+CHAPTER_PAUSE_SEC = REVEAL_BEAT_PAUSE_SEC    # 350 ms before a major reveal / new chapter
 BGM_FADE_IN_SEC = 2.5
 BGM_FADE_OUT_SEC = 3.5
 DEFAULT_BGM_FALLBACK_FILE = "dark_ambient.mp3"
@@ -2317,52 +2325,75 @@ async def synthesize_voiceover_with_cues(
     pitch: str = EDGE_TTS_PITCH,
     sentence_pause_sec: float = SENTENCE_PAUSE_SEC,
     leading_silence_sec: float = 0.0,
+    caption_text: str = "",
+    beat_label: str = "",
 ) -> list[tuple[float, float, str]]:
-    """Generate human-sounding Long-form voiceover via Kokoro-ONNX + FFmpeg silenceremove (primary),
-    falling back gracefully to Edge-TTS (with silenceremove) and gTTS if Kokoro is unavailable.
+    """Generate human-sounding Long-form voiceover per FULL beat via Kokoro-ONNX + FFmpeg silenceremove.
+
+    `edge-tts` is removed from the primary path so the pipeline never silently falls back to flat robotic
+    output. Legacy Edge-TTS/gTTS fallback is only used when `ALLOW_LEGACY_EDGE_TTS=1` is explicitly set.
     """
     global _edge_tts_circuit_open, _edge_tts_consecutive_failures, _edge_tts_working_voice
     global _kokoro_disabled_for_run, _kokoro_active_voice
 
-    sentences = split_narration_sentences(text)
-    if not sentences:
+    spoken_text = str(text or "").strip()
+    display_text = str(caption_text or spoken_text).strip()
+    if not spoken_text:
         raise ValueError("Cannot synthesize empty narration text.")
 
+    allow_legacy_edge = os.getenv("ALLOW_LEGACY_EDGE_TTS", "").strip() == "1"
     tts_engine = os.getenv("LONG_TTS_ENGINE", "kokoro").strip().lower()
-    if tts_engine in ("kokoro", "kokoro-onnx", "auto") and not _kokoro_disabled_for_run:
+    if tts_engine not in ("legacy-edge", "edge-tts") and not _kokoro_disabled_for_run:
+        kokoro_voice = resolve_kokoro_voice(voice)
+        kokoro_speed = resolve_kokoro_speed(None)
         if is_kokoro_installed():
             try:
-                kokoro_voice = os.getenv("KOKORO_VOICE", "").strip() or DEFAULT_KOKORO_VOICE
-                try:
-                    kokoro_speed = float(os.getenv("KOKORO_SPEED", "").strip() or DEFAULT_KOKORO_SPEED)
-                except ValueError:
-                    kokoro_speed = DEFAULT_KOKORO_SPEED
                 loop = asyncio.get_running_loop()
-                cues_k, used_k = await loop.run_in_executor(
+                meta = await loop.run_in_executor(
                     None,
-                    lambda: synthesize_kokoro_voiceover(
-                        sentences=sentences,
+                    lambda: synthesize_kokoro_beat(
+                        tts_text=spoken_text,
+                        caption_text=display_text,
                         out_mp3=out_mp3,
                         voice=kokoro_voice,
                         speed=kokoro_speed,
-                        sentence_pause_sec=sentence_pause_sec,
                         leading_silence_sec=leading_silence_sec,
+                        apply_vocal_chain=False,
                         allow_download=True,
+                        log_fn=log,
+                        beat_label=beat_label,
                     ),
                 )
-                healthy_k, reason_k = _check_voice_audio_health(out_mp3, text, leading_silence_sec=leading_silence_sec)
+                healthy_k, reason_k = _check_voice_audio_health(out_mp3, display_text, leading_silence_sec=leading_silence_sec)
                 if healthy_k:
-                    _kokoro_active_voice = f"kokoro:{used_k}"
+                    _kokoro_active_voice = f"kokoro:{meta['voice']}@{meta['speed']:.2f}"
                     verified_dur = probe_duration(out_mp3)
-                    return clamp_caption_cues(cues_k, verified_dur)
+                    return clamp_caption_cues(meta["cues"], verified_dur)
                 out_mp3.unlink(missing_ok=True)
-                log(f"  [TTS] Kokoro-ONNX health check warning ({reason_k}); falling back to Edge-TTS...")
+                raise RuntimeError(f"Kokoro-ONNX health check failed: {reason_k}")
             except Exception as exc:
+                if not allow_legacy_edge:
+                    raise RuntimeError(
+                        f"Kokoro-ONNX synthesis failed (edge-tts disabled from primary path): {exc}"
+                    ) from exc
                 _kokoro_disabled_for_run = True
-                log(f"  [TTS] Kokoro-ONNX unavailable for this run ({str(exc)[:180]}); falling back to Edge-TTS...")
+                log(f"  [TTS] ALLOW_LEGACY_EDGE_TTS=1 enabled; falling back after Kokoro error ({str(exc)[:180]})...")
         else:
+            if not allow_legacy_edge:
+                raise RuntimeError(
+                    "kokoro-onnx or soundfile is not installed (edge-tts disabled from primary path). "
+                    "Install pipeline/requirements.txt or set ALLOW_LEGACY_EDGE_TTS=1 explicitly."
+                )
             _kokoro_disabled_for_run = True
-            log("  [TTS] kokoro-onnx not installed in environment; falling back to Edge-TTS + silenceremove...")
+            log("  [TTS] ALLOW_LEGACY_EDGE_TTS=1 enabled; kokoro-onnx missing, falling back to legacy Edge-TTS...")
+    elif not allow_legacy_edge:
+        raise RuntimeError(
+            "Kokoro-ONNX is required (edge-tts disabled from primary path). Set ALLOW_LEGACY_EDGE_TTS=1 to opt into legacy fallback."
+        )
+
+    sentences = split_narration_sentences(spoken_text)
+    if not sentences:
+        raise ValueError("Cannot synthesize empty narration text.")
 
     last_err: Exception | None = None
     if not _edge_tts_circuit_open:
@@ -4507,19 +4538,15 @@ def finalize_with_subtitles_and_ducked_bgm(
         mix_labels: list[str] = []
 
         if use_bgm and bgm_idx is not None:
-            # 1) Pre-level narration cleanly at 48kHz stereo, explicit volume=1.0
+            # 1) Apply the exact studio vocal chain to the voice track at 48kHz stereo, explicit volume=1.0
             vo_chain = (
                 f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
-                "highpass=f=80,lowpass=f=12000,"
-                "equalizer=f=180:width_type=o:w=1.2:g=1.4,"
-                "equalizer=f=3200:width_type=o:w=1.5:g=2.2,"
-                "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
-                f"{TARGET_LOUDNORM_FILTER},"
+                f"{STUDIO_VOCAL_CHAIN_FILTER},"
                 "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
                 "volume=1.0,"
                 "asplit=2[vo_main][vo_sc]"
             )
-            # 2) Loop subtle ambient bed softly underneath at default volume=0.02 (cuts at voice end via amix duration=first)
+            # 2) Loop subtle ambient bed underneath at -24 dB default (0.063, inside -22 dB to -26 dB)
             safe_bgm_vol = max(0.0, min(0.50, float(bgm_volume)))
             bgm_chain = (
                 f"[{bgm_idx}:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
@@ -4531,7 +4558,7 @@ def finalize_with_subtitles_and_ducked_bgm(
                 f"volume={safe_bgm_vol:.3f},"
                 f"afade=t=in:st=0:d={BGM_FADE_IN_SEC:.1f},afade=t=out:st={fade_out_start:.2f}:d={BGM_FADE_OUT_SEC:.1f}[bgm]"
             )
-            # 3) Smooth, musical sidechain ducking keyed off the pre-leveled narrator
+            # 3) Smooth, musical sidechain ducking keyed off the studio-mastered narrator
             duck_chain = (
                 "[bgm][vo_sc]sidechaincompress=threshold=0.04:ratio=2.2:attack=35:release=600:knee=4:makeup=1[bgm_duck]"
             )
@@ -4540,9 +4567,7 @@ def finalize_with_subtitles_and_ducked_bgm(
         else:
             a_parts.append(
                 f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
-                "highpass=f=80,lowpass=f=12000,"
-                "acompressor=threshold=-20dB:ratio=3:attack=8:release=120:makeup=2,"
-                f"{TARGET_LOUDNORM_FILTER},"
+                f"{STUDIO_VOCAL_CHAIN_FILTER},"
                 "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
                 "volume=1.0[vo_main]"
             )
@@ -4954,40 +4979,48 @@ def main() -> int:
     )
 
     try:
-        # Pre-synthesize all narration voiceovers concurrently (Kokoro-ONNX + silenceremove primary)
-        tts_jobs: list[tuple[int, str, float, Path]] = []
+        # Pre-synthesize all full-beat narration voiceovers concurrently (Kokoro-ONNX + silenceremove)
+        tts_jobs: list[tuple[int, str, str, float, Path]] = []
         _pre_seen_ch: set[int] = set()
         for idx, sc in enumerate(scenes, start=1):
-            narr = str(sc.get("narration") or "").strip()
-            if not narr:
+            caption_txt = str(sc.get("caption_text") or sc.get("narration") or "").strip()
+            tts_txt = str(sc.get("tts_text") or caption_txt).strip()
+            if not caption_txt:
                 continue
             ch_n = _scene_chapter_number(sc, default=0 if idx == 1 else 1)
             is_new_ch = ch_n not in _pre_seen_ch
             _pre_seen_ch.add(ch_n)
-            lead_p = CHAPTER_PAUSE_SEC if (is_new_ch and ch_n >= 1 and len(tts_jobs) > 0) else 0.0
-            tts_jobs.append((idx, narr, lead_p, ensure_confined(work_dir / f"vo_{idx:03d}.mp3", out_dir)))
+            is_reveal = (is_new_ch and ch_n >= 1) or (str(sc.get("pattern_interrupt") or "").strip() == "brief_silence_before_reveal")
+            lead_p = compute_beat_pause_sec(is_reveal=is_reveal, default_pause=NORMAL_BEAT_PAUSE_SEC) if len(tts_jobs) > 0 else 0.0
+            tts_jobs.append((idx, tts_txt, caption_txt, lead_p, ensure_confined(work_dir / f"vo_{idx:03d}.mp3", out_dir)))
 
         pre_cues: dict[int, list[tuple[float, float, str]]] = {}
         if tts_jobs:
-            active_tts_label = os.getenv("LONG_TTS_ENGINE", "kokoro").strip().lower()
-            log(f"Pre-synthesizing {len(tts_jobs)} voiceover beats concurrently (engine={active_tts_label}, concurrency={TTS_CONCURRENCY}, voice={args.voice})...")
+            k_voice_cfg = resolve_kokoro_voice(args.voice)
+            k_speed_cfg = resolve_kokoro_speed(None)
+            log(
+                f"Pre-synthesizing {len(tts_jobs)} full-beat voiceovers concurrently "
+                f"(engine=kokoro-onnx, voice={k_voice_cfg}, speed={k_speed_cfg:.2f}, concurrency={TTS_CONCURRENCY})..."
+            )
             t_tts0 = datetime.now(timezone.utc)
 
             async def _batch_tts() -> dict[int, list[tuple[float, float, str]]]:
                 sem = asyncio.Semaphore(TTS_CONCURRENCY)
                 results: dict[int, list[tuple[float, float, str]]] = {}
 
-                async def _one(b_idx: int, b_narr: str, b_lead: float, b_path: Path) -> None:
+                async def _one(b_idx: int, b_tts: str, b_caption: str, b_lead: float, b_path: Path) -> None:
                     async with sem:
                         cues_out = await asyncio.wait_for(
                             synthesize_voiceover_with_cues(
-                                b_narr,
+                                b_tts,
                                 args.voice,
                                 b_path,
                                 rate=args.rate,
                                 pitch=args.pitch,
                                 sentence_pause_sec=SENTENCE_PAUSE_SEC,
                                 leading_silence_sec=b_lead,
+                                caption_text=b_caption,
+                                beat_label=f"Long Beat {b_idx}/{total}",
                             ),
                             timeout=120,
                         )
@@ -4998,10 +5031,11 @@ def main() -> int:
 
             pre_cues = asyncio.run(_batch_tts())
             tts_elapsed = (datetime.now(timezone.utc) - t_tts0).total_seconds()
-            log(f"Voiceover batch finished in {tts_elapsed:.1f}s ({len(pre_cues)}/{len(tts_jobs)} beats ready, voice={_kokoro_active_voice or _edge_tts_working_voice or args.voice}).")
+            log(f"Voiceover batch finished in {tts_elapsed:.1f}s ({len(pre_cues)}/{len(tts_jobs)} beats ready, voice={_kokoro_active_voice or k_voice_cfg}).")
 
         for idx, sc in enumerate(scenes, start=1):
-            narration = str(sc.get("narration") or "").strip()
+            narration = str(sc.get("caption_text") or sc.get("narration") or "").strip()
+            tts_text = str(sc.get("tts_text") or narration).strip()
             if not narration:
                 continue
             exact_q = str(sc.get("exact_query") or sc.get("broad_query") or title).strip()
@@ -5019,24 +5053,29 @@ def main() -> int:
             vo_path = ensure_confined(work_dir / f"vo_{idx:03d}.mp3", out_dir)
             seg_path = ensure_confined(work_dir / f"seg_{idx:03d}.mp4", out_dir)
 
-            leading_chapter_pause = CHAPTER_PAUSE_SEC if (is_new_chapter and ch_num >= 1 and len(rendered_files) > 0) else 0.0
+            is_reveal_sc = (is_new_chapter and ch_num >= 1) or (str(sc.get("pattern_interrupt") or "").strip() == "brief_silence_before_reveal")
+            leading_chapter_pause = compute_beat_pause_sec(is_reveal=is_reveal_sc, default_pause=NORMAL_BEAT_PAUSE_SEC) if len(rendered_files) > 0 else 0.0
             if idx in pre_cues and vo_path.is_file() and vo_path.stat().st_size > 256:
                 scene_cues = pre_cues[idx]
             else:
+                k_v = resolve_kokoro_voice(args.voice)
+                k_s = resolve_kokoro_speed(None)
                 log(
-                    f"[{idx}/{total}] Voiceover ({len(narration.split())} words, voice={_edge_tts_working_voice or args.voice}, "
-                    f"rate={args.rate}, pitch={args.pitch}, lead_pause={leading_chapter_pause:.1f}s)..."
+                    f"[{idx}/{total}] Voiceover ({len(narration.split())} words, voice=kokoro:{k_v}, "
+                    f"speed={k_s:.2f}, lead_pause={leading_chapter_pause*1000:.0f}ms)..."
                 )
                 scene_cues = asyncio.run(
                     asyncio.wait_for(
                         synthesize_voiceover_with_cues(
-                            narration,
+                            tts_text,
                             args.voice,
                             vo_path,
                             rate=args.rate,
                             pitch=args.pitch,
                             sentence_pause_sec=SENTENCE_PAUSE_SEC,
                             leading_silence_sec=leading_chapter_pause,
+                            caption_text=narration,
+                            beat_label=f"Long Beat {idx}/{total}",
                         ),
                         timeout=90,
                     )
@@ -5044,18 +5083,20 @@ def main() -> int:
             dur = probe_duration(vo_path)
             vo_ok, vo_reason = _check_voice_audio_health(vo_path, narration, leading_silence_sec=leading_chapter_pause)
             if not vo_ok:
-                log(f"[{idx}/{total}] Voiceover health warning ({vo_reason}); re-synthesizing with healthy fallback...")
+                log(f"[{idx}/{total}] Voiceover health warning ({vo_reason}); re-synthesizing beat...")
                 vo_path.unlink(missing_ok=True)
                 scene_cues = asyncio.run(
                     asyncio.wait_for(
                         synthesize_voiceover_with_cues(
-                            narration,
+                            tts_text,
                             args.voice,
                             vo_path,
                             rate=args.rate,
                             pitch=args.pitch,
                             sentence_pause_sec=SENTENCE_PAUSE_SEC,
                             leading_silence_sec=leading_chapter_pause,
+                            caption_text=narration,
+                            beat_label=f"Long Beat {idx}/{total} (retry)",
                         ),
                         timeout=90,
                     )

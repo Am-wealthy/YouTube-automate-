@@ -60,6 +60,7 @@ from edge_tts_director import (  # noqa: E402
     SHORT_VOICE as DIRECTOR_SHORT_VOICE,
     STORYTELLING_NO_FLUFF_RULES,
     TARGET_LOUDNORM_FILTER,
+    WRITE_FOR_EAR_RULES,
     build_short_json_output,
     build_voice_candidate_chain,
     call_groq_chat_completion,
@@ -83,6 +84,18 @@ from edge_tts_director import (  # noqa: E402
     synthesize_director_sfx_pack,
     verify_final_audio_sync,
 )
+from kokoro_tts import (  # noqa: E402
+    DEFAULT_KOKORO_SPEED,
+    DEFAULT_KOKORO_VOICE,
+    NORMAL_BEAT_PAUSE_SEC,
+    REVEAL_BEAT_PAUSE_SEC,
+    STUDIO_VOCAL_CHAIN_FILTER,
+    compute_beat_pause_sec,
+    is_kokoro_installed,
+    resolve_kokoro_speed,
+    resolve_kokoro_voice,
+    synthesize_kokoro_beat,
+)
 from short_topic_engine import (  # noqa: E402
     pick_unique_short_topic,
     record_short_topic,
@@ -104,8 +117,8 @@ MIN_TOTAL_SEC = 45.0
 MAX_TOTAL_SEC = 58.0
 MIN_BEATS = 4
 MAX_BEATS = 5
-DEFAULT_VOICE = PRIMARY_VOICE
-SHORT_VOICE = DIRECTOR_SHORT_VOICE
+DEFAULT_VOICE = DEFAULT_KOKORO_VOICE
+SHORT_VOICE = DEFAULT_KOKORO_VOICE
 BACKUP_VOICES = (
     "en-US-AndrewNeural",
     "en-US-BrianNeural",
@@ -339,7 +352,11 @@ def normalize_plan(
     if not isinstance(raw_beats, list) or not raw_beats:
         raise ValueError("Script output contained no beats.")
 
-    valid_raw_beats = [b for b in raw_beats if isinstance(b, dict) and format_human_tts_narration(clean_spoken_text(b.get("narration") or ""))]
+    valid_raw_beats = [
+        b for b in raw_beats
+        if isinstance(b, dict)
+        and format_human_tts_narration(clean_spoken_text(b.get("caption_text") or b.get("captionText") or b.get("narration") or ""))
+    ]
     if len(valid_raw_beats) > MAX_BEATS:
         # Keep Hook + middle arc beats + Payoff so we always preserve the full 5-beat narrative arc.
         valid_raw_beats = valid_raw_beats[: MAX_BEATS - 1] + [valid_raw_beats[-1]]
@@ -350,9 +367,12 @@ def normalize_plan(
     clean_title_display = clean_display_title(title)
 
     for idx, b in enumerate(valid_raw_beats, start=1):
-        narration = format_human_tts_narration(clean_spoken_text(b.get("narration") or ""))
+        raw_caption = b.get("caption_text") or b.get("captionText") or b.get("narration") or ""
+        narration = format_human_tts_narration(clean_spoken_text(raw_caption))
         if not narration:
             continue
+        raw_tts = b.get("tts_text") or b.get("ttsText") or raw_caption
+        tts_text = format_human_tts_narration(clean_spoken_text(raw_tts)) or narration
 
         raw_stage = str(b.get("stage") or b.get("badgeLabel") or b.get("badge_label") or "").strip()
         stage = normalize_short_stage(raw_stage, idx, total_beats)
@@ -363,10 +383,15 @@ def normalize_plan(
             stripped = strip_robotic_number_lead(narration)
             if stripped:
                 narration = stripped
+            stripped_tts = strip_robotic_number_lead(tts_text)
+            if stripped_tts:
+                tts_text = stripped_tts
 
         # Beat 1 preserves the Opening Title Card callout while keeping required_entity front and center.
         if idx == 1 and clean_title_display:
             narration = ensure_hook_calls_out_title(narration, title)
+            tts_text = ensure_hook_calls_out_title(tts_text, title)
+        caption_text = narration
 
         on_screen_caption = clean_spoken_text(
             b.get("on_screen_caption") or b.get("onScreenText") or b.get("on_screen_text") or ""
@@ -473,6 +498,8 @@ def normalize_plan(
             "stageTitle": stage_title,
             "anchorPhrase": anchor,
             "narration": narration,
+            "caption_text": caption_text,
+            "tts_text": tts_text,
             "onScreenVisual": on_screen_visual,
             "onScreenText": on_screen_caption,
             "on_screen_caption": on_screen_caption,
@@ -516,11 +543,19 @@ def normalize_plan(
                 break
 
     ending_takeaway = clean_spoken_text(raw_data.get("ending_takeaway") or raw_data.get("endingTakeaway") or "")[:180]
-    beats[-1]["narration"] = ensure_complete_payoff_ending(
+    updated_payoff = ensure_complete_payoff_ending(
         beats[-1]["narration"],
         hook_narration=beats[0]["narration"],
         takeaway=ending_takeaway,
     )
+    if updated_payoff != beats[-1]["narration"]:
+        beats[-1]["narration"] = updated_payoff
+        beats[-1]["caption_text"] = updated_payoff
+        beats[-1]["tts_text"] = ensure_complete_payoff_ending(
+            beats[-1].get("tts_text") or updated_payoff,
+            hook_narration=beats[0].get("tts_text") or beats[0]["narration"],
+            takeaway=ending_takeaway,
+        )
     if beats[-1]["anchorPhrase"].lower() not in beats[-1]["narration"].lower():
         tail_words = beats[-1]["narration"].split()
         beats[-1]["anchorPhrase"] = " ".join(tail_words[: min(3, len(tail_words))])
@@ -607,6 +642,8 @@ Produce a cohesive 45–60 second vertical documentary script that builds real a
 
 {HUMAN_PACING_RULES}
 
+{WRITE_FOR_EAR_RULES}
+
 {CORE_RETENTION_RULES}
 
 {SHORT_SCRIPT_STRUCTURE_RULES}
@@ -623,7 +660,7 @@ STRICT RULES:
 4. Domain & Entity Lock (Anti-Drift): declare top-level "domain" (e.g. "{prompt_domain}"), "required_entity" (exact subject name), and "forbidden_domains" (e.g. {json.dumps(prompt_forbidden)}).
 5. Strict Media Queries: EVERY beat's "visual_query" MUST explicitly include required_entity + the concrete physical action shown in that beat. NEVER output generic nouns alone.
 6. Every beat MUST include "stage", "narration", "on_screen_caption" (2–5 punchy words), "visual_query", "fallback_visual" (clean subject-accurate backup description), "matchCheck" (one short sentence proving visual matches narration), and "min_duration_sec" (>= 8).
-7. Optional visual direction fields per beat: "stageTitle" (2–4 uppercase words), "mediaPreference" ("video" | "image" | "ai"), "aiPrompt", "cameraMotion", "overlay", "sfx", "flowPrompt", "statusStamp", "musicCue".
+7. Optional per-beat voice & direction fields: "caption_text" (exact subtitle spelling), "tts_text" (phonetic respelling only when a proper noun, foreign name, or technical term is tricky for Kokoro-ONNX), "stageTitle" (2–4 uppercase words), "mediaPreference" ("video" | "image" | "ai"), "aiPrompt", "cameraMotion", "overlay", "sfx", "flowPrompt", "statusStamp", "musicCue".
 8. Also include "hashtags" (3–5 specific hashtags), "ending_takeaway" (1-sentence payoff), "comment_prompt" (1 simple question), and "thumbnail_idea".
 
 EXACT JSON SCHEMA:
@@ -1100,8 +1137,14 @@ def synthesize_beats_voiceover(
     skip_tts: bool = False,
     rate: str = DEFAULT_TTS_RATE,
     pitch: str = DEFAULT_TTS_PITCH,
+    speed: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Synthesize per-beat narration at +0%/+0Hz with 3 retries/voice, max-22-word guard, -48 dB gate, and clamped captions."""
+    """Synthesize per-FULL-beat narration via Kokoro-ONNX + FFmpeg silenceremove + studio vocal chain.
+
+    Controlled pauses between beats: 200 ms normal transitions, 350 ms before major reveals (tradeoff/payoff).
+    `edge-tts` is removed from the primary path so the pipeline never silently falls back to robotic output
+    unless `ALLOW_LEGACY_EDGE_TTS=1` is explicitly set.
+    """
     voice_out.parent.mkdir(parents=True, exist_ok=True)
     if skip_tts:
         total = sum(float(b["durationSec"]) for b in beats)
@@ -1123,69 +1166,112 @@ def synthesize_beats_voiceover(
         )
         return beats
 
+    allow_legacy_edge = os.getenv("ALLOW_LEGACY_EDGE_TTS", "").strip() == "1"
+    kokoro_voice = resolve_kokoro_voice(voice)
+    kokoro_speed = resolve_kokoro_speed(speed)
+
     with tempfile.TemporaryDirectory() as td:
         tmp_dir = Path(td)
         part_files: list[Path] = []
         raw_spoken_durs: list[float] = []
+        beat_pauses: list[float] = []
         raw_durs: list[float] = []
         beat_words: list[list[dict[str, Any]]] = []
-        voice_chain = build_voice_candidate_chain(voice or SHORT_VOICE)
-        active_voice = voice_chain[0]
-        bad_voices: set[str] = set()
-        inter_beat_pad = 0.08
+        active_voice = kokoro_voice
+        used_engine = "kokoro-onnx"
 
-        for b in beats:
+        for idx_b, b in enumerate(beats):
             part_mp3 = tmp_dir / f"beat_{int(b['id']):02d}.mp3"
-            synthesized = False
+            caption_txt = str(b.get("caption_text") or b.get("narration") or "").strip()
+            tts_txt = str(b.get("tts_text") or caption_txt).strip()
+            stage_name = str(b.get("stage") or "").strip().lower()
+            is_reveal_beat = stage_name in ("tradeoff", "payoff") and idx_b > 0
+            # Trailing tight pause after each beat (0ms after final beat)
+            if idx_b < len(beats) - 1:
+                next_stage = str(beats[idx_b + 1].get("stage") or "").strip().lower()
+                next_is_reveal = next_stage in ("tradeoff", "payoff")
+                pause_after = compute_beat_pause_sec(is_reveal=next_is_reveal, default_pause=NORMAL_BEAT_PAUSE_SEC)
+            else:
+                pause_after = 0.0
+
             words_for_beat: list[dict[str, Any]] = []
-            cand_order = [active_voice, *[v for v in voice_chain if v != active_voice]]
-            narr_words_count = len(re.findall(r"[A-Za-z0-9']+", str(b.get("narration") or "")))
-            for cand_v in cand_order:
-                if cand_v in bad_voices:
-                    continue
-                for attempt in range(1, 4):
-                    use_guard = attempt >= 2 and narr_words_count > MAX_SENTENCE_GUARD_WORDS
-                    try:
-                        words_for_beat = _synthesize_beat_edge_with_guard(
-                            b["narration"],
-                            part_mp3,
-                            cand_v,
-                            rate=rate,
-                            pitch=pitch,
-                            use_sentence_guard=use_guard,
-                        )
-                        active_voice = cand_v
-                        synthesized = True
+            synthesized = False
+            try:
+                if not is_kokoro_installed():
+                    raise RuntimeError("kokoro-onnx or soundfile is not installed.")
+                meta = synthesize_kokoro_beat(
+                    tts_text=tts_txt,
+                    caption_text=caption_txt,
+                    out_mp3=part_mp3,
+                    voice=kokoro_voice,
+                    speed=kokoro_speed,
+                    leading_silence_sec=0.0,
+                    apply_vocal_chain=False,
+                    allow_download=True,
+                    log_fn=log,
+                    beat_label=f"Short Beat {b['id']}/{len(beats)} ({stage_name or 'beat'})",
+                )
+                active_voice = str(meta["voice"])
+                words_for_beat = list(meta.get("words") or [])
+                ok_k, reason_k = check_audio_health_gate(part_mp3, caption_txt)
+                if not ok_k:
+                    part_mp3.unlink(missing_ok=True)
+                    raise RuntimeError(f"Kokoro health gate rejected beat {b['id']}: {reason_k}")
+                synthesized = True
+            except Exception as exc:
+                if not allow_legacy_edge:
+                    raise RuntimeError(
+                        f"Kokoro-ONNX failed on Short beat {b['id']} (edge-tts disabled from primary path): {exc}"
+                    ) from exc
+                log(f"  [TTS] ALLOW_LEGACY_EDGE_TTS=1 enabled; falling back after Kokoro error on beat {b['id']}: {str(exc)[:160]}")
+                used_engine = "legacy-edge-tts"
+                voice_chain = build_voice_candidate_chain(PRIMARY_VOICE)
+                for cand_v in voice_chain:
+                    for attempt in range(1, 3):
+                        try:
+                            words_for_beat = _synthesize_beat_edge_with_guard(
+                                tts_txt,
+                                part_mp3,
+                                cand_v,
+                                rate=rate,
+                                pitch=pitch,
+                                use_sentence_guard=attempt >= 2,
+                            )
+                            active_voice = cand_v
+                            synthesized = True
+                            break
+                        except Exception as e2:
+                            log(f"  [TTS] Legacy '{cand_v}' attempt {attempt}/2 failed on beat {b['id']}: {str(e2)[:120]}")
+                    if synthesized:
                         break
-                    except Exception as exc:
-                        err_msg = str(exc)[:140]
-                        log(f"  [TTS] '{cand_v}' attempt {attempt}/3{' (22w-guard)' if use_guard else ''} failed on beat {b['id']}: {err_msg}")
-                        if "1006" in err_msg and attempt == 3:
-                            bad_voices.add(cand_v)
-                if synthesized:
-                    break
-            if not synthesized:
-                log(f"  [TTS] Every Edge-TTS voice failed on beat {b['id']}; using last-resort gTTS fallback.")
-                if _tts_gtts(b["narration"], part_mp3):
-                    synthesized = True
-            if not synthesized:
-                raise RuntimeError(f"All TTS engines (5 Edge-TTS voices + gTTS) failed on beat {b['id']}.")
+                if not synthesized:
+                    raise RuntimeError(f"Both Kokoro-ONNX and opt-in legacy Edge-TTS failed on beat {b['id']}.")
 
             spoken_dur = probe_duration(part_mp3)
-            dur = max(1.8, spoken_dur + inter_beat_pad)
+            dur = max(1.8, spoken_dur + pause_after)
             part_files.append(part_mp3)
             raw_spoken_durs.append(spoken_dur)
+            beat_pauses.append(pause_after)
             raw_durs.append(dur)
             beat_words.append(clamp_word_timings(words_for_beat, spoken_dur))
+            b["voiceMeta"] = {
+                "engine": used_engine,
+                "voice": active_voice,
+                "speed": kokoro_speed,
+                "spokenSec": round(spoken_dur, 2),
+                "pauseAfterMs": int(round(pause_after * 1000)),
+                "isRevealPause": is_reveal_beat,
+            }
 
         concat_inputs: list[str] = []
         filter_parts: list[str] = []
         labels: list[str] = []
-        for idx, (pf, d) in enumerate(zip(part_files, raw_durs)):
+        for idx, (pf, d, p_after) in enumerate(zip(part_files, raw_durs, beat_pauses)):
             concat_inputs.extend(["-i", str(pf)])
+            pad_part = f"apad=pad_dur={p_after:.3f}," if p_after > 0 else ""
             filter_parts.append(
                 f"[{idx}:a]aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                f"apad=pad_dur={inter_beat_pad:.2f},atrim=0:{d:.3f},asetpts=PTS-STARTPTS[a{idx}]"
+                f"{pad_part}atrim=0:{d:.3f},asetpts=PTS-STARTPTS[a{idx}]"
             )
             labels.append(f"[a{idx}]")
 
@@ -1204,9 +1290,10 @@ def synthesize_beats_voiceover(
             tempo_filter = f",apad=whole_dur={MIN_TOTAL_SEC + 0.4:.2f}"
             log(f"Total narration {total_dur:.1f}s was under {MIN_TOTAL_SEC:.0f}s; padding gently to {MIN_TOTAL_SEC + 0.4:.1f}s.")
 
+        # Apply the exact requested studio vocal chain on the complete stitched Short narration
         fc = (
             ";".join(filter_parts)
-            + f";{''.join(labels)}concat=n={len(labels)}:v=0:a=1{tempo_filter},{TARGET_LOUDNORM_FILTER},"
+            + f";{''.join(labels)}concat=n={len(labels)}:v=0:a=1{tempo_filter},{STUDIO_VOCAL_CHAIN_FILTER},"
             + "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[aout]"
         )
         run_cmd(
@@ -1218,11 +1305,11 @@ def synthesize_beats_voiceover(
                 "-c:a", "libmp3lame", "-b:a", "192k", "-ac", "2", "-ar", "48000",
                 str(voice_out),
             ],
-            "concat_voiceover",
+            "concat_voiceover_studio_chain",
         )
 
         # Verify stitched master voiceover health and clamp every caption strictly to verified spoken length
-        full_text = " ".join(str(b.get("narration") or "") for b in beats)
+        full_text = " ".join(str(b.get("caption_text") or b.get("narration") or "") for b in beats)
         master_ok, master_reason = check_audio_health_gate(voice_out, full_text)
         if not master_ok:
             raise RuntimeError(f"Master Short voiceover failed quality gate: {master_reason}")
@@ -1251,7 +1338,10 @@ def synthesize_beats_voiceover(
             beats[-1]["durationSec"] = round(max(1.5, beats[-1]["durationSec"] - overflow), 2)
             if beats[-1].get("words"):
                 beats[-1]["words"] = clamp_word_timings(beats[-1]["words"], beats[-1]["durationSec"])
-        log(f"Master voiceover written -> {voice_out} ({verified_master_dur:.2f}s verified, 48kHz stereo, voice={active_voice}).")
+        log(
+            f"Master Short voiceover written -> {voice_out} "
+            f"(engine={used_engine}, voice={active_voice}, speed={kokoro_speed:.2f}, duration={verified_master_dur:.2f}s, 48kHz stereo)."
+        )
         return beats
 
 
@@ -1423,7 +1513,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Single deterministic BlokwiseShort generator, validator, and uploader.")
     parser.add_argument("--topic", default="", help="Optional topic override.")
     parser.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR), help="Remotion project directory (default: remotion).")
-    parser.add_argument("--voice", default=os.getenv("SHORT_VOICE") or os.getenv("EDGE_TTS_VOICE") or SHORT_VOICE)
+    parser.add_argument("--voice", default=os.getenv("KOKORO_VOICE") or os.getenv("SHORT_VOICE") or DEFAULT_KOKORO_VOICE)
+    parser.add_argument("--speed", type=float, default=resolve_kokoro_speed(None))
     parser.add_argument("--sample", action="store_true", help="Use deterministic sample plan instead of Gemini API.")
     parser.add_argument("--skip-tts", action="store_true", help="Use silent voice.mp3 stub for offline checks.")
     parser.add_argument("--no-auto-media", action="store_true", help="Skip fetching videos/images/AI visuals automatically.")
@@ -1527,13 +1618,14 @@ def main() -> int:
         topic, topic_category = _pick_default_topic(allow_ai=not args.sample, persist=not args.sample)
     log(f"Selected unique Short topic [{topic_category}]: '{topic}'")
     style_bundle = pick_short_style(topic, persist=not args.sample)
-    chosen_voice = str(args.voice or SHORT_VOICE).strip()
+    chosen_voice = resolve_kokoro_voice(str(args.voice or DEFAULT_KOKORO_VOICE))
+    chosen_speed = resolve_kokoro_speed(args.speed)
     chosen_rate = os.getenv("EDGE_TTS_RATE", DEFAULT_TTS_RATE).strip() or DEFAULT_TTS_RATE
     chosen_pitch = os.getenv("EDGE_TTS_PITCH", DEFAULT_TTS_PITCH).strip() or DEFAULT_TTS_PITCH
     log(
         f"Style variant selected: theme={style_bundle['visual']['id']}, "
         f"thumb={style_bundle['thumbnail']['id']} ({style_bundle['thumbnail']['kicker']}), "
-        f"angle={style_bundle['storyAngle']['id']}, voice={chosen_voice} ({chosen_rate}/{chosen_pitch})"
+        f"angle={style_bundle['storyAngle']['id']}, voice=kokoro:{chosen_voice} (speed={chosen_speed:.2f})"
     )
     chosen_niche = canonicalize_niche(topic_category)
     plan = (
@@ -1553,7 +1645,7 @@ def main() -> int:
     synthesize_sfx_pack(out_dir / "public" / "sfx")
     synthesize_ambient_music(out_dir / "public" / "audio" / "music.mp3", duration_sec=64.0, topic=plan["title"])
 
-    log(f"Synthesizing voiceover ({len(plan['beats'])} beats, voice={chosen_voice}, rate={chosen_rate})...")
+    log(f"Synthesizing Kokoro-ONNX voiceover ({len(plan['beats'])} full beats, voice={chosen_voice}, speed={chosen_speed:.2f})...")
     beats = synthesize_beats_voiceover(
         plan["beats"],
         out_dir / "public" / "audio" / "voice.mp3",
@@ -1561,6 +1653,7 @@ def main() -> int:
         skip_tts=args.skip_tts,
         rate=chosen_rate,
         pitch=chosen_pitch,
+        speed=chosen_speed,
     )
 
     if not args.sample and not args.no_auto_media:

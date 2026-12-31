@@ -51,7 +51,7 @@ SILENT_MAX_VOLUME_DB = -48.0
 DEFAULT_MAX_AV_DRIFT_SEC = 0.5
 TARGET_LOUDNORM_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
 SOURCE_VIDEO_AUDIO_VOLUME = 0.16
-AMBIENT_BED_VOLUME = 0.02
+AMBIENT_BED_VOLUME = 0.063  # -24 dB subtle background music bed (within -22 dB to -26 dB)
 SFX_MIX_VOLUME = 0.18
 
 DIRECTOR_CAMERA_MOTIONS: tuple[str, ...] = (
@@ -77,15 +77,23 @@ DIRECTOR_SFX: tuple[str, ...] = (
     "none",
 )
 
-HUMAN_PACING_RULES = """### VOICE & PACING RULES (CRITICAL FOR HUMAN SOUND):
-1. Default Voice: Primary "en-US-AndrewMultilingualNeural" (Andrew, US Baritone); fallbacks: "en-US-AndrewNeural", "en-US-BrianNeural", "en-US-ChristopherNeural" (SHORT_VOICE), "en-GB-RyanNeural".
-2. Speech Rate & Pitch: Always set Edge-TTS rate to "+0%" and pitch to "+0Hz" for natural delivery with exact WordBoundary timestamps.
-3. Human Timing Tricks:
-   - Write in short, punchy sentences (max 22 words per sentence; ideal 6 to 12 words).
-   - Never use long, complex sentences with multiple commas.
-   - Use ellipses ("...") to force natural dramatic pauses before a big reveal (e.g., "In nineteen seventy-three... something went horribly wrong.").
-   - Use periods instead of commas to force crisp breath breaks between ideas.
-   - Spell out numbers and symbols phonetically when helpful so Edge-TTS reads them smoothly (e.g., "nineteen seventy-three", "three hundred feet")."""
+WRITE_FOR_EAR_RULES = """### WRITE FOR THE EAR, NOT THE EYE (REQUIRED FOR HUMAN-SOUNDING KOKORO-ONNX VOICEOVERS):
+1. Use natural contractions everywhere appropriate: "don't", "it's", "can't", "there's", "you'll", "wasn't", "they've", "we're" — never stiff uncontracted textbook phrasing.
+2. Deliberately vary sentence length: mix short 3–6 word punchy lines with medium flowing sentences (8–16 words). Never write monotonous blocks where every sentence has the same rhythm.
+3. Use punctuation to guide natural breathing and dramatic pauses before key reveals: em-dashes ("—"), ellipses ("..."), and crisp commas.
+4. Output TWO fields whenever any proper noun, foreign name, or technical/medical term could be mispronounced:
+   - "caption_text": exact, correctly spelled text for on-screen subtitles (e.g., "The city of Reykjavik sits on the Mid-Atlantic Ridge.").
+   - "tts_text": phonetic respelling for Kokoro ONLY (e.g., "The city of RAY-kyah-vik sits on the Mid-Atlantic Ridge.").
+   - When no phonetic respelling is needed, omit "tts_text" or set it identical to "caption_text" (and keep "narration" equal to "caption_text")."""
+
+HUMAN_PACING_RULES = """### VOICE & PACING RULES (KOKORO-ONNX — WARM, NATURAL, HUMAN DELIVERY):
+1. Primary Voice Engine: Kokoro-ONNX (default documentary voice: "am_michael" for US male, "bm_george" for UK male, or "af_heart" for female) at speed=1.02 to 1.05 (default 1.03).
+2. Write natural spoken narration for a FULL beat at a time (never robotic choppy fragments) so Kokoro's intonation flows naturally across sentences.
+3. Human Rhythm Tricks:
+   - Use natural contractions ("don't", "it's", "can't", "there's", "you'll").
+   - Mix short 3–6 word punchy lines with medium flowing sentences.
+   - Use em-dashes ("—"), ellipses ("..."), and commas for authentic breathing and pauses before reveals.
+   - Provide "caption_text" (exact spelling for subtitles) and "tts_text" (phonetic respelling for tricky proper nouns, foreign names, or technical/medical terms)."""
 
 CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICTLY TO EVERY TOPIC):
 1. Lock onto the single chosen topic from the first word to the last — NEVER drift off-context, ramble, or repeat the same point in circles.

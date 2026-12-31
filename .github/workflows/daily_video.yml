@@ -69,35 +69,40 @@ jobs:
       - name: Cache Kokoro-ONNX voice model
         uses: actions/cache@v4
         with:
-          path: ~/.cache/kokoro-onnx
-          key: kokoro-onnx-v1.0-models
+          path: models/kokoro
+          key: kokoro-onnx-v1.0
 
       - name: Install Python dependencies
         run: |
           python3 -m pip install --upgrade pip
           pip install -r pipeline/requirements.txt
-          pip install --upgrade edge-tts gTTS
 
-      - name: Pre-fetch Kokoro-ONNX models (with safe fallback)
+      - name: Ensure Kokoro-ONNX models exist in models/kokoro
+        env:
+          KOKORO_MODEL_DIR: "models/kokoro"
         run: |
-          python3 - <<'PY'
-          import sys
-          sys.path.insert(0, "pipeline")
-          try:
-              from kokoro_tts import ensure_kokoro_models
-              m, v = ensure_kokoro_models(allow_download=True)
-              print(f"Kokoro-ONNX ready: {m} ({m.stat().st_size} bytes), {v} ({v.stat().st_size} bytes)")
-          except Exception as exc:
-              print(f"WARNING: Kokoro-ONNX model prefetch failed ({exc}); Edge-TTS fallback will be used if needed.")
-          PY
+          mkdir -p models/kokoro
+          if [ ! -s models/kokoro/kokoro-v1.0.onnx ] || [ ! -s models/kokoro/voices-v1.0.bin ]; then
+            python3 - <<'PY'
+            import sys
+            sys.path.insert(0, "pipeline")
+            from kokoro_tts import ensure_kokoro_models
+            m, v = ensure_kokoro_models(allow_download=True)
+            print(f"Downloaded Kokoro-ONNX models: {m} ({m.stat().st_size} bytes), {v} ({v.stat().st_size} bytes)")
+            PY
+          else
+            ls -lh models/kokoro/kokoro-v1.0.onnx models/kokoro/voices-v1.0.bin
+            echo "Kokoro-ONNX models restored from cache."
+          fi
 
       - name: Run long-form documentary pipeline
         env:
           PYTHONUNBUFFERED: "1"
           FORMAT: long
           LONG_TTS_ENGINE: "kokoro"
+          KOKORO_MODEL_DIR: "models/kokoro"
           KOKORO_VOICE: "am_michael"
-          KOKORO_SPEED: "1.0"
+          KOKORO_SPEED: "1.03"
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -119,7 +124,7 @@ jobs:
           VIDEO_TYPE: long
           PUBLISH_HOUR: ${{ github.event.schedule == '0 4 * * *' && '06' || github.event.schedule == '0 12 * * *' && '14' || '' }}
           YOUTUBE_PRIVACY_STATUS: ${{ github.event_name == 'schedule' && 'private' || '' }}
-          BGM_VOLUME: "0.02"
+          BGM_VOLUME: "0.063"
           XFADE_DURATION: "0.45"
         run: python3 -u main.py
 

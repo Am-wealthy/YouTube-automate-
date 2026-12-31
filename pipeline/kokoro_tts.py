@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """
-Human-sounding Long-Form documentary TTS powered by kokoro-onnx + FFmpeg silenceremove.
+Topic-agnostic, human-sounding TTS powered by Kokoro-82M ONNX + FFmpeg studio mastering.
 
-Downloads and caches `kokoro-v1.0.onnx` and `voices-v1.0.bin` automatically inside
-KOKORO_MODEL_DIR (default: ~/.cache/kokoro-onnx), synthesizes expressive Kokoro-82M speech,
-trims dead silence via FFmpeg `silenceremove` while preserving natural breath pauses, and
-outputs clean 48 kHz stereo MP3 aligned for documentary captions and mastering.
+Used as the PRIMARY (and non-robotic) voice engine for BOTH Shorts and Long-form documentaries:
+- Caches `kokoro-v1.0.onnx` and `voices-v1.0.bin` inside `models/kokoro` (or KOKORO_MODEL_DIR).
+- Downloads model files ONLY if missing.
+- Generates audio per FULL beat (NOT sentence-by-sentence) so intonation flows naturally across sentences.
+- Trims ONLY leading and trailing silence with the exact FFmpeg silenceremove filter.
+- Applies the studio vocal chain (highpass, warmth EQ, presence EQ, compression, loudnorm -16 LUFS).
+- Logs selected voice, speed, and final audio duration per beat.
 """
 
 from __future__ import annotations
@@ -20,26 +23,48 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-DEFAULT_KOKORO_VOICE = "am_michael"
-KOKORO_FALLBACK_VOICES: tuple[str, ...] = (
-    "am_michael",  # Warm American male documentary narrator (primary)
-    "bm_george",   # Crisp British male BBC-style documentary narrator
-    "am_fenrir",   # Deep resonant American male narrator
-    "am_adam",     # Clear natural American male narrator
-    "bm_lewis",    # Calm British editorial narrator
-)
-DEFAULT_KOKORO_SPEED = 1.0
-DEFAULT_KOKORO_SENTENCE_PAUSE_SEC = 0.22
+ROOT_DIR = Path(__file__).resolve().parent.parent
 
-# FFmpeg 4.4+-safe silenceremove chain: trims dead leading/trailing silence and squeezes
-# unnaturally long internal pauses (>0.38s) without clipping consonants or natural cadence.
+DEFAULT_KOKORO_VOICE = "am_michael"
+KOKORO_DOCUMENTARY_VOICES: tuple[str, ...] = (
+    "am_michael",  # Warm US male documentary narrator (primary default)
+    "bm_george",   # Crisp UK male documentary narrator
+    "af_heart",    # Warm natural US female narrator
+    "am_fenrir",   # Deep resonant US male narrator
+    "am_adam",     # Clear natural US male narrator
+    "bm_lewis",    # Calm UK editorial narrator
+)
+KOKORO_FALLBACK_VOICES: tuple[str, ...] = KOKORO_DOCUMENTARY_VOICES
+
+# Default natural documentary speaking speed (within requested 1.02 - 1.05 range)
+DEFAULT_KOKORO_SPEED = 1.03
+MIN_KOKORO_SPEED = 0.90
+MAX_KOKORO_SPEED = 1.15
+
+# Controlled tight beat pauses (seconds)
+NORMAL_BEAT_PAUSE_SEC = 0.20   # 150-250 ms for normal transitions
+REVEAL_BEAT_PAUSE_SEC = 0.35   # 300-400 ms before a major reveal
+
+# Exact requested leading/trailing silence trim filter (preserves natural mid-sentence breathing)
 KOKORO_SILENCEREMOVE_FILTER = (
-    "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-45dB:"
-    "stop_periods=-1:stop_duration=0.38:stop_threshold=-45dB,"
+    "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-40dB,"
     "areverse,"
-    "silenceremove=start_periods=1:start_duration=0.04:start_threshold=-45dB,"
+    "silenceremove=start_periods=1:start_duration=0.05:start_threshold=-40dB,"
     "areverse"
 )
+
+# Exact requested studio vocal mastering filter chain
+STUDIO_VOCAL_CHAIN_FILTER = (
+    "highpass=f=80,"
+    "equalizer=f=220:t=q:w=1:g=2,"
+    "equalizer=f=3500:t=q:w=1:g=2,"
+    "acompressor=threshold=-18dB:ratio=3:attack=5:release=50,"
+    "loudnorm=I=-16:TP=-1.5:LRA=11"
+)
+
+# Subtle background music target (-24 dB, squarely inside requested -22 dB to -26 dB)
+DEFAULT_BGM_VOLUME_DB = -24.0
+DEFAULT_BGM_VOLUME_LINEAR = round(10 ** (DEFAULT_BGM_VOLUME_DB / 20.0), 4)  # 0.0631
 
 _MODEL_URLS: dict[str, tuple[str, ...]] = {
     "kokoro-v1.0.onnx": (
@@ -59,10 +84,36 @@ _KOKORO_INIT_ERROR: str = ""
 
 
 def default_model_dir() -> Path:
+    """Return Kokoro model cache directory (`models/kokoro` by default for GitHub Actions caching)."""
     env_dir = os.getenv("KOKORO_MODEL_DIR", "").strip()
     if env_dir:
         return Path(env_dir).expanduser()
-    return Path.home() / ".cache" / "kokoro-onnx"
+    return ROOT_DIR / "models" / "kokoro"
+
+
+def resolve_kokoro_voice(voice: str = "") -> str:
+    env_voice = os.getenv("KOKORO_VOICE", "").strip()
+    cand = (env_voice or voice or DEFAULT_KOKORO_VOICE).strip()
+    # Ignore legacy Edge-TTS voice identifiers if passed accidentally
+    if "Neural" in cand or cand.startswith(("en-US-", "en-GB-")):
+        return DEFAULT_KOKORO_VOICE
+    return cand or DEFAULT_KOKORO_VOICE
+
+
+def resolve_kokoro_speed(speed: float | None = None) -> float:
+    raw = os.getenv("KOKORO_SPEED", "").strip()
+    val = DEFAULT_KOKORO_SPEED
+    if raw:
+        try:
+            val = float(raw)
+        except ValueError:
+            val = DEFAULT_KOKORO_SPEED
+    elif speed is not None:
+        try:
+            val = float(speed)
+        except (TypeError, ValueError):
+            val = DEFAULT_KOKORO_SPEED
+    return round(max(MIN_KOKORO_SPEED, min(MAX_KOKORO_SPEED, val)), 3)
 
 
 def is_kokoro_installed() -> bool:
@@ -83,7 +134,7 @@ def _voice_lang(voice: str) -> str:
     return "en-gb" if v.startswith("b") else "en-us"
 
 
-def _download_file(urls: tuple[str, ...], dest: Path, min_bytes: int, timeout: int = 180) -> bool:
+def _download_file(urls: tuple[str, ...], dest: Path, min_bytes: int, timeout: int = 240) -> bool:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.is_file() and dest.stat().st_size >= min_bytes:
         return True
@@ -108,7 +159,7 @@ def _download_file(urls: tuple[str, ...], dest: Path, min_bytes: int, timeout: i
 
 
 def ensure_kokoro_models(model_dir: Path | None = None, allow_download: bool = True) -> tuple[Path, Path]:
-    """Ensure `kokoro-v1.0.onnx` and `voices-v1.0.bin` exist on disk and return their paths."""
+    """Ensure `kokoro-v1.0.onnx` and `voices-v1.0.bin` exist in `models/kokoro`, downloading ONLY if missing."""
     target_dir = Path(model_dir) if model_dir is not None else default_model_dir()
     model_path = target_dir / "kokoro-v1.0.onnx"
     voices_path = target_dir / "voices-v1.0.bin"
@@ -121,8 +172,8 @@ def ensure_kokoro_models(model_dir: Path | None = None, allow_download: bool = T
         voices_path = Path(env_voices).expanduser()
 
     min_sizes = {
-        "kokoro-v1.0.onnx": 50 * 1024 * 1024,  # ~310-326 MB full precision
-        "voices-v1.0.bin": 5 * 1024 * 1024,    # ~28 MB voice embeddings
+        "kokoro-v1.0.onnx": 50 * 1024 * 1024,  # ~310-326 MB full precision ONNX
+        "voices-v1.0.bin": 5 * 1024 * 1024,    # ~28 MB voice style vectors
     }
     if not (model_path.is_file() and model_path.stat().st_size >= min_sizes["kokoro-v1.0.onnx"]):
         if not allow_download:
@@ -188,55 +239,93 @@ def _probe_duration(media_path: Path) -> float:
     return max(0.05, float((res.stdout or "0").strip()))
 
 
-def _clean_text_for_kokoro(text: str) -> str:
-    """Normalize text for warm, natural Kokoro-82M prosody without stage tags or double symbols."""
+def clean_text_for_kokoro(text: str) -> str:
+    """Clean spoken text while keeping contractions, em-dashes, commas, and ellipses for natural breathing."""
     s = re.sub(r"\[[^\]]*\]|\([^)]*\)|<[^>]*>", " ", str(text or ""))
     s = re.sub(r"[*_`#]+", "", s)
-    s = s.replace("—", ", ").replace("–", ", ")
     s = re.sub(r"\.{4,}", "...", s)
+    s = re.sub(r"\s*—\s*", " — ", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
 
-def _build_chunk_cues(chunk_text: str, start_sec: float, duration_sec: float) -> list[tuple[float, float, str]]:
-    """Produce crisp caption cues scaled to the actual post-silenceremove spoken duration."""
-    words = chunk_text.split()
+def build_caption_cues_for_duration(
+    caption_text: str,
+    start_sec: float,
+    duration_sec: float,
+    max_words_per_line: int = 6,
+) -> list[tuple[float, float, str]]:
+    """Distribute exact on-screen `caption_text` lines across the measured post-trim beat duration."""
+    words = str(caption_text or "").split()
     if not words or duration_sec <= 0.05:
         return []
-    # Break into readable 4-7 word lines so captions stay crisp on 16:9 documentary frames
-    max_words = 6
-    lines: list[str] = []
-    for i in range(0, len(words), max_words):
-        lines.append(" ".join(words[i : i + max_words]))
+    lines: list[str] = [
+        " ".join(words[i : i + max_words_per_line])
+        for i in range(0, len(words), max_words_per_line)
+    ]
     total_chars = max(1, sum(len(ln) for ln in lines))
     cursor = float(start_sec)
+    cap_end = float(start_sec) + float(duration_sec)
     cues: list[tuple[float, float, str]] = []
     for idx, ln in enumerate(lines):
         if idx == len(lines) - 1:
-            end_s = float(start_sec) + float(duration_sec)
+            end_s = cap_end
         else:
             share = max(0.22, (len(ln) / total_chars) * float(duration_sec))
-            end_s = min(float(start_sec) + float(duration_sec) - 0.05, cursor + share)
-        if end_s > cursor + 0.05:
+            end_s = min(cap_end - 0.04, cursor + share)
+        if end_s > cursor + 0.04:
             cues.append((cursor, end_s, ln))
             cursor = end_s
     return cues
+
+
+def build_word_timings_for_duration(
+    caption_text: str,
+    duration_sec: float,
+) -> list[dict[str, Any]]:
+    """Generate smooth word-level timing weights aligned to exact `caption_text` over post-trim audio duration."""
+    words = [w for w in str(caption_text or "").split() if w.strip()]
+    if not words or duration_sec <= 0.05:
+        return []
+    # Give slightly more weight to longer words and words ending in punctuation for natural caption pacing
+    weights: list[float] = []
+    for w in words:
+        core_len = max(2, len(re.sub(r"[^A-Za-z0-9]", "", w)))
+        pause_bonus = 0.0
+        if w.endswith(("...", "—")):
+            pause_bonus = 3.2
+        elif w.endswith((".", "!", "?")):
+            pause_bonus = 2.4
+        elif w.endswith((",", ";", ":")):
+            pause_bonus = 1.2
+        weights.append(float(core_len) + pause_bonus)
+    total_w = max(1.0, sum(weights))
+    cursor = 0.0
+    out: list[dict[str, Any]] = []
+    for idx, (word, wt) in enumerate(zip(words, weights)):
+        end_s = float(duration_sec) if idx == len(words) - 1 else min(float(duration_sec), cursor + (wt / total_w) * float(duration_sec))
+        if end_s <= cursor + 0.02:
+            end_s = min(float(duration_sec), cursor + 0.03)
+        out.append({"text": word, "startSec": round(cursor, 3), "endSec": round(end_s, 3)})
+        cursor = end_s
+    return out
 
 
 def build_silenceremove_ffmpeg_cmd(
     raw_wav: Path,
     out_mp3: Path,
     leading_silence_sec: float = 0.0,
+    apply_vocal_chain: bool = False,
 ) -> list[str]:
-    """Build FFmpeg command applying silenceremove + gentle warm EQ + optional lead pause."""
+    """Build FFmpeg command applying exact leading/trailing silenceremove (+ optional studio vocal chain)."""
     lead = max(0.0, float(leading_silence_sec))
-    af_parts = [
-        "highpass=f=70",
-        "lowpass=f=12000",
-        KOKORO_SILENCEREMOVE_FILTER,
+    af_parts = [KOKORO_SILENCEREMOVE_FILTER]
+    if apply_vocal_chain:
+        af_parts.append(STUDIO_VOCAL_CHAIN_FILTER)
+    af_parts.extend([
         "aresample=48000:async=1:first_pts=0",
         "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
-    ]
+    ])
     if lead >= 0.01:
         lead_ms = int(round(lead * 1000))
         af_parts.append(f"adelay={lead_ms}|{lead_ms}")
@@ -249,125 +338,122 @@ def build_silenceremove_ffmpeg_cmd(
     ]
 
 
-def synthesize_kokoro_voiceover(
-    sentences: list[str],
+def compute_beat_pause_sec(is_reveal: bool = False, default_pause: float = NORMAL_BEAT_PAUSE_SEC) -> float:
+    """Return 150-250 ms for normal transitions or 300-400 ms before a major reveal."""
+    return REVEAL_BEAT_PAUSE_SEC if is_reveal else default_pause
+
+
+def synthesize_kokoro_beat(
+    tts_text: str,
     out_mp3: Path,
+    caption_text: str = "",
     voice: str = DEFAULT_KOKORO_VOICE,
     speed: float = DEFAULT_KOKORO_SPEED,
-    sentence_pause_sec: float = DEFAULT_KOKORO_SENTENCE_PAUSE_SEC,
     leading_silence_sec: float = 0.0,
+    apply_vocal_chain: bool = False,
     allow_download: bool = True,
-) -> tuple[list[tuple[float, float, str]], str]:
-    """Synthesize sentences with Kokoro-ONNX and apply FFmpeg silenceremove.
+    log_fn: Any = None,
+    beat_label: str = "",
+) -> dict[str, Any]:
+    """Synthesize ONE FULL beat (NOT sentence-by-sentence!) with Kokoro-ONNX + FFmpeg silenceremove.
 
-    Returns (caption_cues, voice_used).
+    Returns dict with keys: `voice`, `speed`, `durationSec`, `spokenDurationSec`, `cues`, `words`.
     """
     import soundfile as sf
 
-    clean_sents = [_clean_text_for_kokoro(s) for s in (sentences or []) if _clean_text_for_kokoro(s)]
-    if not clean_sents:
-        raise ValueError("Cannot synthesize empty narration with Kokoro-ONNX.")
+    spoken = clean_text_for_kokoro(tts_text or caption_text)
+    display = str(caption_text or tts_text or "").strip()
+    if not spoken:
+        raise ValueError("Cannot synthesize empty beat narration with Kokoro-ONNX.")
 
     kokoro = get_kokoro_engine(allow_download=allow_download)
-    req_voice = str(os.getenv("KOKORO_VOICE", "").strip() or voice or DEFAULT_KOKORO_VOICE)
-    try:
-        req_speed = float(os.getenv("KOKORO_SPEED", "").strip() or speed or DEFAULT_KOKORO_SPEED)
-    except ValueError:
-        req_speed = DEFAULT_KOKORO_SPEED
-    req_speed = max(0.80, min(1.25, req_speed))
+    req_voice = resolve_kokoro_voice(voice)
+    req_speed = resolve_kokoro_speed(speed)
 
-    voices_to_try: list[str] = []
-    for cand in (req_voice, *KOKORO_FALLBACK_VOICES):
-        c = str(cand or "").strip()
-        if c and c not in voices_to_try:
-            voices_to_try.append(c)
+    voices_to_try: list[str] = [req_voice]
+    for cand in KOKORO_FALLBACK_VOICES:
+        if cand not in voices_to_try:
+            voices_to_try.append(cand)
 
     out_mp3.parent.mkdir(parents=True, exist_ok=True)
     last_err: Exception | None = None
     for cand_voice in voices_to_try:
         lang = _voice_lang(cand_voice)
-        part_mp3s: list[Path] = []
-        part_durs: list[float] = []
         try:
-            with tempfile.TemporaryDirectory(prefix="kokoro_tts_") as td:
-                td_path = Path(td)
-                for idx, sent in enumerate(clean_sents):
-                    with _KOKORO_LOCK:
-                        samples, sr = kokoro.create(sent, voice=cand_voice, speed=req_speed, lang=lang)
-                    if samples is None or len(samples) == 0:
-                        raise RuntimeError(f"Kokoro returned empty audio for chunk {idx + 1}.")
-                    raw_wav = td_path / f"raw_{idx:02d}.wav"
-                    clean_mp3 = td_path / f"clean_{idx:02d}.mp3"
-                    sf.write(str(raw_wav), samples, int(sr))
-                    # Apply silenceremove per sentence so dead air before/after/inside is trimmed cleanly
-                    res = subprocess.run(
-                        build_silenceremove_ffmpeg_cmd(raw_wav, clean_mp3, leading_silence_sec=0.0),
-                        capture_output=True,
-                        text=True,
-                    )
-                    if res.returncode != 0 or not clean_mp3.is_file() or clean_mp3.stat().st_size < 512:
-                        # Fallback to simple conversion if a very quiet/short word got trimmed too aggressively
-                        fb_res = subprocess.run(
-                            [
-                                "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
-                                "-i", str(raw_wav),
-                                "-af", "highpass=f=70,lowpass=f=12000,aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo",
-                                "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                                str(clean_mp3),
-                            ],
-                            capture_output=True,
-                            text=True,
-                        )
-                        if fb_res.returncode != 0 or not clean_mp3.is_file():
-                            raise RuntimeError(f"FFmpeg Kokoro encode failed: {(res.stderr or fb_res.stderr or '')[-300:]}")
-                    part_mp3s.append(clean_mp3)
-                    part_durs.append(_probe_duration(clean_mp3))
+            with tempfile.TemporaryDirectory(prefix="kokoro_beat_") as td:
+                raw_wav = Path(td) / "beat_raw.wav"
+                # Full-beat synthesis so intonation flows naturally across every sentence inside the beat
+                with _KOKORO_LOCK:
+                    samples, sr = kokoro.create(spoken, voice=cand_voice, speed=req_speed, lang=lang)
+                if samples is None or len(samples) == 0:
+                    raise RuntimeError(f"Kokoro returned empty samples for voice '{cand_voice}'.")
+                sf.write(str(raw_wav), samples, int(sr))
+                res = subprocess.run(
+                    build_silenceremove_ffmpeg_cmd(
+                        raw_wav=raw_wav,
+                        out_mp3=out_mp3,
+                        leading_silence_sec=leading_silence_sec,
+                        apply_vocal_chain=apply_vocal_chain,
+                    ),
+                    capture_output=True,
+                    text=True,
+                )
+                if res.returncode != 0 or not out_mp3.is_file() or out_mp3.stat().st_size < 512:
+                    raise RuntimeError(f"FFmpeg silenceremove failed: {(res.stderr or '')[-300:]}")
 
-                lead = max(0.0, float(leading_silence_sec))
-                gap = max(0.0, float(sentence_pause_sec))
-                a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
-                if len(part_mp3s) == 1 and lead < 0.01:
-                    shutil.copyfile(part_mp3s[0], out_mp3)
-                    offsets = [0.0]
-                else:
-                    cmd: list[str] = ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error"]
-                    for p in part_mp3s:
-                        cmd.extend(["-i", str(p)])
-                    f_parts: list[str] = []
-                    labels: list[str] = []
-                    offsets = []
-                    cursor = 0.0
-                    if lead >= 0.01:
-                        f_parts.append(f"anullsrc=channel_layout=stereo:sample_rate=48000:d={lead:.3f},{a_norm},asetpts=PTS-STARTPTS[sil_lead]")
-                        labels.append("[sil_lead]")
-                        cursor += lead
-                    for i, dur in enumerate(part_durs):
-                        offsets.append(cursor)
-                        f_parts.append(f"[{i}:a]{a_norm},asetpts=PTS-STARTPTS[sp{i}]")
-                        labels.append(f"[sp{i}]")
-                        cursor += dur
-                        if i < len(part_mp3s) - 1 and gap >= 0.01:
-                            f_parts.append(f"anullsrc=channel_layout=stereo:sample_rate=48000:d={gap:.3f},{a_norm},asetpts=PTS-STARTPTS[sil_{i}]")
-                            labels.append(f"[sil_{i}]")
-                            cursor += gap
-                    f_parts.append(f"{''.join(labels)}concat=n={len(labels)}:v=0:a=1,{a_norm}[aout]")
-                    cmd.extend([
-                        "-filter_complex", ";".join(f_parts),
-                        "-map", "[aout]",
-                        "-c:a", "libmp3lame", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                        str(out_mp3),
-                    ])
-                    res_join = subprocess.run(cmd, capture_output=True, text=True)
-                    if res_join.returncode != 0:
-                        raise RuntimeError(f"FFmpeg Kokoro join failed: {(res_join.stderr or '')[-300:]}")
-
-                cues: list[tuple[float, float, str]] = []
-                for sent, off, dur in zip(clean_sents, offsets, part_durs):
-                    cues.extend(_build_chunk_cues(sent, off, dur))
-                return cues, cand_voice
+            total_dur = _probe_duration(out_mp3)
+            lead = max(0.0, float(leading_silence_sec))
+            spoken_dur = max(0.05, total_dur - lead)
+            cues = build_caption_cues_for_duration(display, start_sec=lead, duration_sec=spoken_dur)
+            words = build_word_timings_for_duration(display, duration_sec=spoken_dur)
+            if log_fn:
+                tag = f" {beat_label}" if beat_label else ""
+                log_fn(
+                    f"  [Kokoro{tag}] voice={cand_voice} speed={req_speed:.2f} "
+                    f"duration={total_dur:.2f}s (spoken={spoken_dur:.2f}s, lead_pause={lead*1000:.0f}ms)"
+                )
+            return {
+                "voice": cand_voice,
+                "speed": req_speed,
+                "durationSec": total_dur,
+                "spokenDurationSec": spoken_dur,
+                "cues": cues,
+                "words": words,
+            }
         except Exception as exc:
             last_err = exc
             out_mp3.unlink(missing_ok=True)
             continue
 
     raise RuntimeError(f"All Kokoro-ONNX voices failed: {last_err}")
+
+
+def synthesize_kokoro_voiceover(
+    sentences: list[str] | str,
+    out_mp3: Path,
+    voice: str = DEFAULT_KOKORO_VOICE,
+    speed: float = DEFAULT_KOKORO_SPEED,
+    sentence_pause_sec: float = NORMAL_BEAT_PAUSE_SEC,
+    leading_silence_sec: float = 0.0,
+    caption_text: str = "",
+    apply_vocal_chain: bool = False,
+    allow_download: bool = True,
+    log_fn: Any = None,
+    beat_label: str = "",
+) -> tuple[list[tuple[float, float, str]], str]:
+    """Compatibility wrapper that joins lines into ONE full beat for natural flowing Kokoro prosody."""
+    _ = sentence_pause_sec  # Full-beat synthesis handles natural intra-beat breathing directly
+    joined_tts = " ".join(str(s).strip() for s in sentences if str(s).strip()) if isinstance(sentences, list) else str(sentences or "").strip()
+    meta = synthesize_kokoro_beat(
+        tts_text=joined_tts,
+        out_mp3=out_mp3,
+        caption_text=caption_text or joined_tts,
+        voice=voice,
+        speed=speed,
+        leading_silence_sec=leading_silence_sec,
+        apply_vocal_chain=apply_vocal_chain,
+        allow_download=allow_download,
+        log_fn=log_fn,
+        beat_label=beat_label,
+    )
+    return meta["cues"], meta["voice"]

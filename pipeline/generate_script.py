@@ -57,6 +57,7 @@ from edge_tts_director import (  # noqa: E402
     PRIMARY_VOICE,
     RECENT_KNOWLEDGE_PROFESSIONAL_RULES,
     STORYTELLING_NO_FLUFF_RULES,
+    WRITE_FOR_EAR_RULES,
     call_groq_chat_completion,
     clean_display_title,
     ensure_hook_calls_out_title,
@@ -203,7 +204,7 @@ SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scri
 - SINGLE-NICHE ISOLATION (CRITICAL): Each video belongs to EXACTLY ONE randomly chosen locked primary niche from [Nature | Psychology | Earth | Animals | Mysteries]. One video = one niche = one central premise. NEVER blend, stitch, or combine multiple niches in one script.
 - RECENT KNOWLEDGE & PROFESSIONAL EXPLANATION: Anchor every episode in real newer research, updated field measurements, satellite/LiDAR/sonar surveys, or contemporary studies (never invent fake study years or fake citations). Explain cause -> effect with calm, authoritative, journalistic precision.
 - Tone: Solemn, curious, calm, and suspenseful—like a late-night BBC/National Geographic documentary. Never loud, hypey, or clickbaity.
-- Voiceover target: Natural, warm storytelling ("en-US-AndrewMultilingualNeural" at "+0%" rate, "+0Hz" pitch). Write short, punchy natural spoken sentences (6-12 words max) with NO brackets, parentheses, asterisks, speaker tags, or stage cues.
+- Voiceover target: Warm, human Kokoro-ONNX narration (`am_michael` US male, `bm_george` UK male, or `af_heart` female at `speed=1.02–1.05`). Write for the EAR: use natural contractions ("don't", "it's", "can't", "there's", "you'll"), mix short 3–6 word punchy lines with medium flowing sentences, and guide breathing/pauses with em-dashes ("—"), ellipses ("..."), and commas. Include BOTH `"caption_text"` (exact subtitle spelling) and `"tts_text"` (phonetic respelling for any tricky proper nouns, foreign names, or technical/medical terms). NO brackets, parentheses, asterisks, speaker tags, or stage cues.
 - BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
 - BANNED filler words: "basically", "it is important to note", "delve", "nestled", "testament", "fascinating", "tapestry", "in today's world".
 
@@ -728,12 +729,18 @@ def _normalize_single_beat(
     is_opening: bool = False,
     is_hook: bool = False,
 ) -> dict[str, Any] | None:
-    narration = str(raw_beat.get("narration") or raw_beat.get("narration_text") or "").strip()
+    raw_caption_text = str(raw_beat.get("caption_text") or raw_beat.get("captionText") or "").strip()
+    narration = str(raw_caption_text or raw_beat.get("narration") or raw_beat.get("narration_text") or "").strip()
     if is_opening:
         narration = strip_banned_intro(narration)
     narration = scrub_banned_fillers(narration)
     if not narration:
         return None
+    caption_text = narration
+    raw_tts_text = str(raw_beat.get("tts_text") or raw_beat.get("ttsText") or "").strip()
+    if is_opening and raw_tts_text:
+        raw_tts_text = strip_banned_intro(raw_tts_text)
+    tts_text = scrub_banned_fillers(raw_tts_text) if raw_tts_text else caption_text
 
     ch_num = 0 if is_hook else int(raw_beat.get("chapter_number") or 1)
     ch_meta = chapter_map.get(ch_num, {})
@@ -902,6 +909,8 @@ def _normalize_single_beat(
         "country_or_region": country_or_region,
         "coordinates_or_context": coordinates_or_context,
         "narration": narration,
+        "caption_text": caption_text,
+        "tts_text": tts_text,
         "anchor_phrase": anchor_phrase,
         "on_screen_visual": on_screen_visual,
         "on_screen_text": on_screen_text,
@@ -1554,12 +1563,11 @@ CORE RETENTION, STORYTELLING, RECENT KNOWLEDGE & NICHE ISOLATION RULES (DO NOT S
 - STORYTELLING, ZERO FLUFF & TOPIC STABILITY: Feel like a captivating, irresistible story — straight to the point, zero unnecessary talk, zero rambling, zero off-topic drift.
 - COMPLETE EACH POINT: Finish this chapter's point completely on a decisive closing payoff sentence BEFORE introducing the transition bridge into the next point.
 - Change the visual or camera action every 3 to 5 seconds so every beat matches its exact spoken words.
-VOICE & PACING RULES (CRITICAL FOR HUMAN SOUND):
-- Write in short, natural, captivating spoken sentences (6 to 14 words per sentence).
-- Never use long, tangled sentences with multiple commas.
-- Use ellipses ("...") sparingly to force natural dramatic pauses before a big reveal.
-- Use periods instead of commas for crisp breath breaks between ideas.
-- Spell out tricky numbers and symbols phonetically when helpful so TTS reads them naturally.
+VOICE & PACING RULES (WRITE FOR THE EAR — KOKORO-ONNX):
+- Use natural contractions ("don't", "it's", "can't", "there's", "you'll") everywhere appropriate.
+- Vary sentence length deliberately: mix short 3–6 word punchy lines with medium flowing sentences. Never write monotonous textbook blocks.
+- Use punctuation ("—", "...", commas) to guide natural breathing and dramatic pauses before key reveals.
+- Output BOTH `"caption_text"` (exact spelling for on-screen subtitles) and `"tts_text"` (phonetic respelling for any tricky proper nouns, foreign names, or technical/medical terms so Kokoro-ONNX never mispronounces them). If no respelling is needed, omit `"tts_text"` or match `"caption_text"`.
 - Tie every beat's visual query directly to its spoken `anchor_phrase`. Prefer `"media_type": "video"` (Pixabay/Coverr B-roll) for action, scenes, weather, people, machines, and places; use `"media_type": "image"` (Wikimedia Commons) for exact diagrams, maps, charts, or historical objects. Clean spoken sentences only (no brackets or stage cues).
 - For every beat include `"on_screen_visual"` (ONLY prefix Beat 1 with `"BOLD NUMBER X pops up alone on screen FIRST — then cut to: ..."` when the prompt specifies `LISTICLE` / `is_numbered: true`), `"on_screen_text"` (2–4 bold words), `"music_cue"` (subtle cue), `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], and `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "chapter_boom", "none"].
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
@@ -2232,6 +2240,7 @@ def generate_script(
         f"{niche_lock}\n"
         f"{RECENT_KNOWLEDGE_PROFESSIONAL_RULES}\n"
         f"{STORYTELLING_NO_FLUFF_RULES}\n"
+        f"{WRITE_FOR_EAR_RULES}\n"
         f"LOCKED OUTLINE ({len(outline)} entries — MUST match count exactly and use every `proper_name` explicitly):\n"
         f"{outline_json_str}\n\n"
         f"Target duration: {target_minutes} minutes (~{target_words} spoken words across 3-4 `hook_beats` + ~{target_beats} fast 2-4.5 second `beats`, ~5-10 spoken words per beat).\n"
