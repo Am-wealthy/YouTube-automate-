@@ -77,23 +77,26 @@ DIRECTOR_SFX: tuple[str, ...] = (
     "none",
 )
 
-WRITE_FOR_EAR_RULES = """### WRITE FOR THE EAR, NOT THE EYE (REQUIRED FOR HUMAN-SOUNDING KOKORO-ONNX VOICEOVERS):
-1. Use natural contractions everywhere appropriate: "don't", "it's", "can't", "there's", "you'll", "wasn't", "they've", "we're" — never stiff uncontracted textbook phrasing.
-2. Deliberately vary sentence length: mix short 3–6 word punchy lines with medium flowing sentences (8–16 words). Never write monotonous blocks where every sentence has the same rhythm.
-3. Use punctuation to guide natural breathing and dramatic pauses before key reveals: em-dashes ("—"), ellipses ("..."), and crisp commas.
-4. Output TWO fields whenever any proper noun, foreign name, or technical/medical term could be mispronounced:
-   - "caption_text": exact, correctly spelled text for on-screen subtitles (e.g., "The city of Reykjavik sits on the Mid-Atlantic Ridge.").
-   - "tts_text": phonetic respelling for Kokoro ONLY (e.g., "The city of RAY-kyah-vik sits on the Mid-Atlantic Ridge.").
-   - When no phonetic respelling is needed, omit "tts_text" or set it identical to "caption_text" (and keep "narration" equal to "caption_text")."""
+WRITE_FOR_EAR_RULES = """### WRITE FOR THE EAR & PREVENT TTS GLITCHES (REQUIRED FOR KOKORO-ONNX):
+1. Use natural contractions everywhere: "don't", "it's", "can't", "there's", "you'll", "wasn't", "they've", "we're" — never stiff uncontracted textbook phrasing.
+2. Vary sentence length: follow a longer explanation with a punchy 3–6 word line. Never write monotonous blocks with the same rhythm.
+3. Avoid dense, multi-syllable academic jargon unless essential. Explain the idea in plain English first.
+4. Use punctuation to guide natural breathing and dramatic pauses before key reveals: em-dashes ("—"), ellipses ("..."), and crisp commas.
+5. Never end a beat on a weak trailing word like "them.", "it.", or "that." right before a cut — end each beat on a strong, complete thought so audio trimming never clips a syllable.
+6. Output TWO fields separately whenever any proper noun, foreign name, or science/code term could be mispronounced:
+   - "caption_text": exact, correctly spelled text for on-screen subtitles (e.g., "The transcriptomic shift activates REP15 within hours.").
+   - "tts_text": phonetic respelling for Kokoro ONLY (e.g., "The tran-scrip-TOH-mik shift activates R-E-P fifteen within hours.").
+   - When no phonetic respelling is needed, set "tts_text" identical to "caption_text" (and keep "narration" equal to "caption_text")."""
 
 HUMAN_PACING_RULES = """### VOICE & PACING RULES (KOKORO-ONNX — WARM, NATURAL, HUMAN DELIVERY):
 1. Primary Voice Engine: Kokoro-ONNX (default documentary voice: "am_michael" for US male, "bm_george" for UK male, or "af_heart" for female) at speed=1.02 to 1.05 (default 1.03).
 2. Write natural spoken narration for a FULL beat at a time (never robotic choppy fragments) so Kokoro's intonation flows naturally across sentences.
 3. Human Rhythm Tricks:
    - Use natural contractions ("don't", "it's", "can't", "there's", "you'll").
-   - Mix short 3–6 word punchy lines with medium flowing sentences.
+   - Follow longer explanations with a punchy 3–6 word line.
    - Use em-dashes ("—"), ellipses ("..."), and commas for authentic breathing and pauses before reveals.
-   - Provide "caption_text" (exact spelling for subtitles) and "tts_text" (phonetic respelling for tricky proper nouns, foreign names, or technical/medical terms)."""
+   - Never end a beat on a weak trailing word ("them.", "it.", "that."); close on a strong, complete thought.
+   - Provide "caption_text" (exact subtitle spelling) and "tts_text" (phonetic respelling for hard proper nouns, foreign names, or science/code terms)."""
 
 CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICTLY TO EVERY TOPIC):
 1. Lock onto the single chosen topic from the first word to the last — NEVER drift off-context, ramble, or repeat the same point in circles.
@@ -101,10 +104,10 @@ CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICT
 3. Every single sentence must add NEW information directly tied to the topic — delete all fluff, filler, and vague intros.
 4. Pair every spoken line with a specific visual / B-roll cue so the clips on screen always match the exact point being made.
 5. Keep the pace fast by changing the visual or camera action every 3 to 5 seconds.
-6. Use the Curiosity Gap (Open Loops): tease a payoff early (e.g., "The third one is the most surprising" or "And the reason why happens at the very end") while staying 100% on-topic.
-7. Open with a punchy 3 to 5 second hook delivering the title's promise + strongest visual immediately.
-8. For Short-Form: ensure the final spoken sentence ends on a COMPLETE, satisfying payoff line. NEVER append or repeat the opening hook sentence at the end of the script, and NEVER cut off mid-sentence.
-9. Close with a 1-sentence main takeaway ending on a complete payoff AND 1 simple question to spark comments.
+6. Use the Curiosity Gap (Open Loops): tease a payoff early while staying 100% on-topic.
+7. Open immediately with the exact subject and core hook in the first 2 seconds — cut throat-clearing ("Today we're going to explore...", "Did you know that...").
+8. For Short-Form: ensure the final spoken sentence ends on a COMPLETE, sharp payoff line. NEVER append or repeat the opening hook sentence at the end, and NEVER cut off mid-sentence.
+9. Close cleanly: blend the final takeaway into one sharp closing line, or make any closing CTA a 1-line curiosity tease directly tied to the topic — NEVER a flat generic question like "What should we cover next?".
 10. Include 3 to 5 specific hashtags matching the exact topic.
 11. NICHE ISOLATION (CRITICAL): One video = one niche ([Nature | Psychology | Earth | Animals | Mysteries]) = one central premise. Lock 100% of the script inside the single randomly chosen primary niche — NEVER blend or combine multiple niches in one video."""
 
@@ -121,31 +124,28 @@ STORYTELLING_NO_FLUFF_RULES = """### STORYTELLING, CAPTIVATION & ZERO-FLUFF RULE
 4. Earn curiosity organically: open a real question or tension early, build clear cause -> effect stakes, and deliver a genuinely satisfying payoff so viewers feel compelled to finish watching.
 5. Complete every thought cleanly: finish each point or beat with a decisive closing line before moving on — never trail off, overlap two subjects in the same breath, or cut a sentence short."""
 
-SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT-FORM DOCUMENTARY STRUCTURE (45–60 SECONDS, 4–5 CONNECTED BEATS — NO ROBOTIC "NUMBER 1, 2, 3" CARDS):
-After the Clickable Title card display and spoken callout:
-1. SUBJECT FIRST, EARNED HOOK (Beat 1 — stage: "hook", ~8–10s):
-   - Paste the Clickable Title (clean short topic title, no #shorts) boldly front-center FIRST from 0:00 while the voiceover calls it out aloud.
-   - Name the exact required_entity within the first 2 seconds.
-   - If using a contrarian hook ("prove X wrong"), state the actual misconception in one short clause and promise the real mechanism.
+SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT-FORM CONVERSATIONAL STRUCTURE (45–60 SECONDS, 5 CONNECTED BEATS — NO LISTICLE WHIPLASH):
+1. STRAIGHT TO THE POINT (Beat 1 — stage: "hook", ~8–10s):
+   - Open immediately with the exact subject and the core hook in the first 2 seconds.
+   - Cut all textbook fluff, throat-clearing, and bloated intros ("Today we're going to explore...", "Did you know that...").
+   - Every single sentence must move the story forward by explaining a concrete fact or cause -> effect.
    - Set "entryNumber": 0 and "badgeLabel": "HOOK".
-2. NARRATIVE ARC (4–5 connected beats, NO robotic "Number 1, 2, 3" cards or spoken number prefixes):
-   - hook: Hook & Misconception
-   - mechanism: Core Anatomy / Mechanism (what makes it work; explain cause -> effect, not raw measurements)
-   - advantage: Real-World Advantage (how it changes survival, performance, or behavior)
-   - tradeoff: Limits / Trade-off (real constraint or cost that adds credibility and depth)
-   - payoff: Payoff Takeaway (complete, satisfying final sentence — NEVER repeat the opening hook, NEVER cut off mid-sentence)
-3. DEPTH OVER SPEED:
-   - Give every beat room to breathe: roughly 8–12 seconds of spoken copy (min_duration_sec: 8, ~20–28 words per beat).
-   - Explain cause -> effect with smooth transitions between beats; cut filler adjectives and trivia-list pacing.
+2. SEAMLESS FLOW (5-beat arc written as ONE continuous conversation):
+   - hook: Subject + core hook & misconception
+   - mechanism: What makes it work (plain English first, cause -> effect)
+   - advantage: Why that matters in the real world
+   - limits: The real catch, cost, or vulnerability
+   - payoff: One sharp closing line (NO tacked-on generic CTA like "What should we cover next?")
+   - NEVER use robotic transition labels ("Number one", "First", "Next", "Point two").
+   - Connect every beat with a smooth conversational bridge ("Here's why that matters...", "The catch is...", "And that's what makes...").
+3. CLEAN BEAT SEAMS & DEPTH:
+   - Give every beat room to breathe (~8–12s, min_duration_sec: 8, ~18–26 spoken words).
+   - Never end a beat on a weak trailing word like "them.", "it.", or "that." — finish on a strong, complete thought so audio trimming never clips a syllable.
 4. DOMAIN & ENTITY LOCK (ANTI-DRIFT):
-   - Declare "domain" (e.g., marine_biology, astronomy, terrestrial_wildlife, geology, engineering, ancient_history, psychology, physics).
-   - Declare "required_entity" (exact subject name locked across all beats).
-   - Declare "forbidden_domains" (e.g., if domain is marine_biology, forbid ["space", "planets", "land_mammals"]).
+   - Declare "domain", "required_entity", and "forbidden_domains".
 5. STRICT MEDIA QUERIES:
    - Every beat's "visual_query" MUST explicitly include required_entity + the concrete physical action or feature shown. Never output generic nouns alone.
-   - Every beat MUST include "fallback_visual" (clean, subject-accurate backup description) and "on_screen_caption" (punchy 2–5 word visual caption).
-6. REJECT MISMATCHES:
-   - Any candidate clip or image that does not clearly depict required_entity or matches forbidden_domains MUST be discarded before rendering."""
+   - Discard any candidate clip/image that doesn't depict required_entity or matches forbidden_domains."""
 
 LONG_SCRIPT_STRUCTURE_RULES = """### MANDATORY LONG-FORM STORYTELLING & SMART-NUMBERING STRUCTURE:
 1. THE HOOK (`hook_beats`, 0–15 seconds — ALWAYS `chapter_number: 0`, NEVER `#1`!):
@@ -1236,10 +1236,25 @@ def ensure_complete_payoff_ending(
     )
     dangling_tail_re = re.compile(r"(?:\.\.\.|…|[,;:\u2014\u2013-]+)$")
 
+    generic_cta_re = re.compile(
+        r"^(?:"
+        r"what\s+(?:should|do\s+you\s+want\s+(?:us|me)\s+to)\s+(?:we\s+)?(?:cover|break\s+down|explore|do|explain)\s+next\b|"
+        r"which\s+[^?]{1,50}\s+should\s+(?:we|i)\s+(?:cover|break\s+down|explore|do|explain)\s+next\b|"
+        r"let\s+(?:me|us)\s+know\s+(?:in\s+the\s+comments|below)\b|"
+        r"comment\s+(?:below|your\s+thoughts)\b|"
+        r"drop\s+a\s+comment\b|"
+        r"subscribe\s+for\s+more\b"
+        r")",
+        flags=re.IGNORECASE,
+    )
+
     kept: list[str] = []
     for idx, sent in enumerate(raw_sents):
         s_toks = _sent_toks(sent)
         is_trailing = idx == len(raw_sents) - 1
+        # Drop flat generic tacked-on CTA questions (e.g., "What should we cover next?")
+        if is_trailing and idx > 0 and generic_cta_re.search(sent):
+            continue
         # Drop trailing ellipsis/incomplete loop fragments (e.g., "Because rushing rivers...")
         if dangling_tail_re.search(sent) and (
             is_trailing or dangling_lead_re.match(sent) or len(s_toks) <= 5
@@ -1273,11 +1288,12 @@ def ensure_complete_payoff_ending(
     return result
 
 
-SHORT_ARC_STAGES: tuple[str, ...] = ("hook", "mechanism", "advantage", "tradeoff", "payoff")
+SHORT_ARC_STAGES: tuple[str, ...] = ("hook", "mechanism", "advantage", "limits", "payoff")
 SHORT_STAGE_BADGES: dict[str, str] = {
     "hook": "HOOK",
     "mechanism": "MECHANISM",
     "advantage": "ADVANTAGE",
+    "limits": "LIMITS",
     "tradeoff": "LIMITS",
     "payoff": "PAYOFF",
 }
@@ -1390,7 +1406,7 @@ def expand_forbidden_keywords(forbidden_domains: list[str] | tuple[str, ...]) ->
 
 
 def normalize_short_stage(raw_stage: str, idx: int, total: int) -> str:
-    """Normalize a Short beat stage into hook | mechanism | advantage | tradeoff | payoff."""
+    """Normalize a Short beat stage into hook | mechanism | advantage | limits | payoff."""
     low = re.sub(r"[^a-z]+", "", str(raw_stage or "").strip().lower())
     if low in SHORT_ARC_STAGES:
         return low
@@ -1400,8 +1416,8 @@ def normalize_short_stage(raw_stage: str, idx: int, total: int) -> str:
         return "mechanism"
     if "advant" in low or "surviv" in low or "benefit" in low or "edge" in low:
         return "advantage"
-    if "trade" in low or "limit" in low or "risk" in low or "cost" in low or "weak" in low:
-        return "tradeoff"
+    if "limit" in low or "trade" in low or "risk" in low or "cost" in low or "weak" in low or "catch" in low:
+        return "limits"
     if "payoff" in low or "takeaway" in low or "end" in low or "outro" in low or "conclu" in low:
         return "payoff"
     if idx == 1:
@@ -1414,17 +1430,18 @@ def normalize_short_stage(raw_stage: str, idx: int, total: int) -> str:
 
 
 def strip_robotic_number_lead(narration: str) -> str:
-    """Remove robotic 'Number one. The first...' countdown prefixes from Short documentary narration."""
+    """Remove robotic listicle transition labels ('Number one.', 'First,', 'Next,', 'Point two.') from Short beats."""
     s = str(narration or "").strip()
     if not s:
         return s
     s = re.sub(
-        r"^(?:number\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)[.:\-—]?\s*"
+        r"^(?:(?:number|point)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)[.:\-—,]?\s*"
         r"(?:the\s+(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+[a-z]+[.:\-—]?\s*)?)",
         "",
         s,
         flags=re.IGNORECASE,
     ).strip()
+    s = re.sub(r"^(?:first(?:ly)?|second(?:ly)?|third(?:ly)?|next)[,:—-]\s+", "", s, flags=re.IGNORECASE).strip()
     s = re.sub(r"^#\s*\d+[.:\-—]?\s*", "", s).strip()
     if s and s[0].islower():
         s = s[0].upper() + s[1:]
@@ -1432,7 +1449,7 @@ def strip_robotic_number_lead(narration: str) -> str:
 
 
 def build_short_json_output(plan: dict[str, Any]) -> dict[str, Any]:
-    """Build the exact clean Short-form JSON output schema requested for authoritative vertical documentaries."""
+    """Build the clean Short-form JSON output schema with dual caption_text/tts_text fields."""
     title = str(plan.get("title") or "").strip()
     domain = str(plan.get("domain") or infer_short_domain(str(plan.get("chosenTopic") or title), str(plan.get("primaryNiche") or ""))).strip()
     required_entity = str(plan.get("required_entity") or plan.get("mainSubject") or infer_main_subject(str(plan.get("chosenTopic") or title), title)).strip()
@@ -1445,10 +1462,14 @@ def build_short_json_output(plan: dict[str, Any]) -> dict[str, Any]:
         vq = str(b.get("visual_query") or b.get("visualQuery") or b.get("searchQuery") or "").strip()
         fb_vis = str(b.get("fallback_visual") or b.get("fallbackVisual") or "").strip()
         cap = str(b.get("on_screen_caption") or b.get("onScreenText") or b.get("stageTitle") or "").strip()
+        caption_txt = str(b.get("caption_text") or b.get("narration") or "").strip()
+        tts_txt = str(b.get("tts_text") or caption_txt).strip()
         min_d = int(round(max(8, float(b.get("min_duration_sec") or b.get("durationSec") or 8))))
         out_beats.append({
             "stage": stage,
-            "narration": str(b.get("narration") or "").strip(),
+            "caption_text": caption_txt,
+            "tts_text": tts_txt,
+            "narration": caption_txt,
             "on_screen_caption": cap,
             "visual_query": vq,
             "fallback_visual": fb_vis,

@@ -630,9 +630,10 @@ def generate_script_with_gemini(
     prompt_domain = infer_short_domain(topic, locked_niche)
     prompt_forbidden = default_forbidden_domains(prompt_domain)
 
-    prompt = f"""You are a senior short-form documentary writer and visual director locked strictly inside ONE niche from [Nature | Psychology | Earth | Animals | Mysteries]: {locked_niche} (domain: {prompt_domain}).
-Produce a cohesive 45–60 second vertical documentary script that builds real authority—never a rushed, disconnected trivia list—about:
+    prompt = f"""You are a senior short-form scriptwriter writing for spoken audio (TTS + vertical video), locked strictly inside ONE niche from [Nature | Psychology | Earth | Animals | Mysteries]: {locked_niche} (domain: {prompt_domain}).
+Write a tight, straight-to-the-point 45–58 second script about:
 "{topic}"
+It must flow naturally from start to finish with zero filler, zero jargon glitches, and clean beat seams.
 {angle_block}
 {niche_lock}
 
@@ -648,20 +649,27 @@ Produce a cohesive 45–60 second vertical documentary script that builds real a
 
 {SHORT_SCRIPT_STRUCTURE_RULES}
 
-STRICT RULES:
-1. Return ONLY valid JSON (no markdown fences, no commentary).
-2. Produce 4 or 5 connected beats (prefer 5: hook, mechanism, advantage, tradeoff, payoff). NO robotic "Number 1, 2, 3" cards or spoken number prefixes!
-   - Beat 1 (stage: "hook"): After displaying the Clickable Title card and calling it out aloud, name the exact required_entity in the first 2 seconds. If using a contrarian hook ("prove X wrong"), state the actual misconception in one short clause and promise the real mechanism.
-   - Beat 2 (stage: "mechanism"): Core Anatomy / Mechanism — explain what makes it work using clear cause -> effect, not just raw measurements.
-   - Beat 3 (stage: "advantage"): Real-World Advantage — explain how that mechanism changes survival, performance, or behavior.
-   - Beat 4 (stage: "tradeoff"): Limits / Trade-off — explain the real cost, limit, or vulnerability that gives the documentary credibility and depth.
-   - Beat 5 (stage: "payoff"): Payoff Takeaway — end on one complete, satisfying concluding sentence. NEVER append or repeat Beat 1's opening hook sentence, and NEVER cut off mid-sentence.
-3. Depth Over Speed: give each beat room to breathe (8–12 seconds of spoken copy, min_duration_sec: 8, roughly 20–28 spoken words per beat). Total spoken duration 45–57 seconds (~105–138 words total). Cut filler adjectives.
-4. Domain & Entity Lock (Anti-Drift): declare top-level "domain" (e.g. "{prompt_domain}"), "required_entity" (exact subject name), and "forbidden_domains" (e.g. {json.dumps(prompt_forbidden)}).
-5. Strict Media Queries: EVERY beat's "visual_query" MUST explicitly include required_entity + the concrete physical action shown in that beat. NEVER output generic nouns alone.
-6. Every beat MUST include "stage", "narration", "on_screen_caption" (2–5 punchy words), "visual_query", "fallback_visual" (clean subject-accurate backup description), "matchCheck" (one short sentence proving visual matches narration), and "min_duration_sec" (>= 8).
-7. Optional per-beat voice & direction fields: "caption_text" (exact subtitle spelling), "tts_text" (phonetic respelling only when a proper noun, foreign name, or technical term is tricky for Kokoro-ONNX), "stageTitle" (2–4 uppercase words), "mediaPreference" ("video" | "image" | "ai"), "aiPrompt", "cameraMotion", "overlay", "sfx", "flowPrompt", "statusStamp", "musicCue".
-8. Also include "hashtags" (3–5 specific hashtags), "ending_takeaway" (1-sentence payoff), "comment_prompt" (1 simple question), and "thumbnail_idea".
+1. STRAIGHT TO THE POINT (NO PADDING):
+   - Open immediately with the exact subject and the core hook in the first 2 seconds.
+   - Cut all textbook fluff, throat-clearing, and bloated intros ("Today we're going to explore...", "Did you know that...").
+   - Every single sentence must move the story forward by explaining a concrete fact or cause -> effect.
+2. SEAMLESS FLOW (NO LISTICLE WHIPLASH):
+   - Keep the 5-beat arc (hook | mechanism | advantage | limits | payoff), written so it reads like ONE continuous conversation.
+   - NEVER use robotic transition labels ("Number one", "First", "Next", "Point two").
+   - Connect every beat naturally with a smooth conversational bridge ("Here's why that matters...", "The catch is...", "And that's what makes...").
+3. WRITE FOR THE EAR & PREVENT TTS GLITCHES:
+   - Use natural contractions everywhere ("don't", "it's", "can't", "there's", "you'll").
+   - Vary sentence length: follow a longer explanation with a punchy 3–6 word line.
+   - Avoid dense, multi-syllable academic jargon unless essential. Explain the idea in plain English first.
+   - Never end a beat on a weak trailing word like "them.", "it.", or "that." right before a cut — end each beat on a strong, complete thought so audio trimming never clips a syllable.
+   - Output "caption_text" (exact spelling for on-screen subtitles) separately from "tts_text" (phonetic respelling for any hard proper noun, foreign name, or science/code term, e.g., transcriptomic -> tran-scrip-TOH-mik, REP15 -> R-E-P fifteen).
+4. CLEAN ENDING (NO TACKED-ON CTA):
+   - Blend the final takeaway into one sharp closing line.
+   - Either end cleanly on the payoff OR make the final line a 1-line curiosity tease directly tied to the topic — NEVER a flat generic question like "What should we cover next?".
+5. VISUAL & DOMAIN LOCK:
+   - Declare top-level "domain" (e.g. "{prompt_domain}"), "required_entity" (exact subject name), and "forbidden_domains" (e.g. {json.dumps(prompt_forbidden)}).
+   - EVERY beat's "visual_query" MUST explicitly include required_entity + the physical action shown.
+   - Return ONLY valid JSON (no markdown fences, no commentary). Include "hashtags" (3–5 specific hashtags), "ending_takeaway", and "thumbnail_idea".
 
 EXACT JSON SCHEMA:
 {{
@@ -673,47 +681,47 @@ EXACT JSON SCHEMA:
   "beats": [
     {{
       "stage": "hook",
-      "narration": "Why the Giant Pacific Octopus Doesn't Really Camouflage. Most people think the Giant Pacific Octopus just copies colors like paint. In reality, it runs a living electrical screen across its skin.",
+      "caption_text": "Why the Giant Pacific Octopus Doesn't Really Camouflage. Most people think it copies colors like paint. Nope — it runs a living screen across its skin.",
+      "tts_text": "Why the Giant Pacific Octopus Doesn't Really Camouflage. Most people think it copies colors like paint. Nope — it runs a living screen across its skin.",
       "on_screen_caption": "NOT JUST PAINT",
       "visual_query": "giant pacific octopus shifting skin color coral reef",
-      "fallback_visual": "Clean close-up photograph of a Giant Pacific Octopus resting over textured reef rock showing pigment patterns.",
-      "matchCheck": "Shows the Giant Pacific Octopus changing skin pattern in real time over the reef.",
+      "fallback_visual": "Clean close-up photo of a Giant Pacific Octopus resting over textured reef rock.",
       "min_duration_sec": 9
     }},
     {{
       "stage": "mechanism",
-      "narration": "Beneath the Giant Pacific Octopus skin sit millions of tiny pigment sacs called chromatophores. Microscopic muscles pull each sac open in milliseconds... because its nervous system wires them straight to its brain.",
+      "caption_text": "Right under its skin sit millions of tiny color sacs called chromatophores. Tiny muscles snap each sac open in milliseconds... because nerves wire straight to its brain.",
+      "tts_text": "Right under its skin sit millions of tiny color sacs called kroh-MAT-uh-fors. Tiny muscles snap each sac open in milliseconds... because nerves wire straight to its brain.",
       "on_screen_caption": "LIVING PIXEL SACS",
       "visual_query": "giant pacific octopus skin chromatophores macro pulsing",
-      "fallback_visual": "Labeled macro diagram of Giant Pacific Octopus skin showing chromatophore sacs expanding under muscle tension.",
-      "matchCheck": "Highlights the expanding pigment sacs inside Giant Pacific Octopus skin that drive rapid color shifts.",
+      "fallback_visual": "Macro diagram of Giant Pacific Octopus skin showing expanding pigment sacs.",
       "min_duration_sec": 10
     }},
     {{
       "stage": "advantage",
-      "narration": "That direct wiring lets the Giant Pacific Octopus shift both color and bump texture in under a second. Predators swim straight past... because the reef silhouette matches rock, kelp, and shadow simultaneously.",
-      "on_screen_caption": "DISAPPEARS IN 1 SEC",
+      "caption_text": "Here's why that matters — the Giant Pacific Octopus shifts color and bump texture in under a second. Predators glide right past the reef without spotting a single outline.",
+      "tts_text": "Here's why that matters — the Giant Pacific Octopus shifts color and bump texture in under a second. Predators glide right past the reef without spotting a single outline.",
+      "on_screen_caption": "GONE IN ONE SECOND",
       "visual_query": "giant pacific octopus camouflaging rocky ocean floor",
-      "fallback_visual": "Verified daylight underwater shot of a Giant Pacific Octopus matching surrounding reef rock texture.",
-      "matchCheck": "Shows the Giant Pacific Octopus blending color and texture seamlessly into the reef.",
+      "fallback_visual": "Daylight underwater shot of a Giant Pacific Octopus matching surrounding reef texture.",
       "min_duration_sec": 10
     }},
     {{
-      "stage": "tradeoff",
-      "narration": "There is a steep cost. The Giant Pacific Octopus appears to be colorblind, so its skin matches brightness and pattern through light-sensing proteins... and firing millions of sacs burns precious oxygen during every escape.",
-      "on_screen_caption": "COLORBLIND TRADEOFF",
+      "stage": "limits",
+      "caption_text": "The catch is... the Giant Pacific Octopus is basically colorblind. Its skin tracks light and contrast instead — and firing millions of sacs burns oxygen fast during every escape.",
+      "tts_text": "The catch is... the Giant Pacific Octopus is basically colorblind. Its skin tracks light and contrast instead — and firing millions of sacs burns oxygen fast during every escape.",
+      "on_screen_caption": "COLORBLIND CATCH",
       "visual_query": "giant pacific octopus breathing mantle gill siphon close up",
-      "fallback_visual": "Labeled close-up of a Giant Pacific Octopus mantle highlighting oxygen demand during skin activation.",
-      "matchCheck": "Shows the Giant Pacific Octopus breathing rapidly to sustain its oxygen-hungry skin system.",
+      "fallback_visual": "Close-up of a Giant Pacific Octopus mantle highlighting rapid breathing during escape.",
       "min_duration_sec": 10
     }},
     {{
       "stage": "payoff",
-      "narration": "So the Giant Pacific Octopus isn't painting a disguise... it is running a biological display engineered by evolution to vanish on demand. Which ocean mechanism should we break down next?",
-      "on_screen_caption": "BIOLOGICAL DISPLAY",
+      "caption_text": "And that's what makes the Giant Pacific Octopus so eerie — it isn't painting a disguise, it's broadcasting the ocean floor in real time.",
+      "tts_text": "And that's what makes the Giant Pacific Octopus so eerie — it isn't painting a disguise, it's broadcasting the ocean floor in real time.",
+      "on_screen_caption": "LIVING OCEAN SCREEN",
       "visual_query": "giant pacific octopus gliding calmly over kelp reef",
-      "fallback_visual": "Wide verified underwater shot of a Giant Pacific Octopus gliding calmly across a sunlit kelp reef.",
-      "matchCheck": "Closes on a clear full-body view of the Giant Pacific Octopus moving across its natural reef habitat.",
+      "fallback_visual": "Wide underwater shot of a Giant Pacific Octopus gliding calmly across a kelp reef.",
       "min_duration_sec": 9
     }}
   ]
@@ -784,7 +792,7 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
             "title": "Why Thick Walls Alone Don't Save a Concrete Dam Spillway #shorts",
             "thumbnail_idea": "Massive turquoise river flowing down a stepped concrete dam spillway — SHAPE BEATS THICKNESS",
             "ending_takeaway": "A concrete dam spillway survives decades because its stepped geometry removes water energy before it hits the riverbed.",
-            "comment_prompt": "Which engineering tradeoff surprised you the most?",
+            "comment_prompt": "Would you trust shaped concrete over a thicker wall?",
             "hashtags": ["#Engineering", "#ConcreteDam", "#FluidDynamics", "#Shorts"],
             "beats": [
                 {
@@ -794,7 +802,8 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stageTitle": "WALLS AREN'T ENOUGH",
                     "on_screen_caption": "SHAPE BEATS THICKNESS",
                     "anchorPhrase": "concrete dam spillway",
-                    "narration": "Why Thick Walls Alone Don't Save a Concrete Dam Spillway. Most people assume thicker concrete stops a flood... but the real fix happens by reshaping the chute itself.",
+                    "caption_text": "Why Thick Walls Alone Don't Save a Concrete Dam Spillway. Thicker concrete won't stop a flood — the real fix shapes the slope.",
+                    "tts_text": "Why Thick Walls Alone Don't Save a Concrete Dam Spillway. Thicker concrete won't stop a flood — the real fix shapes the slope.",
                     "onScreenVisual": "TITLE CARD pasted boldly front-center: 'Why Thick Walls Alone Don't Save a Concrete Dam Spillway' FIRST as voiceover calls it out — then cut to: Wide dramatic vertical shot of rushing river water pouring down a tall concrete dam spillway.",
                     "visual_query": "concrete dam spillway rushing river discharge",
                     "fallbackQuery": "concrete dam spillway water",
@@ -814,7 +823,8 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stageTitle": "STEPPED ENERGY DROP",
                     "on_screen_caption": "STEPS BREAK SPEED",
                     "anchorPhrase": "stepped concrete chutes",
-                    "narration": "A concrete dam spillway faces water accelerated by gravity to highway speeds. By carving stepped concrete chutes into the slope, each drop traps air pockets and turns forward force into harmless foam.",
+                    "caption_text": "Gravity rockets water down a concrete dam spillway at highway speed. Carved stepped concrete chutes trap air pockets... turning brutal force into harmless foam.",
+                    "tts_text": "Gravity rockets water down a concrete dam spillway at highway speed. Carved stepped concrete chutes trap air pockets... turning brutal force into harmless foam.",
                     "onScreenVisual": "Close-up vertical shot of river water breaking into white foam down a stepped concrete dam spillway channel.",
                     "visual_query": "concrete dam spillway stepped channel foam cascade",
                     "fallbackQuery": "concrete dam spillway stepped",
@@ -835,7 +845,8 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stageTitle": "STILLING BASIN CALM",
                     "on_screen_caption": "CALMS THE BASE",
                     "anchorPhrase": "deep stilling basin",
-                    "narration": "At the bottom, a concrete dam spillway funnels that slowed foam into a deep stilling basin. Instead of carving underneath the foundation, the remaining surge folds backward on itself and exits as a calm river.",
+                    "caption_text": "Here's why that matters — at the bottom, a deep stilling basin curls the slowed foam back on itself. The river exits calm instead of chewing underneath the wall.",
+                    "tts_text": "Here's why that matters — at the bottom, a deep stilling basin curls the slowed foam back on itself. The river exits calm instead of chewing underneath the wall.",
                     "onScreenVisual": "Steady shot of churning foam settling into clear turquoise water inside a concrete dam spillway stilling basin.",
                     "visual_query": "concrete dam spillway stilling basin calm outflow",
                     "fallbackQuery": "concrete dam spillway basin",
@@ -850,13 +861,14 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "musicCue": "warm steady rhythm",
                 },
                 {
-                    "stage": "tradeoff",
+                    "stage": "limits",
                     "durationSec": 10.0,
                     "min_duration_sec": 9,
                     "stageTitle": "CAVITATION WEAR LIMIT",
                     "on_screen_caption": "BUBBLES PIT CONCRETE",
                     "anchorPhrase": "cavitation bubbles",
-                    "narration": "Yet this concrete dam spillway design carries a strict limit. When floodwater runs too fast over tiny rough seams, collapsing cavitation bubbles chip the concrete away... forcing crews to build air vents and inspect every season.",
+                    "caption_text": "The catch is... tiny rough seams still create collapsing cavitation bubbles that chip solid concrete away. That's why crews build air vents and inspect every season.",
+                    "tts_text": "The catch is... tiny rough seams still create collapsing kav-ih-TAY-shun bubbles that chip solid concrete away. That's why crews build air vents and inspect every season.",
                     "onScreenVisual": "Close-up inspection view of textured concrete surfaces and aeration slots along a concrete dam spillway wall.",
                     "visual_query": "concrete dam spillway aeration vent wall inspection",
                     "fallbackQuery": "concrete dam spillway concrete wall",
@@ -876,7 +888,8 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stageTitle": "GEOMETRY BEATS BRUTE FORCE",
                     "on_screen_caption": "DESIGN OVER MASS",
                     "anchorPhrase": "survives for decades",
-                    "narration": "A concrete dam spillway survives for decades because engineers guide water's energy instead of fighting it head-on with thicker walls. Which landmark structure should we break down next?",
+                    "caption_text": "And that's what makes a concrete dam spillway last for decades — smart geometry guides the river instead of fighting brute force.",
+                    "tts_text": "And that's what makes a concrete dam spillway last for decades — smart geometry guides the river instead of fighting brute force.",
                     "onScreenVisual": "Slow aerial pullback shot of a calm sunlit river flowing away from a sturdy concrete dam spillway.",
                     "visual_query": "concrete dam spillway calm river aerial overview",
                     "fallbackQuery": "concrete dam spillway overview",
@@ -1185,11 +1198,11 @@ def synthesize_beats_voiceover(
             caption_txt = str(b.get("caption_text") or b.get("narration") or "").strip()
             tts_txt = str(b.get("tts_text") or caption_txt).strip()
             stage_name = str(b.get("stage") or "").strip().lower()
-            is_reveal_beat = stage_name in ("tradeoff", "payoff") and idx_b > 0
+            is_reveal_beat = stage_name in ("limits", "tradeoff", "payoff") and idx_b > 0
             # Trailing tight pause after each beat (0ms after final beat)
             if idx_b < len(beats) - 1:
                 next_stage = str(beats[idx_b + 1].get("stage") or "").strip().lower()
-                next_is_reveal = next_stage in ("tradeoff", "payoff")
+                next_is_reveal = next_stage in ("limits", "tradeoff", "payoff")
                 pause_after = compute_beat_pause_sec(is_reveal=next_is_reveal, default_pause=NORMAL_BEAT_PAUSE_SEC)
             else:
                 pause_after = 0.0
