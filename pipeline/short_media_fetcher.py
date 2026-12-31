@@ -76,6 +76,7 @@ BAD_TITLE_WORDS = (
     "particles", "blurry", "screen saver", "screensaver", "placeholder",
     "neon grid", "stock loop", "vj loop", "visual effects", "silhouette",
     "dark room", "pattern", "tunnel loop", "glowing dots", "lens flare",
+    "costume", "cosplay", "mask", "unkeyed", "chroma key", "meme",
 )
 
 HEADERS_UA = {
@@ -120,11 +121,18 @@ def _relevance_score(
     main_subject: str = "",
     domain: str = "",
     forbidden_domains: list[str] | tuple[str, ...] = (),
+    forbidden_terms: list[str] | tuple[str, ...] = (),
 ) -> float:
-    """Compute a strict domain/entity-locked relevance score rejecting forbidden domains, wrong species, and filler."""
+    """Compute a strict domain/entity-locked relevance score rejecting forbidden domains, forbidden terms, wrong species, and filler."""
     _ = domain
     if _violates_forbidden_domains(candidate_text, forbidden_domains):
         return -12.0
+    if forbidden_terms and candidate_text:
+        cand_low = str(candidate_text).lower()
+        for ft in forbidden_terms:
+            fts = str(ft or "").strip().lower()
+            if fts and re.search(rf"\b{re.escape(fts)}\b", cand_low):
+                return -12.0
     if _has_bad_metadata(candidate_text):
         return -10.0
 
@@ -818,6 +826,7 @@ def _pick_best_from_candidates(
     main_subject: str = "",
     domain: str = "",
     forbidden_domains: list[str] | tuple[str, ...] = (),
+    forbidden_terms: list[str] | tuple[str, ...] = (),
 ) -> tuple[str, str, str] | None:
     scored: list[tuple[float, dict[str, Any]]] = []
     rejected_forbidden = 0
@@ -835,6 +844,7 @@ def _pick_best_from_candidates(
             main_subject=main_subject,
             domain=domain,
             forbidden_domains=forbidden_domains,
+            forbidden_terms=forbidden_terms,
         )
         if sc == -12.0:
             rejected_forbidden += 1
@@ -902,6 +912,8 @@ def resolve_beat_media(
             locked_forbidden = default_forbidden_domains(locked_domain)
     else:
         locked_forbidden = [str(d).strip().lower() for d in forbidden_domains if str(d).strip()]
+    raw_fb_terms = beat.get("forbidden_terms") or beat.get("forbiddenTerms") or beat.get("reject_if_any") or ()
+    beat_forbidden_terms = [str(t).strip().lower() for t in raw_fb_terms if str(t).strip()] if isinstance(raw_fb_terms, (list, tuple)) else []
     raw_query = str(beat.get("visual_query") or beat.get("searchQuery") or beat.get("visualQuery") or "").strip() or str(beat.get("stageTitle") or topic).strip()
     raw_fb = str(beat.get("fallbackQuery") or "").strip()
     query = ensure_subject_locked_query(raw_query, subject, action_hint=str(beat.get("stageTitle") or ""))
@@ -934,6 +946,7 @@ def resolve_beat_media(
             ctx, v_cands, q, narration, beat_idx, duration_sec,
             min_score=strict_video_min, main_subject=subject,
             domain=locked_domain, forbidden_domains=locked_forbidden,
+            forbidden_terms=beat_forbidden_terms,
         )
         if hit is not None:
             _record_verified_asset(ctx, hit)
@@ -946,6 +959,7 @@ def resolve_beat_media(
                 ctx, v_cands, q, narration, beat_idx, duration_sec,
                 min_score=1.65, main_subject=subject,
                 domain=locked_domain, forbidden_domains=locked_forbidden,
+                forbidden_terms=beat_forbidden_terms,
             )
             if hit is not None:
                 _record_verified_asset(ctx, hit)
@@ -970,6 +984,7 @@ def resolve_beat_media(
             ctx, i_cands, q, narration, beat_idx, duration_sec,
             min_score=1.75, main_subject=subject,
             domain=locked_domain, forbidden_domains=locked_forbidden,
+            forbidden_terms=beat_forbidden_terms,
         )
         if hit is not None:
             _record_verified_asset(ctx, hit)

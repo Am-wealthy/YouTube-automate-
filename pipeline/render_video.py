@@ -5127,7 +5127,7 @@ def main() -> int:
                 fts = str(ft).strip()
                 if fts and fts.lower() not in {r.lower() for r in base_reject}:
                     base_reject.append(fts)
-            for u_block in ("green screen", "chroma key", "pet", "dog", "cat", "puppy", "kitten", "meme", "cartoon"):
+            for u_block in ("costume", "cosplay", "mask", "unkeyed", "green screen", "chroma key", "pet", "dog", "cat", "puppy", "kitten", "meme", "cartoon"):
                 if u_block not in {r.lower() for r in base_reject}:
                     base_reject.append(u_block)
             reject_if_any = base_reject or None

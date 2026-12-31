@@ -124,51 +124,53 @@ STORYTELLING_NO_FLUFF_RULES = """### STORYTELLING, CAPTIVATION & ZERO-FLUFF RULE
 4. Earn curiosity organically: open a real question or tension early, build clear cause -> effect stakes, and deliver a genuinely satisfying payoff so viewers feel compelled to finish watching.
 5. Complete every thought cleanly: finish each point or beat with a decisive closing line before moving on — never trail off, overlap two subjects in the same breath, or cut a sentence short."""
 
-SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT-FORM CONVERSATIONAL STRUCTURE (45–60 SECONDS, 5 CONNECTED BEATS — NO LISTICLE WHIPLASH):
-1. EXACT TOPIC & SUBJECT NAME FIRST (Beat 1 — stage: "hook", ~8–10s):
+CORE_STYLE_RULES = """### CORE STYLE RULES (STRICT — APPLIES TO BOTH SHORT & LONG VIDEOS):
+1. ONE UNBROKEN ARC: Never use bulleted list transitions ("First", "Number 5", "Next", "Point two"). Connect every thought with natural cause-and-effect bridges ("What you're seeing isn't...", "Here's the fascinating part...", "But there's even more to it...", "So no, it's not...").
+2. SPOKEN CADENCE & RHYTHM: Write for the ear, not a textbook. Use natural contractions ("isn't", "don't", "it's", "aren't", "can't", "there's"). Alternate between vivid stakes and short, punchy payoffs. Keep jargon minimal and immediately translated into plain English.
+3. FACT & CONSTRAINT LOCK: Every claim must strictly match the topic's reality. Never pad with off-topic examples or exaggerated claims unless explicitly flagged as a myth or visual comparison.
+4. COMPLETE SENTENCES & ZERO SEAM TRAPS: Every beat must be a complete, grammatical sentence ending in terminal punctuation (`.`, `?`, `!`). Never end a beat on a dangling word ("often", "of", "them", "which", "and", "or", "but").
+5. DUAL TEXT OUTPUT: For every beat, output:
+   - "caption_text": exact, properly spelled names/terms for subtitles (never overwritten by ASR/STT).
+   - "tts_text": normalized/phonetic spoken version for TTS (keep word order 100% identical to caption_text).
+6. CLEAN VISUAL DIRECTION: Each beat includes ONE subject-locked "visual_query", "subject_type" (map | diagram | archival | macro | close_up | specimen | habitat | landscape), and "forbidden_terms" to block off-domain stock clips, costumes, pets, food, and unkeyed green screens.
+7. CALLBACK ENDING: Close by echoing the opening hook and reframing the central mystery — no tacked-on generic CTA."""
+
+SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT-FORM UNBROKEN ARC (45–58 SECONDS, 7 CONNECTED STAGES — NO LISTICLE WHIPLASH):
+1. EXACT ON-SCREEN TOPIC & SUBJECT NAME FIRST (Stage 1 — "cold_open"):
    - The topic/title shown on screen MUST name the exact subject right away (e.g., if it's about a fish, call out the exact fish name like "Goblin Shark" or "Coelacanth" — NEVER vague teasers like "This Fish" or "This Ocean Creature").
    - Beat 1's voiceover MUST speak that EXACT on-screen title word-for-word as it appears on screen, BEFORE any other detail, hook, or backstory.
    - Cut all textbook fluff, throat-clearing, and bloated intros ("Today we're going to explore...", "Did you know that...").
-   - Every single sentence must move the story forward by explaining a concrete fact or cause -> effect.
-   - Set "entryNumber": 0 and "badgeLabel": "HOOK".
-2. SEAMLESS FLOW (5-beat arc written as ONE continuous conversation):
-   - hook: Exact on-screen title + exact subject name + core misconception
-   - mechanism: What makes it work (plain English first, cause -> effect)
-   - advantage: Why that matters in the real world
-   - limits: The real catch, cost, or vulnerability
-   - payoff: One sharp closing line (NO tacked-on generic CTA like "What should we cover next?")
-   - NEVER use robotic transition labels ("Number one", "First", "Next", "Point two").
-   - Connect every beat with a smooth conversational bridge ("Here's why that matters...", "The catch is...", "And that's what makes...").
-3. CLEAN BEAT SEAMS & DEPTH:
-   - Give every beat room to breathe (~8–12s, min_duration_sec: 8, ~18–26 spoken words).
-   - Never end a beat on a weak trailing word like "them.", "it.", or "that." — finish on a strong, complete thought so audio trimming never clips a syllable.
-4. DOMAIN & ENTITY LOCK (ANTI-DRIFT):
-   - Declare "domain", "required_entity", and "forbidden_domains".
-5. STRICT MEDIA QUERIES:
-   - Every beat's "visual_query" MUST explicitly include required_entity + the concrete physical action or feature shown. Never output generic nouns alone.
-   - Discard any candidate clip/image that doesn't depict required_entity or matches forbidden_domains."""
+   - Set "entryNumber": 0 and "badgeLabel": "COLD OPEN".
+2. ONE UNBROKEN 7-STAGE ARC (connected with cause-and-effect bridges — NEVER "First", "Number 5", or "Next"):
+   - cold_open: Exact on-screen title + exact subject name + immediate mystery/hook
+   - stakes: Why this matters or what happens in the real world
+   - reframe: Flip the common myth ("What you're seeing isn't...")
+   - mechanism_1: Core physical mechanism in plain English ("Here's the fascinating part...")
+   - mechanism_2: Deeper layer or surprising twist ("But there's even more to it...")
+   - timing: The real-world limit, window, cost, or catch
+   - callback_close: Echo the opening hook and reframe the central mystery ("So no, it's not...") — NO generic CTA
+3. COMPLETE SENTENCES & ZERO SEAM TRAPS:
+   - Every beat MUST be complete grammatical sentences ending in `.`, `?`, or `!`.
+   - NEVER end a beat on a dangling word ("often", "of", "them", "which", "and").
+4. CLEAN VISUAL DIRECTION:
+   - Declare top-level "domain", "required_entity", "forbidden_domains", and "thesis".
+   - Every beat includes ONE subject-locked "visual_query", "subject_type", and "forbidden_terms" blocking off-domain clips, costumes, pets, food, and unkeyed green screens."""
 
-LONG_SCRIPT_STRUCTURE_RULES = """### MANDATORY LONG-FORM STORYTELLING & SMART-NUMBERING STRUCTURE:
-1. THE HOOK (`hook_beats`, 0–15 seconds — ALWAYS `chapter_number: 0`, NEVER `#1`!):
-   - Paste the Clickable Title (short, clear topic title with main keyword) boldly front-center FIRST from 0:00 while the [VOICEOVER] calls it out aloud.
-   - NEVER show any number card (`#1` / `1`) during the hook or before the topic finishes presenting!
-   - Immediately follow the spoken title with a gripping, straight-to-the-point story hook or real curiosity gap (no fluff, no filler talk).
-2. CONDITIONAL NUMBERING (`is_numbered` — ONLY WHEN THE TOPIC IS A LIST/COUNTDOWN):
-   - Set `"is_numbered": true` ONLY for explicit listicle/ranking topics (e.g., "5 Most Beautiful Places in the World", "7 Deadliest Animals", "Top 10 Hidden Cities").
-   - Set `"is_numbered": false` for single-subject documentaries, mysteries, psychology/science explainers, and story-driven deep dives — do NOT force "Number 1, Number 2, Number 3" onto videos that don't need numbering!
-   - WHEN `is_numbered` IS `true`:
-     * Present entries in clean ascending order (#1, #2, ..., #N) AFTER the hook finishes completely.
-     * EVERY entry MUST start with an unmistakable transition: brief breath pause -> full-screen bold number card -> spoken announcement (e.g., "Number two. Next, we travel to...").
-     * EVERY previous entry MUST finish its thought completely on a crisp payoff sentence BEFORE the next entry begins — never blur or jump mid-point into the next item.
-   - WHEN `is_numbered` IS `false`:
-     * Write cohesive story chapters/acts that flow like a gripping documentary film — NO "Number one / Number two" prefixes, NO `#1 / #2` labels, NO solo number reveal cards.
-     * Still finish each act cleanly with a smooth narrative bridge into the next part of the story.
-3. VISUAL & AUDIO CUES (on every beat):
-   - [ON-SCREEN VISUAL] (`on_screen_visual`): Describe the exact matching visual/B-roll clip. Only prefix with `"BOLD NUMBER X pops up alone on screen FIRST — then cut to: ..."` when `is_numbered` is `true` and it is Beat 1 of a chapter.
-   - [VOICEOVER] (`narration`): Engaging, human, straight-to-the-point documentary storytelling. Zero fluff, zero rambling, zero off-topic drift.
-   - Also provide concise `on_screen_text` highlights (2–4 words), `camera_motion`, `overlay`, subtle `sfx`, and subtle `music_cue`.
-4. ENDING, COMMENT PROMPT & METADATA:
-   - Include `chosen_topic` (1 line), `title` (short, clear keyword title <= 65 chars), `thumbnail_idea`, `thumbnail_text` (2–3 bold words), `ending_takeaway` (1-sentence payoff tied back to the hook), `comment_prompt` (1 simple question), and `hashtags` (3–5 specific hashtags matching the exact topic)."""
+LONG_SCRIPT_STRUCTURE_RULES = """### MANDATORY LONG-FORM UNBROKEN-ARC DOCUMENTARY STRUCTURE:
+1. THE COLD OPEN (`hook_beats`, `chapter_number: 0`, NEVER `#1`!):
+   - Paste the Clickable Title (short, clear topic title naming the exact subject) boldly front-center FIRST from 0:00 while `[VOICEOVER]` speaks it word-for-word.
+   - Establish ONE crisp `"thesis"` (the central mystery/spine of the entire film) and weave every beat and act back to it.
+   - NEVER show any number card (`#1` / `1`) during the cold open!
+2. UNBROKEN 7-STAGE STORY PROGRESSION (`cold_open | stakes | reframe | mechanism_1 | mechanism_2 | timing | callback_close`):
+   - Connect every beat with natural cause-and-effect bridges ("What you're seeing isn't...", "Here's the fascinating part...", "But there's even more to it...", "So no, it's not...").
+   - NEVER use bulleted list transitions ("First", "Number 5", "Next") unless `is_numbered` is explicitly `true` for a user-requested ranking/countdown listicle.
+   - Even inside long-form chapters, finish every beat as a complete grammatical sentence ending in `.`, `?`, or `!` — ZERO dangling seam words ("often", "of", "them", "which", "and").
+3. VISUAL GROUNDING & DUAL TEXT (on every beat):
+   - Output BOTH `"caption_text"` (exact subtitle spelling — never overwritten by ASR/STT) and `"tts_text"` (phonetic/normalized spoken form for Kokoro-ONNX).
+   - Include `"visual_query"`, `"subject_type"`, and `"forbidden_terms"` (blocking off-domain stock clips, costumes, pets, food, and unkeyed green screens).
+4. CALLBACK ENDING & METADATA:
+   - Close by echoing the opening hook and reframing the `"thesis"` — no tacked-on generic CTA.
+   - Include `thesis`, `chosen_topic`, `title` (<= 65 chars), `thumbnail_idea`, `thumbnail_text` (2–3 bold words), `ending_takeaway`, `comment_prompt`, and `hashtags` (3–5 specific hashtags)."""
 
 WIKIMEDIA_SFX_QUERIES: dict[str, tuple[str, ...]] = {
     "roar_growl": ("lion roar", "tiger roar", "growl", "roar"),
@@ -1322,15 +1324,109 @@ def ensure_complete_payoff_ending(
     return result
 
 
-SHORT_ARC_STAGES: tuple[str, ...] = ("hook", "mechanism", "advantage", "limits", "payoff")
+UNBROKEN_ARC_STAGES: tuple[str, ...] = (
+    "cold_open",
+    "stakes",
+    "reframe",
+    "mechanism_1",
+    "mechanism_2",
+    "timing",
+    "callback_close",
+)
+SHORT_ARC_STAGES: tuple[str, ...] = UNBROKEN_ARC_STAGES
 SHORT_STAGE_BADGES: dict[str, str] = {
-    "hook": "HOOK",
+    "cold_open": "COLD OPEN",
+    "stakes": "STAKES",
+    "reframe": "REFRAME",
+    "mechanism_1": "MECHANISM",
+    "mechanism_2": "DEEPER LOOK",
+    "timing": "TIMING",
+    "callback_close": "CALLBACK",
+    # Legacy aliases kept for backward compatibility
+    "hook": "COLD OPEN",
     "mechanism": "MECHANISM",
-    "advantage": "ADVANTAGE",
-    "limits": "LIMITS",
-    "tradeoff": "LIMITS",
-    "payoff": "PAYOFF",
+    "advantage": "DEEPER LOOK",
+    "limits": "TIMING",
+    "tradeoff": "TIMING",
+    "payoff": "CALLBACK",
 }
+UNIVERSAL_FORBIDDEN_TERMS: tuple[str, ...] = (
+    "pet", "dog", "cat", "puppy", "kitten", "costume", "cosplay", "mask",
+    "food", "recipe", "cooking", "green screen", "chroma key", "unkeyed",
+    "cartoon", "meme", "selfie",
+)
+DANGLING_TAIL_WORDS: frozenset[str] = frozenset({
+    "often", "of", "them", "which", "and", "or", "but", "the", "a", "an",
+    "to", "for", "with", "that", "from", "into", "while", "because", "if",
+    "when", "so", "as", "by", "at", "in", "on", "their", "its", "this",
+})
+
+
+def infer_subject_type(query: str, media_type: str = "video", visual_desc: str = "") -> str:
+    """Infer a concise visual grounding subject_type (map, diagram, archival, macro, habitat, landscape, specimen, close_up)."""
+    txt = f"{query} {visual_desc}".lower()
+    if any(k in txt for k in ("map", "atlas", "route", "chart", "globe", "coordinates")):
+        return "map"
+    if any(k in txt for k in ("diagram", "cross-section", "cutaway", "schematic", "infographic", "blueprint")):
+        return "diagram"
+    if any(k in txt for k in ("archive", "archival", "historic", "expedition photo", "document", "manuscript", "artifact")):
+        return "archival"
+    if any(k in txt for k in ("macro", "microscop", "cell", "crystal", "molecule", "texture close")):
+        return "macro"
+    if any(k in txt for k in ("close-up", "close up", "closeup", "portrait", "detail shot")):
+        return "close_up"
+    if any(k in txt for k in ("specimen", "fossil", "skull", "skeleton", "sample")):
+        return "specimen"
+    if any(k in txt for k in ("reef", "forest", "trench", "jungle", "habitat", "ecosystem", "underwater", "savanna")):
+        return "habitat"
+    return "archival" if media_type == "image" else "landscape"
+
+
+def merge_forbidden_terms(*sources: Any, limit: int = 20) -> list[str]:
+    """Merge caller-provided forbidden_terms with universal anti-slop/off-domain blockers."""
+    out: list[str] = []
+    for src in sources:
+        if isinstance(src, (list, tuple, set)):
+            for item in src:
+                s = str(item or "").strip().lower()
+                if s and s not in out:
+                    out.append(s)
+    for u in UNIVERSAL_FORBIDDEN_TERMS:
+        if u not in out:
+            out.append(u)
+    return out[:limit]
+
+
+def enforce_complete_sentence_no_seam_trap(text: str) -> str:
+    """Ensure a beat ends as a complete grammatical sentence with terminal punctuation (. ? !) and no dangling word."""
+    s = re.sub(r"\s+", " ", str(text or "").strip())
+    if not s:
+        return s
+    # Convert trailing ellipsis / comma / semicolon / dash into clean end state before checking dangling tail
+    s = re.sub(r"(?:\.\.\.|…|[,;:\u2014\u2013-]+)+$", "", s).strip()
+    terminal = s[-1] if s and s[-1] in ".!?" else ""
+    body = s[:-1].strip() if terminal else s
+
+    # Strip repeated trailing dangling words (e.g. "...happens often." -> only strip trailing weak connectors/adverbs!)
+    # Note: 'often' is explicitly flagged by user rule as a seam trap when left trailing at beat end.
+    while body:
+        words = body.split()
+        if len(words) <= 3:
+            break
+        last_clean = re.sub(r"[^a-z']", "", words[-1].lower())
+        if last_clean in DANGLING_TAIL_WORDS:
+            body = " ".join(words[:-1]).rstrip(",;:\u2014\u2013- ")
+            if not terminal:
+                terminal = "."
+            continue
+        break
+
+    result = body.strip()
+    if not result:
+        return s if s.endswith((".", "!", "?")) else (s + "." if s else "")
+    if terminal in (".", "!", "?"):
+        return result + terminal
+    return result + "."
 
 DOMAIN_FORBIDDEN_DEFAULTS: dict[str, tuple[str, ...]] = {
     "marine_biology": ("space", "planets", "land_mammals", "city"),
@@ -1440,82 +1536,139 @@ def expand_forbidden_keywords(forbidden_domains: list[str] | tuple[str, ...]) ->
 
 
 def normalize_short_stage(raw_stage: str, idx: int, total: int) -> str:
-    """Normalize a Short beat stage into hook | mechanism | advantage | limits | payoff."""
-    low = re.sub(r"[^a-z]+", "", str(raw_stage or "").strip().lower())
-    if low in SHORT_ARC_STAGES:
+    """Normalize any Short or Long beat stage into the 7-stage unbroken arc:
+    cold_open | stakes | reframe | mechanism_1 | mechanism_2 | timing | callback_close."""
+    low = re.sub(r"[^a-z0-9_]+", "", str(raw_stage or "").strip().lower())
+    if low in UNBROKEN_ARC_STAGES:
         return low
-    if "hook" in low or "intro" in low or "misconcep" in low:
-        return "hook"
-    if "mech" in low or "anatomy" in low or "how" in low or "core" in low:
-        return "mechanism"
-    if "advant" in low or "surviv" in low or "benefit" in low or "edge" in low:
-        return "advantage"
-    if "limit" in low or "trade" in low or "risk" in low or "cost" in low or "weak" in low or "catch" in low:
-        return "limits"
-    if "payoff" in low or "takeaway" in low or "end" in low or "outro" in low or "conclu" in low:
-        return "payoff"
+    alias_map = {
+        "hook": "cold_open",
+        "scenehook": "cold_open",
+        "scene_hook": "cold_open",
+        "coldopen": "cold_open",
+        "intro": "cold_open",
+        "misconception": "reframe",
+        "reframe": "reframe",
+        "flip": "reframe",
+        "stake": "stakes",
+        "stakes": "stakes",
+        "mechanism": "mechanism_1",
+        "mechanism1": "mechanism_1",
+        "mechanism_1": "mechanism_1",
+        "anatomy": "mechanism_1",
+        "advantage": "mechanism_2",
+        "mechanism2": "mechanism_2",
+        "mechanism_2": "mechanism_2",
+        "bridge": "mechanism_2",
+        "timing": "timing",
+        "limit": "timing",
+        "limits": "timing",
+        "tradeoff": "timing",
+        "catch": "timing",
+        "callback": "callback_close",
+        "callbackclose": "callback_close",
+        "callback_close": "callback_close",
+        "payoff": "callback_close",
+        "takeaway": "callback_close",
+        "close": "callback_close",
+        "outro": "callback_close",
+    }
+    if low in alias_map:
+        return alias_map[low]
+    if "cold" in low or "hook" in low or "scene" in low:
+        return "cold_open"
+    if "stake" in low:
+        return "stakes"
+    if "reframe" in low or "myth" in low:
+        return "reframe"
+    if "mech" in low and "2" in low:
+        return "mechanism_2"
+    if "mech" in low or "how" in low:
+        return "mechanism_1"
+    if "time" in low or "timing" in low or "limit" in low or "trade" in low or "catch" in low:
+        return "timing"
+    if "call" in low or "payoff" in low or "close" in low or "end" in low:
+        return "callback_close"
     if idx == 1:
-        return "hook"
+        return "cold_open"
     if idx == total:
-        return "payoff"
-    if total <= 4:
-        return ("hook", "mechanism", "advantage", "payoff")[min(idx - 1, 3)]
-    return SHORT_ARC_STAGES[min(idx - 1, len(SHORT_ARC_STAGES) - 1)]
+        return "callback_close"
+    if total == 5:
+        return ("cold_open", "reframe", "mechanism_1", "timing", "callback_close")[min(idx - 1, 4)]
+    if total == 4:
+        return ("cold_open", "mechanism_1", "timing", "callback_close")[min(idx - 1, 3)]
+    if total == 6:
+        return ("cold_open", "stakes", "reframe", "mechanism_1", "timing", "callback_close")[min(idx - 1, 5)]
+    return UNBROKEN_ARC_STAGES[min(idx - 1, len(UNBROKEN_ARC_STAGES) - 1)]
 
 
 def strip_robotic_number_lead(narration: str) -> str:
-    """Remove robotic listicle transition labels ('Number one.', 'First,', 'Next,', 'Point two.') from Short beats."""
+    """Remove robotic listicle transition labels ('Number 5.', 'First,', 'Next,', 'Point two.') from unbroken-arc beats."""
     s = str(narration or "").strip()
     if not s:
         return s
-    s = re.sub(
-        r"^(?:(?:number|point)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)[.:\-—,]?\s*"
-        r"(?:the\s+(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+[a-z]+[.:\-—]?\s*)?)",
-        "",
-        s,
-        flags=re.IGNORECASE,
-    ).strip()
-    s = re.sub(r"^(?:first(?:ly)?|second(?:ly)?|third(?:ly)?|next)[,:—-]\s+", "", s, flags=re.IGNORECASE).strip()
-    s = re.sub(r"^#\s*\d+[.:\-—]?\s*", "", s).strip()
+    for _ in range(3):
+        prev = s
+        s = re.sub(
+            r"^(?:(?:number|point|step|item|fact)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)[.:\-—,]?\s*"
+            r"(?:the\s+(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth)\s+[a-z]+[.:\-—]?\s*)?)",
+            "",
+            s,
+            flags=re.IGNORECASE,
+        ).strip()
+        s = re.sub(
+            r"^(?:first(?:ly)?|second(?:ly)?|third(?:ly)?|fourth(?:ly)?|fifth(?:ly)?|next|lastly)(?:[,:—-]\s+|\s+(?=(?:we|let's|let\s+us)\b))",
+            "",
+            s,
+            flags=re.IGNORECASE,
+        ).strip()
+        s = re.sub(r"^#\s*\d+[.:\-—]?\s*", "", s).strip()
+        if s == prev:
+            break
     if s and s[0].islower():
         s = s[0].upper() + s[1:]
     return s
 
 
-def build_short_json_output(plan: dict[str, Any]) -> dict[str, Any]:
-    """Build the clean Short-form JSON output schema with dual caption_text/tts_text fields."""
-    title = str(plan.get("title") or "").strip()
-    domain = str(plan.get("domain") or infer_short_domain(str(plan.get("chosenTopic") or title), str(plan.get("primaryNiche") or ""))).strip()
-    required_entity = str(plan.get("required_entity") or plan.get("mainSubject") or infer_main_subject(str(plan.get("chosenTopic") or title), title)).strip()
-    forbidden = list(plan.get("forbidden_domains") or default_forbidden_domains(domain))
-    raw_beats = list(plan.get("beats") or [])
-    total = len(raw_beats)
+def build_unbroken_arc_json_output(
+    title: str,
+    thesis: str,
+    beats: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Export the exact requested unbroken-arc JSON format for both Short and Long scripts:
+    {title, thesis, beats: [{stage, caption_text, tts_text, visual_query, subject_type, forbidden_terms}]}."""
+    total = len(beats)
     out_beats: list[dict[str, Any]] = []
-    for idx, b in enumerate(raw_beats, start=1):
-        stage = normalize_short_stage(str(b.get("stage") or b.get("badgeLabel") or ""), idx, total)
-        vq = str(b.get("visual_query") or b.get("visualQuery") or b.get("searchQuery") or "").strip()
-        fb_vis = str(b.get("fallback_visual") or b.get("fallbackVisual") or "").strip()
-        cap = str(b.get("on_screen_caption") or b.get("onScreenText") or b.get("stageTitle") or "").strip()
-        caption_txt = str(b.get("caption_text") or b.get("narration") or "").strip()
-        tts_txt = str(b.get("tts_text") or caption_txt).strip()
-        min_d = int(round(max(8, float(b.get("min_duration_sec") or b.get("durationSec") or 8))))
+    for idx, b in enumerate(beats, start=1):
+        if not isinstance(b, dict):
+            continue
+        stage = normalize_short_stage(str(b.get("stage") or b.get("role") or b.get("badgeLabel") or ""), idx, total)
+        caption_txt = enforce_complete_sentence_no_seam_trap(str(b.get("caption_text") or b.get("narration") or "").strip())
+        tts_txt = enforce_complete_sentence_no_seam_trap(str(b.get("tts_text") or caption_txt).strip())
+        vq = str(b.get("visual_query") or b.get("visualQuery") or b.get("exact_query") or b.get("searchQuery") or b.get("broad_query") or "").strip()
+        stype = str(b.get("subject_type") or infer_subject_type(vq, str(b.get("media_type") or b.get("mediaType") or "video"), str(b.get("on_screen_visual") or b.get("onScreenVisual") or ""))).strip()
+        forb = merge_forbidden_terms(b.get("forbidden_terms"), b.get("reject_if_any"))
         out_beats.append({
             "stage": stage,
             "caption_text": caption_txt,
             "tts_text": tts_txt,
-            "narration": caption_txt,
-            "on_screen_caption": cap,
             "visual_query": vq,
-            "fallback_visual": fb_vis,
-            "min_duration_sec": min_d,
+            "subject_type": stype,
+            "forbidden_terms": forb,
         })
     return {
-        "title": title,
-        "domain": domain,
-        "required_entity": required_entity,
-        "forbidden_domains": forbidden,
+        "title": str(title or "").strip(),
+        "thesis": str(thesis or "").strip(),
         "beats": out_beats,
     }
+
+
+def build_short_json_output(plan: dict[str, Any]) -> dict[str, Any]:
+    """Build the Short-form unbroken-arc JSON output matching the exact requested schema."""
+    title = str(plan.get("title") or "").strip()
+    thesis = str(plan.get("thesis") or plan.get("central_thread") or plan.get("endingTakeaway") or plan.get("chosenTopic") or "").strip()
+    raw_beats = list(plan.get("beats") or [])
+    return build_unbroken_arc_json_output(title=title, thesis=thesis, beats=raw_beats)
 
 
 def format_structured_short_script(plan: dict[str, Any]) -> str:
