@@ -81,13 +81,7 @@ jobs:
         run: |
           mkdir -p models/kokoro
           if [ ! -s models/kokoro/kokoro-v1.0.onnx ] || [ ! -s models/kokoro/voices-v1.0.bin ]; then
-            python3 - <<'PY'
-            import sys
-            sys.path.insert(0, "pipeline")
-            from kokoro_tts import ensure_kokoro_models
-            m, v = ensure_kokoro_models(allow_download=True)
-            print(f"Downloaded Kokoro-ONNX models: {m} ({m.stat().st_size} bytes), {v} ({v.stat().st_size} bytes)")
-            PY
+            python3 -c "import sys; sys.path.insert(0, 'pipeline'); from kokoro_tts import ensure_kokoro_models; m, v = ensure_kokoro_models(allow_download=True); print(f'Downloaded Kokoro-ONNX models: {m} ({m.stat().st_size} bytes), {v} ({v.stat().st_size} bytes)')"
           else
             ls -lh models/kokoro/kokoro-v1.0.onnx models/kokoro/voices-v1.0.bin
             echo "Kokoro-ONNX models restored from cache."
