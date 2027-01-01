@@ -1892,6 +1892,7 @@ def _generate_script_by_chapter(
         region = entry["country_or_region"]
         next_hint = outline[idx + 1]["proper_name"] if idx + 1 < len(outline) else "the final payoff"
         target_w = int(entry.get("target_words") or 180)
+        min_w = max(125, int(round(target_w * 0.75)))
         ord_w = ordinal_word(eid)
         num_w = number_word(eid)
         numbering_rule = (
@@ -1906,8 +1907,8 @@ def _generate_script_by_chapter(
             f"Entity: {pname} ({region}, {entry['coordinates_or_context']}).\n"
             f"Core factual subject: {entry.get('core_hazard_or_subject') or pname}.\n"
             f"{numbering_rule}\n"
-            f"Target: {target_w} spoken words across 18-24 fast 2-4.5s visual beats (5-10 words each, NO paragraph-long holds).\n"
-            f"Include `anchor_phrase` (exact spoken words), `media_type` ('video' for Pixabay B-roll, 'image' for Wikimedia maps/diagrams/history), and `sfx_event` ONLY on chapter start or dramatic reveal.\n"
+            f"MANDATORY LENGTH: Write at least {min_w} spoken words (target {target_w} spoken words — DO NOT stop early around 75 words!) across 14-20 vivid visual beats (~10-14 spoken words per beat).\n"
+            f"Include `caption_text` (and identical `narration` fallback), `tts_text`, `anchor_phrase` (exact spoken words), `media_type` ('video' for Pixabay B-roll, 'image' for Wikimedia maps/diagrams/history), and `sfx_event` ONLY on chapter start or dramatic reveal.\n"
             f"STRICT: Mention '{pname}' explicitly multiple times. Clean spoken narration only (no brackets or stage cues). "
             "NEVER write 'this Brazilian rock', 'a Scottish island', 'the island', 'this island', 'that island', or 'that place'.\n"
             f"Finish this point COMPLETELY on a crisp payoff line before ending with an open_loop_bridge teasing {next_hint}.\n"
@@ -2477,8 +2478,14 @@ def generate_script(
     repair_note = ""
     last_validation: dict[str, Any] = {}
     json_parse_failures = 0
+    truncation_failures = 0
     for attempt in range(1, 4):
-        if json_parse_failures >= 2:
+        if json_parse_failures >= 2 or truncation_failures >= 1:
+            if truncation_failures >= 1:
+                print(
+                    f"Switching to chapter-by-chapter generation (attempt {attempt}/3) to meet full per-chapter word budgets...",
+                    flush=True,
+                )
             parsed = _generate_script_by_chapter(
                 client=client,
                 topic_or_niche=topic_or_niche,
@@ -2604,20 +2611,21 @@ def generate_script(
                     tgt_words = int(st.get("target_words") or 180)
                     min_req = max(85, int(round(tgt_words * 0.62)))
                     # Aim comfortably past target (or at least +45 words above min_req)
-                    need_words = max(55, max(tgt_words - cur_words + 15, min_req - cur_words + 40))
-                    extra_beats_n = max(6, min(12, int(round(need_words / 10))))
+                    need_words = max(70, max(tgt_words - cur_words + 20, min_req - cur_words + 45))
+                    extra_beats_n = max(6, min(12, int(round(need_words / 12))))
                     entry = next((e for e in outline if int(e.get("id") or 0) == ch_id), {})
                     existing_beats = [
                         b for b in (script.get("beats") or [])
                         if int(b.get("chapter_number") or 0) == ch_id
                     ]
-                    existing_lines = " ".join(str(b.get("narration") or "") for b in existing_beats)
+                    existing_lines = " ".join(str(b.get("narration") or b.get("caption_text") or "") for b in existing_beats)
                     exp_prompt = (
                         f"Continue Chapter {ch_id} ('{pname}', {entry.get('country_or_region', '')}) "
                         f"with EXACTLY {extra_beats_n} additional documentary visual beats (~{need_words} spoken words total, "
-                        "about 9-12 spoken words per beat).\n"
+                        "about 11-15 spoken words per beat).\n"
                         f"Current narration (do NOT repeat verbatim): {existing_lines[:1200]}\n"
-                        f"STRICT: Mention '{pname}' explicitly at least twice. Clean Edge-TTS sentences only (no brackets or stage cues). "
+                        f"STRICT: Mention '{pname}' explicitly at least twice. Clean spoken sentences only (no brackets or stage cues). "
+                        "Output BOTH `caption_text` and `narration` (identical text) on every beat. "
                         "Keep `stock_queries` short (2-3 words) and `reject_if_any` brief (3-4 words) so JSON stays compact.\n"
                         "NEVER write generic placeholders like 'the island', 'this place', or 'that place'.\n"
                         "Return valid JSON ONLY with key `beats` (same schema as CHAPTER_SYSTEM_INSTRUCTION)."
@@ -2639,9 +2647,18 @@ def generate_script(
                         if isinstance(extra_list, list) and extra_list:
                             new_items = []
                             for eb in extra_list:
-                                if not isinstance(eb, dict) or not str(eb.get("narration") or "").strip():
+                                if not isinstance(eb, dict):
+                                    continue
+                                eb_text = str(
+                                    eb.get("caption_text") or eb.get("narration") or eb.get("captionText") or ""
+                                ).strip()
+                                if not eb_text:
                                     continue
                                 item = dict(eb)
+                                item["caption_text"] = eb_text
+                                item["narration"] = eb_text
+                                if not str(item.get("tts_text") or "").strip():
+                                    item["tts_text"] = eb_text
                                 item["chapter_number"] = ch_id
                                 item.setdefault("chapter_title", entry.get("chapter_title") or pname)
                                 item.setdefault("chapter_label", entry.get("chapter_label") or f"CH {ch_id}")
@@ -2665,7 +2682,10 @@ def generate_script(
                                 )
                                 expanded_any = True
                                 round_changed = True
-                                added_words = sum(len(str(x.get("narration") or "").split()) for x in new_items)
+                                added_words = sum(
+                                    len(str(x.get("narration") or x.get("caption_text") or "").split())
+                                    for x in new_items
+                                )
                                 print(
                                     f"Expanded truncated Section {ch_id} ('{pname}', round {exp_round}/2) with "
                                     f"{len(new_items)} extra beats (+~{added_words} words; was {cur_words}, min {min_req}, target {tgt_words}).",
@@ -2688,7 +2708,16 @@ def generate_script(
                 short_sections = _find_short_sections(validation)
             if expanded_any:
                 _repair_generic_placeholders(script)
-                validation = validate_script_against_outline(script, outline=outline, expected_count=expected_count)
+                validation = validate_script_against_outline(
+                    script,
+                    outline=outline,
+                    expected_count=expected_count,
+                    primary_niche=locked_niche,
+                    topic=topic_or_niche,
+                )
+
+            if not validation["valid"] and _find_short_sections(validation):
+                truncation_failures += 1
 
         script["validation"] = validation
         last_validation = validation
