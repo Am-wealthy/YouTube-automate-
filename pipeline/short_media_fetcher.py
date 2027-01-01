@@ -19,6 +19,7 @@ center-cropped cleanly to 1080x1920 for smooth Ken Burns pan/zoom motion.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import subprocess
@@ -67,6 +68,26 @@ STOP_WORDS = {
     "cinematic", "hd", "4k", "close", "closeup", "slow", "motion", "real",
 }
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+USED_SHORT_MEDIA_FILE = ROOT_DIR / "data" / "used_short_media.json"
+MAX_USED_SHORT_MEDIA_KEYS = 400
+
+RELATIONSHIP_VISUAL_TERMS: tuple[str, ...] = (
+    "couple", "love", "romance", "romantic", "lovers", "dating", "date", "partner",
+    "man", "woman", "boyfriend", "girlfriend", "husband", "wife", "people", "person",
+    "holding hands", "hold hands", "embrace", "hug", "hugging", "kiss", "kissing",
+    "argue", "arguing", "argument", "fight", "fighting", "crying", "tears", "sad",
+    "lonely", "alone", "heartbreak", "breakup", "phone", "smartphone", "text", "texting",
+    "message", "cafe", "coffee", "dinner", "table", "bedroom", "window", "rain", "rainy",
+    "night", "dusk", "sunset", "evening", "street", "walk", "walking", "sitting", "apart",
+    "distance", "silence", "talking", "conversation", "smile", "smiling", "comfort",
+    "trust", "wedding", "ring", "heart", "portrait", "eye contact", "looking",
+)
+
+RELATIONSHIP_DOMAINS: frozenset[str] = frozenset({
+    "red_flags", "attraction", "scenarios", "love", "relationships", "dating", "breakup",
+})
+
 BAD_TITLE_WORDS = (
     "logo", "icon", "flag", "map", "chart", "diagram", "graph", "coat of arms",
     "seal of", "stamp", "signature", "cartoon", "vector", "infographic", "poster",
@@ -74,14 +95,57 @@ BAD_TITLE_WORDS = (
     "template", "subscribe", "background loop", "abstract grid", "abstract",
     "texture", "bokeh", "gradient", "wallpaper", "overlay", "transition",
     "particles", "blurry", "screen saver", "screensaver", "placeholder",
-    "neon grid", "stock loop", "vj loop", "visual effects", "silhouette",
-    "dark room", "pattern", "tunnel loop", "glowing dots", "lens flare",
+    "neon grid", "stock loop", "vj loop", "visual effects", "pattern",
+    "tunnel loop", "glowing dots", "lens flare",
     "costume", "cosplay", "mask", "unkeyed", "chroma key", "meme",
+    "asteroid", "planet", "galaxy", "nebula", "rocket", "spaceship", "astronaut",
+    "volcano", "lava", "glacier", "octopus", "shark", "dinosaur", "fossil",
+    "recipe", "cooking", "bitcoin", "cryptocurrency", "stock market", "spreadsheet",
+    "puppy", "kitten", "dog", "cat", "pets", "car race", "traffic jam",
 )
 
 HEADERS_UA = {
     "User-Agent": "YouTubeAutomateShortsMedia/2.0 (https://github.com/Am-weal/YouTube-automate-)"
 }
+
+
+def load_used_short_media_keys(history_file: Path = USED_SHORT_MEDIA_FILE) -> set[str]:
+    if not history_file.is_file():
+        return set()
+    try:
+        data = json.loads(history_file.read_text(encoding="utf-8"))
+        if isinstance(data, list):
+            return {str(x).strip() for x in data if str(x).strip()}
+    except Exception:
+        pass
+    return set()
+
+
+def save_used_short_media_keys(
+    keys: list[str] | set[str],
+    history_file: Path = USED_SHORT_MEDIA_FILE,
+    max_entries: int = MAX_USED_SHORT_MEDIA_KEYS,
+) -> None:
+    try:
+        history_file.parent.mkdir(parents=True, exist_ok=True)
+        existing: list[str] = []
+        if history_file.is_file():
+            try:
+                loaded = json.loads(history_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, list):
+                    existing = [str(x).strip() for x in loaded if str(x).strip()]
+            except Exception:
+                existing = []
+        seen = set(existing)
+        for k in keys:
+            ks = str(k).strip()
+            if ks and ks not in seen:
+                existing.append(ks)
+                seen.add(ks)
+        existing = existing[-max_entries:]
+        history_file.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
+    except Exception:
+        pass
 
 
 def _tokenize(text: str) -> set[str]:
@@ -123,8 +187,9 @@ def _relevance_score(
     forbidden_domains: list[str] | tuple[str, ...] = (),
     forbidden_terms: list[str] | tuple[str, ...] = (),
 ) -> float:
-    """Compute a strict domain/entity-locked relevance score rejecting forbidden domains, forbidden terms, wrong species, and filler."""
-    _ = domain
+    """Compute a strict domain/relationship-locked relevance score rejecting off-domain filler and prioritizing authentic love/relationship footage."""
+    dom_low = str(domain or "").strip().lower()
+    is_rel_domain = (not dom_low) or (dom_low in RELATIONSHIP_DOMAINS) or any(w in dom_low for w in ("love", "relat", "date", "flag", "attract", "scenario"))
     if _violates_forbidden_domains(candidate_text, forbidden_domains):
         return -12.0
     if forbidden_terms and candidate_text:
@@ -142,9 +207,16 @@ def _relevance_score(
     if not c_toks:
         return 0.0
 
-    # Strict subject lock: when main_subject (required_entity) is known, candidate MUST match at least one concrete subject token.
+    cand_low_full = str(candidate_text or "").lower()
+    rel_hits = sum(1 for term in RELATIONSHIP_VISUAL_TERMS if term in cand_low_full)
+    if is_rel_domain and rel_hits == 0:
+        return -5.0
+
+    # Strict subject lock ONLY when main_subject is a concrete visual entity (not an abstract relationship phrase)
     subj_toks = _tokenize(main_subject)
-    if subj_toks:
+    abstract_markers = {"intermittent", "reinforcement", "attachment", "dissonance", "breadcrumbing", "stonewalling", "zeigarnik", "sunken", "cost", "distance", "hesitation", "signals", "mixed", "pause"}
+    is_abstract_subj = bool(subj_toks) and all(t in abstract_markers for t in subj_toks)
+    if subj_toks and not is_abstract_subj and not is_rel_domain:
         specific_subj = {t for t in subj_toks if t not in VAGUE_QUERY_TERMS}
         check_subj = specific_subj if specific_subj else subj_toks
         subj_hits = len(check_subj & c_toks)
@@ -152,7 +224,7 @@ def _relevance_score(
             return -5.0
         subj_ratio = subj_hits / max(1, len(check_subj))
     else:
-        subj_ratio = 0.0
+        subj_ratio = (len(subj_toks & c_toks) / max(1, len(subj_toks))) if subj_toks else 0.0
 
     q_hits = len(q_toks & c_toks)
     n_hits = len(n_toks & c_toks)
@@ -165,7 +237,7 @@ def _relevance_score(
     if non_vague_q and len(non_vague_q & c_toks) == 0:
         return -2.5
 
-    score = (q_ratio * 3.8) + (subj_ratio * 1.4) + (min(n_hits, 4) * 0.4)
+    score = (q_ratio * 3.8) + (subj_ratio * 1.1) + (min(rel_hits, 4) * 0.45) + (min(n_hits, 4) * 0.35)
 
     # Prefer portrait / 9:16 assets so vertical Shorts avoid heavy side cropping
     if width > 0 and height > 0:
@@ -433,6 +505,11 @@ class ShortMediaContext:
     media_dir: Path
     cache_dir: Path
     used_keys: set[str] = field(default_factory=set)
+    global_used_keys: set[str] = field(default_factory=set)
+    newly_used_keys: list[str] = field(default_factory=list)
+    used_media_history_file: Path = USED_SHORT_MEDIA_FILE
+    persist_used_media: bool = True
+    run_seed: str = ""
     verified_subject_assets: list[tuple[str, str, str]] = field(default_factory=list)
     ai_state: MediaFallbackState = field(init=False)
     coverr_key: str = field(default_factory=lambda: os.getenv("COVERR_API_KEY", "").strip())
@@ -449,6 +526,18 @@ class ShortMediaContext:
         self.media_dir.mkdir(parents=True, exist_ok=True)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.ai_state = MediaFallbackState(cache_dir=self.cache_dir, _log_fn=self.log_fn)
+        if not self.global_used_keys and self.persist_used_media:
+            self.global_used_keys = load_used_short_media_keys(self.used_media_history_file)
+
+    def mark_key_used(self, key: str) -> None:
+        ks = str(key or "").strip()
+        if not ks:
+            return
+        self.used_keys.add(ks)
+        self.global_used_keys.add(ks)
+        self.newly_used_keys.append(ks)
+        if self.persist_used_media:
+            save_used_short_media_keys([ks], history_file=self.used_media_history_file)
 
     def log(self, msg: str) -> None:
         self.log_fn(msg)
@@ -828,7 +917,8 @@ def _pick_best_from_candidates(
     forbidden_domains: list[str] | tuple[str, ...] = (),
     forbidden_terms: list[str] | tuple[str, ...] = (),
 ) -> tuple[str, str, str] | None:
-    scored: list[tuple[float, dict[str, Any]]] = []
+    fresh_scored: list[tuple[float, dict[str, Any]]] = []
+    reused_scored: list[tuple[float, dict[str, Any]]] = []
     rejected_forbidden = 0
     rejected_entity = 0
     for c in candidates:
@@ -853,18 +943,31 @@ def _pick_best_from_candidates(
             rejected_entity += 1
             continue
         if sc >= min_score:
-            scored.append((sc, c))
-    if (rejected_forbidden or rejected_entity) and not scored:
+            if c["key"] in ctx.global_used_keys:
+                reused_scored.append((sc, c))
+            else:
+                fresh_scored.append((sc, c))
+    if (rejected_forbidden or rejected_entity) and not fresh_scored and not reused_scored:
         ctx.log(
             f"  [Beat {beat_idx}] Discarded {rejected_forbidden} forbidden-domain and "
-            f"{rejected_entity} missing-entity candidate(s) for '{main_subject or query}'."
+            f"{rejected_entity} non-relationship candidate(s) for '{main_subject or query}'."
         )
-    scored.sort(key=lambda pair: pair[0], reverse=True)
-    for sc, cand in scored[:4]:
+    # ALWAYS prefer fresh clips NEVER used in any previous Short!
+    # Add mild random variation among the top 8 strong matches so every Short looks totally different.
+    import random
+    rng = random.Random(f"{ctx.run_seed}|{beat_idx}|{query}") if ctx.run_seed else random.SystemRandom()
+    pool = fresh_scored if fresh_scored else reused_scored
+    if not fresh_scored and reused_scored:
+        ctx.log(f"  [Beat {beat_idx}] All matching clips were in cross-video history; using least-stale fallback.")
+    pool.sort(key=lambda pair: pair[0], reverse=True)
+    top_slice = pool[:8]
+    rng.shuffle(top_slice)
+    top_slice.sort(key=lambda pair: pair[0] + rng.uniform(-0.35, 0.35), reverse=True)
+    for sc, cand in top_slice:
         res = _materialize_candidate(ctx, cand, beat_idx, duration_sec)
         if res is not None:
-            ctx.used_keys.add(cand["key"])
-            ctx.log(f"  [Beat {beat_idx}] Matched {cand['provider']} {cand['type']} (score={sc:.2f}) -> {res[1]}")
+            ctx.mark_key_used(cand["key"])
+            ctx.log(f"  [Beat {beat_idx}] Matched fresh {cand['provider']} {cand['type']} (score={sc:.2f}) -> {res[1]}")
             return res
     return None
 
@@ -973,13 +1076,16 @@ def resolve_beat_media(
             _record_verified_asset(ctx, cf_hit)
             return cf_hit
 
-    # 4. Curated high-res photo sources strictly locked to required_entity & domain (Wikimedia, NASA, Pexels, Pixabay)
+    # 4. Curated high-res photo sources strictly locked to love/relationship visuals (Pexels, Pixabay, Wikimedia; NO NASA for relationships!)
+    dom_low = str(locked_domain or "").strip().lower()
+    is_rel_dom = (not dom_low) or (dom_low in RELATIONSHIP_DOMAINS) or any(w in dom_low for w in ("love", "relat", "date", "flag", "attract", "scenario"))
     for q in queries[:2]:
         i_cands: list[dict[str, Any]] = []
-        i_cands.extend(_search_wikimedia_images(q))
-        i_cands.extend(_search_nasa_images(q))
         i_cands.extend(_search_pexels_images(ctx, q))
         i_cands.extend(_search_pixabay_images(ctx, q))
+        i_cands.extend(_search_wikimedia_images(q))
+        if not is_rel_dom:
+            i_cands.extend(_search_nasa_images(q))
         hit = _pick_best_from_candidates(
             ctx, i_cands, q, narration, beat_idx, duration_sec,
             min_score=1.75, main_subject=subject,

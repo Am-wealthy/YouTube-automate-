@@ -42,19 +42,19 @@ DEFAULT_KOKORO_SPEED = 1.03
 MIN_KOKORO_SPEED = 0.90
 MAX_KOKORO_SPEED = 1.15
 
-# Controlled tight beat pauses (seconds)
-NORMAL_BEAT_PAUSE_SEC = 0.20   # 150-250 ms for normal transitions
-REVEAL_BEAT_PAUSE_SEC = 0.35   # 300-400 ms before a major reveal
+# Controlled tight beat pauses (seconds) — smooth natural flow with zero abrupt stop-start gaps
+NORMAL_BEAT_PAUSE_SEC = 0.14   # 140 ms natural breath between connected beats
+REVEAL_BEAT_PAUSE_SEC = 0.24   # 240 ms subtle beat before a major reveal
 
-# Small tail padding around silence trimming so audio seams never clip final words/syllables
-TTS_TAIL_PAD_SEC = 0.14        # padded before silenceremove so trailing phonemes stay intact
-TTS_POST_TRIM_PAD_SEC = 0.05   # gentle cushion after trim before stitching next beat
+# Generous tail padding around gentle silence trimming so final consonants/syllables never clip
+TTS_TAIL_PAD_SEC = 0.24        # padded before silenceremove so trailing phonemes stay intact
+TTS_POST_TRIM_PAD_SEC = 0.14   # smooth natural cushion after trim before next beat
 
-# Gentle leading/trailing silence trim filter (-45dB preserves quiet consonants like f/s/t/k/p and natural breathing)
+# Ultra-gentle edge-only silence trim (-58dB + start_silence=0.08 keeps quiet consonants f/s/t/k/d/p and breath decay 100% intact)
 KOKORO_SILENCEREMOVE_FILTER = (
-    "silenceremove=start_periods=1:start_duration=0.06:start_threshold=-45dB,"
+    "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-58dB:start_silence=0.08,"
     "areverse,"
-    "silenceremove=start_periods=1:start_duration=0.06:start_threshold=-45dB,"
+    "silenceremove=start_periods=1:start_duration=0.02:start_threshold=-58dB:start_silence=0.08,"
     "areverse"
 )
 
@@ -379,6 +379,9 @@ def clean_text_for_kokoro(text: str, extra_pronunciations: dict[str, str] | None
     )
     s = re.sub(r"[*_`#]+", "", s)
     s = re.sub(r"\.{4,}", "...", s)
+    # Replace mid-sentence ellipses with commas so Kokoro flows smoothly instead of pausing and restarting
+    s = re.sub(r"\s*\.\.\.\s*(?=[A-Za-z0-9'\"])", ", ", s)
+    s = re.sub(r"\s*\.\.\.\s*$", ".", s)
     # Replace spaced em/en dashes with crisp commas so Kokoro pauses cleanly instead of glitching on bare dash tokens
     s = re.sub(r"\s*[\u2014\u2013]+\s*", ", ", s)
     s = re.sub(r",\s*,+", ", ", s)
@@ -656,15 +659,16 @@ def build_silenceremove_ffmpeg_cmd(
     if pre_pad >= 0.01:
         af_parts.append(f"apad=pad_dur={pre_pad:.3f}")
     af_parts.append(KOKORO_SILENCEREMOVE_FILTER)
-    # Click-free micro fades on both ends (fade-in 12ms + reversed fade-out 25ms) before adding post-trim cushion
-    af_parts.extend([
-        "afade=t=in:st=0:d=0.012",
-        "areverse",
-        "afade=t=in:st=0:d=0.025",
-        "areverse",
-    ])
+    # Add post-trim silence cushion FIRST, then apply tiny click-free fades strictly inside the silence margins
+    # so trailing spoken phonemes/consonants are 100% untouched.
     if post_pad >= 0.01:
         af_parts.append(f"apad=pad_dur={post_pad:.3f}")
+    af_parts.extend([
+        "afade=t=in:st=0:d=0.008",
+        "areverse",
+        "afade=t=in:st=0:d=0.012",
+        "areverse",
+    ])
     if apply_vocal_chain:
         af_parts.append(STUDIO_VOCAL_CHAIN_FILTER)
     af_parts.extend([

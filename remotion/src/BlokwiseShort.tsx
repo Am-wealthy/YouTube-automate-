@@ -29,7 +29,7 @@ const DEFAULT_STYLE: Required<ShortVisualStyle> = {
   hudLayout: 'dual_pill',
   progressStyle: 'segmented',
   captionStyle: 'karaoke_pop',
-  captionBottom: 360,
+  captionBottom: 768,
   captionFontSize: 66,
   captionUppercase: true,
   stampAngleDeg: -9,
@@ -784,7 +784,8 @@ const OutlinedCaption: React.FC<{
         position: 'absolute',
         left: 52,
         right: 92,
-        bottom: style.captionBottom,
+        top: '60%',
+        transform: 'translateY(-50%)',
         display: 'flex',
         justifyContent: 'center',
         pointerEvents: 'none',
@@ -941,11 +942,11 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
             <BeatMedia beat={beat} durationInFrames={durationFrames} beatIndex={index} style={style} />
             <AtmosphericOverlay overlay={beat.overlay} />
 
-            {/* Light edge-only readability scrims (zero blur over subject) */}
+            {/* Light edge-only + subtle 60%-band readability scrim (zero blur over subject) */}
             <AbsoluteFill
               style={{
                 pointerEvents: 'none',
-                background: `linear-gradient(to bottom, rgba(${style.scrimTint},0.52) 0%, rgba(${style.scrimTint},0) 20%, rgba(${style.scrimTint},0) 62%, rgba(${style.scrimTint},0.68) 100%)`,
+                background: `linear-gradient(to bottom, rgba(${style.scrimTint},0.52) 0%, rgba(${style.scrimTint},0) 22%, rgba(${style.scrimTint},0) 42%, rgba(${style.scrimTint},0.42) 60%, rgba(${style.scrimTint},0.68) 100%)`,
               }}
             />
 

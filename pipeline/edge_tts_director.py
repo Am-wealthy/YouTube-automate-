@@ -109,7 +109,7 @@ CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICT
 8. For Short-Form: ensure the final spoken sentence ends on a COMPLETE, sharp payoff line. NEVER append or repeat the opening hook sentence at the end, and NEVER cut off mid-sentence.
 9. Close cleanly: blend the final takeaway into one sharp closing line, or make any closing CTA a 1-line curiosity tease directly tied to the topic — NEVER a flat generic question like "What should we cover next?".
 10. Include 3 to 5 specific hashtags matching the exact topic.
-11. LOVE & RELATIONSHIPS ANGLE LOCK (CRITICAL): Every video belongs to Love & Relationships and picks EXACTLY ONE angle from [Red Flags | Science of Attraction | Specific Scenarios]. Pick ONE specific behavior or painful moment and explain it with ONE scientific principle framed as a hidden truth — NEVER drift into old niches (general psychology, Nature, Earth, Animals, Space, History, or Mysteries) and NEVER use weak generic lines like "Relationships are hard."."""
+11. LOVE & RELATIONSHIPS ANGLE LOCK (CRITICAL): Every video belongs to Love & Relationships and picks EXACTLY ONE angle from [Red Flags | Science of Attraction | Specific Scenarios]. Focus strictly on ONE real-life everyday behavior, conversation, or moment people actually experience around them — ZERO brain-chemistry jargon (no dopamine, cortisol, oxytocin, serotonin, hormones, or neuroscience buzzwords), ZERO recycled points across videos, and NEVER drift into old niches (general psychology, Nature, Earth, Animals, Space, History, or Mysteries). End every Short with one memorable remark sentence people will remember."""
 
 RECENT_KNOWLEDGE_PROFESSIONAL_RULES = """### RECENT KNOWLEDGE & PROFESSIONAL EXPLANATION RULES (REQUIRED FOR EVERY VIDEO):
 1. Attach REAL recent knowledge to every topic: anchor the video in at least one newer scientific finding, contemporary study, modern measurement, updated field survey (e.g., satellite, LiDAR, deep-sea sonar, neuroimaging, DNA/isotope analysis), or current expert consensus — clearly contrast what people used to assume with what newer evidence shows.
@@ -135,26 +135,30 @@ CORE_STYLE_RULES = """### CORE STYLE RULES (STRICT — APPLIES TO BOTH SHORT & L
 6. CLEAN VISUAL DIRECTION: Each beat includes ONE subject-locked "visual_query", "subject_type" (map | diagram | archival | macro | close_up | specimen | habitat | landscape), and "forbidden_terms" to block off-domain stock clips, costumes, pets, food, and unkeyed green screens.
 7. CALLBACK ENDING: Close by echoing the opening hook and reframing the central mystery — no tacked-on generic CTA."""
 
-SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT-FORM UNBROKEN ARC (45–58 SECONDS, 7 CONNECTED STAGES — NO LISTICLE WHIPLASH):
-1. EXACT ON-SCREEN TOPIC & SUBJECT NAME FIRST (Stage 1 — "cold_open"):
-   - The topic/title shown on screen MUST name the exact subject right away (e.g., if it's about a fish, call out the exact fish name like "Goblin Shark" or "Coelacanth" — NEVER vague teasers like "This Fish" or "This Ocean Creature").
-   - Beat 1's voiceover MUST speak that EXACT on-screen title word-for-word as it appears on screen, BEFORE any other detail, hook, or backstory.
+SHORT_SCRIPT_STRUCTURE_RULES = """### MANDATORY SHORT-FORM UNBROKEN ARC (45–58 SECONDS, 7 CONNECTED STAGES — REAL LIFE, ZERO CHEMISTRY):
+1. EXACT ON-SCREEN TOPIC & STRAIGHT TO THE POINT (Stage 1 — "cold_open"):
+   - The topic/title shown on screen MUST name the exact real-life relationship situation or behavior right away — NEVER vague teasers or generic quotes.
+   - Beat 1's voiceover MUST speak that EXACT on-screen title word-for-word as it appears on screen, BEFORE any other detail or backstory.
    - Cut all textbook fluff, throat-clearing, and bloated intros ("Today we're going to explore...", "Did you know that...").
    - Set "entryNumber": 0 and "badgeLabel": "COLD OPEN".
-2. ONE UNBROKEN 7-STAGE ARC (connected with cause-and-effect bridges — NEVER "First", "Number 5", or "Next"):
-   - cold_open: Exact on-screen title + exact subject name + immediate mystery/hook
-   - stakes: Why this matters or what happens in the real world
-   - reframe: Flip the common myth ("What you're seeing isn't...")
-   - mechanism_1: Core physical mechanism in plain English ("Here's the fascinating part...")
-   - mechanism_2: Deeper layer or surprising twist ("But there's even more to it...")
-   - timing: The real-world limit, window, cost, or catch
-   - callback_close: Echo the opening hook and reframe the central mystery ("So no, it's not...") — NO generic CTA
-3. COMPLETE SENTENCES & ZERO SEAM TRAPS:
+2. REAL-LIFE SITUATIONS ONLY — NO CHEMISTRY & NEW INFO EVERY VIDEO:
+   - Ground every single beat in real-life moments, everyday texts, silence, body language, plans, arguments, or actions people recognize around them.
+   - STRICTLY FORBIDDEN: dopamine, cortisol, oxytocin, serotonin, hormones, brain chemistry, neurochemistry, biochemistry, "nervous system", "reward loop", "intermittent reinforcement", "Zeigarnik effect".
+   - Every new Short MUST teach fresh, concrete details — never repeat the same advice or recycled points across videos.
+3. ONE UNBROKEN 7-STAGE ARC (connected with cause-and-effect bridges — NEVER "First", "Number 5", or "Next"):
+   - cold_open: Exact on-screen title + real-life situation + immediate curiosity hook
+   - stakes: Why this moment actually hurts or matters in everyday life
+   - reframe: Flip what people usually assume ("What you're seeing isn't...")
+   - mechanism_1: Concrete everyday reason #1 shown through real human behavior ("Here's what's really happening...")
+   - mechanism_2: Fresh deeper real-life detail #2 — brand new insight ("And notice what happens next...")
+   - timing: The quiet clue, turning point, or everyday catch that exposes the pattern
+   - callback_close: Echo the opening hook AND finish with ONE sharp, memorable remark sentence ("rema sentence") that lingers and makes the ending feel complete — NO generic CTA
+4. COMPLETE SENTENCES & ZERO SEAM TRAPS:
    - Every beat MUST be complete grammatical sentences ending in `.`, `?`, or `!`.
    - NEVER end a beat on a dangling word ("often", "of", "them", "which", "and").
-4. CLEAN VISUAL DIRECTION:
+5. CLEAN FILMABLE VISUAL DIRECTION:
    - Declare top-level "domain", "required_entity", "forbidden_domains", and "thesis".
-   - Every beat includes ONE subject-locked "visual_query", "subject_type", and "forbidden_terms" blocking off-domain clips, costumes, pets, food, and unkeyed green screens."""
+   - Every beat includes ONE concrete filmable love/relationship "visual_query" (e.g., "couple arguing living room", "woman checking phone night bed", "couple holding hands sunset walk"), "subject_type", and "forbidden_terms" blocking off-domain clips (space, volcano, food, pets, costumes, memes, office code, unkeyed green screens)."""
 
 LONG_SCRIPT_STRUCTURE_RULES = """### MANDATORY LONG-FORM UNBROKEN-ARC DOCUMENTARY STRUCTURE:
 1. THE COLD OPEN (`hook_beats`, `chapter_number: 0`, NEVER `#1`!):
@@ -1195,6 +1199,23 @@ def ensure_subject_locked_query(
     raw_q = re.sub(r"\s+", " ", str(query or "").strip()).strip(" ,.-:")
     hint = re.sub(r"\s+", " ", str(action_hint or "").strip()).strip(" ,.-:")
 
+    # Keep concrete, filmable relationship scene queries intact instead of prepending abstract phrases
+    # (e.g., avoid turning "couple arguing kitchen" into "Mixed Signals couple arguing kitchen").
+    _filmable_rel_terms = (
+        "couple", "lovers", "romance", "romantic", "woman", "man", "partner", "girlfriend", "boyfriend",
+        "husband", "wife", "dating", "date", "holding hands", "hold hands", "hug", "embrace", "kiss",
+        "argue", "arguing", "argument", "fight", "crying", "sad", "lonely", "heartbreak", "breakup",
+        "phone", "text", "texting", "message", "smartphone", "cafe", "coffee", "dinner", "table",
+        "bedroom", "window", "rain", "street", "walk", "walking", "sitting", "apart", "distance",
+        "wedding", "ring", "heart", "smile", "smiling", "talking", "conversation", "looking", "portrait",
+    )
+    raw_low = raw_q.lower()
+    if raw_q and len(_meaningful_query_tokens(raw_q)) >= 2 and any(t in raw_low for t in _filmable_rel_terms):
+        if fallback_mode:
+            fb_toks = [w for w in re.findall(r"[A-Za-z0-9-]+", raw_q) if len(w) >= 3 and w.lower() not in _QUERY_STOP_WORDS]
+            return " ".join(fb_toks[:4])[:90]
+        return raw_q[:90]
+
     subj_toks = _meaningful_query_tokens(subj)
     q_toks = _meaningful_query_tokens(raw_q)
 
@@ -1216,16 +1237,11 @@ def ensure_subject_locked_query(
     if subj:
         max_act = 2 if fallback_mode else 4
         trimmed_act = [w.lower() for w in action_words[:max_act]]
-        # Reject single vague word action when combined with a weak subject
         if not trimmed_act:
-            trimmed_act = ["close", "view"] if fallback_mode else ["in", "action"]
-            if fallback_mode:
-                trimmed_act = ["detail", "view"]
-            else:
-                trimmed_act = ["close", "action"]
+            trimmed_act = ["couple", "detail"] if fallback_mode else ["couple", "close"]
         locked = f"{subj} {' '.join(trimmed_act)}".strip()
         if is_vague_query(locked):
-            locked = f"{subj} documentary detail".strip()
+            locked = f"{subj} couple conversation".strip()
         return locked[:90]
 
     # No main_subject provided: avoid single-word vague query by merging hint

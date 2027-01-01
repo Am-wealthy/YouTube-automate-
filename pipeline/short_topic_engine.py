@@ -68,39 +68,39 @@ SHORT_TOPIC_CATEGORIES: dict[str, tuple[str, ...]] = {
     "Red Flags": (
         "Why He Touches Your Neck When He Lies",
         "The 3-Second Pause Before She Says I Love You",
-        "Why Sudden Warmth After Cold Silence Signals Breadcrumbing",
-        "The Subtle Pronoun Shift That Exposes Emotional Distance",
-        "Why Love Bombing Always Triggers Cognitive Dissonance Later",
-        "What Stonewalling Mid-Argument Really Does To Trust",
-        "Why Someone Who Keeps You Secret Uses Partial Truths",
-        "The Hidden Reason Guilt Turns Into Sudden Defensiveness",
+        "When They Only Text You After Midnight",
+        "Why They Pick A Fight Right Before Your Special Plans",
+        "The Sudden Joke They Make To Dodge A Serious Question",
+        "Why They Keep Their Phone Face Down Every Time You Walk In",
+        "When Someone Says You Are Too Sensitive After Hurting You",
+        "Why They Remember Every Flaw You Have But Forget Your Wins",
     ),
     "Science of Attraction": (
         "Why You Miss The Person Who Treated You Worst",
-        "The Dopamine Hit Of A Text Message Vs Real Intimacy",
-        "Why Intermittent Reinforcement Feels Stronger Than Real Love",
-        "The Anxious-Avoidant Trap That Hijacks Your Nervous System",
-        "Why The Zeigarnik Effect Makes Unfinished Breakups Obsessive",
-        "How Oxytocin Bonds You To Someone Before You Trust Them",
-        "Why Scarcity Makes Mixed Signals Feel Like Intense Chemistry",
-        "The Sunken-Cost Fallacy Keeping You Inside A Dead Relationship",
+        "Why You Feel Pulled To Someone Who Barely Texts Back",
+        "Why Quiet Kindness Feels Strange After Years Of Chaos",
+        "The Real Reason You Replay Old Arguments In The Shower",
+        "Why Leaving A Message Unanswered Holds All The Power",
+        "Why You Ignore Ten Good Signs For One Exciting Moment",
+        "Why We Keep Waiting For Someone To Change Back To Day One",
+        "Why The Person Who Leaves First Gets Thought About Longest",
     ),
     "Specific Scenarios": (
         "What It Really Means When They Don't Call Back After A First Date",
         "How To React When Your Partner Brings Up An Ex In An Argument",
-        "What That 2 AM Text Actually Signals About Their Attachment Style",
-        "Why Saying We Need Space Often Starts Weeks Before You Hear It",
-        "What Being Left On Read Does To Your Brain's Threat System",
-        "Why Breaking No Contact Resets Your Brain's Withdrawal Clock",
-        "What A Deflecting Apology Reveals Right After A Fight",
-        "Why They Suddenly Circle Back Right After You Move On",
+        "What That 2 AM Text Actually Means After Weeks Of Silence",
+        "When They Say I Need Space But Keep Watching Your Stories",
+        "What It Really Means When They Cancel Plans At The Last Minute",
+        "When You Apologize Just To End A Fight You Didn't Start",
+        "Why They Suddenly Show Up Right After You Move On",
+        "What To Notice When They Take Two Days To Reply To A Simple Question",
     ),
 }
 
 CATEGORY_LABELS: dict[str, str] = {
-    "Red Flags": "The Red Flag Angle (Fear/Validation): one subtle behavior that signals trouble, manipulation, deception, or withdrawal — explained by one behavioral principle",
-    "Science of Attraction": "The Science of Attraction Angle (Authority/Curiosity): one biological or psychological mechanism (dopamine loops, intermittent reinforcement, attachment theory, oxytocin, Zeigarnik effect) behind a confusing romantic feeling",
-    "Specific Scenarios": "The Specific Scenario Angle (Relatability/Empathy): one painfully common dating or breakup moment decoded through one clear psychological principle",
+    "Red Flags": "The Red Flag Angle (Fear/Validation): one specific real-life behavior people notice in everyday dating or relationships that signals trouble — zero chemistry jargon",
+    "Science of Attraction": "The Human Attraction Angle (Relatability/Curiosity): one honest everyday truth about why people stay, pull away, or chase someone — told through real-life moments with zero brain-chemistry terms",
+    "Specific Scenarios": "The Specific Scenario Angle (Relatability/Empathy): one painfully common real-life dating, texting, or breakup moment decoded in plain everyday English",
 }
 
 
@@ -251,9 +251,10 @@ ANGLE (LOCKED): {canon} — {cat_desc}
 
 STRICT RULES:
 - Return ONLY the single topic title (7 to 14 words max). No quotes, no numbering, no hashtags, no extra commentary.
-- Pick ONE specific subtle behavior or painful dating moment, paired with ONE scientific principle (attachment theory, intermittent reinforcement, dopamine loops, cognitive load, oxytocin, Zeigarnik effect, stonewalling, breadcrumbing) framed as a 'secret' or hidden 'truth' the viewer didn't know before.
-- REJECT weak generic topics like "Relationships are hard" or "Communication matters."
-- Model the sharpness of: "Why He Touches Your Neck When He Lies", "Why You Miss The Person Who Treated You Worst", or "What It Really Means When They Don't Call Back After A First Date".
+- Ground the topic strictly in a REAL-LIFE everyday situation, habit, conversation, text, or behavior people actually experience around them.
+- NO CHEMISTRY OR LAB JARGON: NEVER use words like dopamine, oxytocin, cortisol, serotonin, chemistry, hormones, brain chemical, neuroscience, intermittent reinforcement, Zeigarnik effect, or nervous system.
+- Every new topic MUST deliver genuinely fresh information — never recycle generic lines like "Relationships are hard" or "Communication matters."
+- Model the sharpness of: "Why He Touches Your Neck When He Lies", "Why They Only Text You After Midnight", or "What It Really Means When They Don't Call Back After A First Date".
 - NEVER drift into retired niches (Nature, Earth, Geology, Animals, Space, Ancient History, or Mysteries).
 - Must be 100% DIFFERENT from every topic listed below:
 {avoid_list}"""

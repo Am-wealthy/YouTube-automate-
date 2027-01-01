@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import re
 import shutil
@@ -174,15 +175,15 @@ DEFAULT_TOPICS = (
     "Why You Miss The Person Who Treated You Worst",
     "Why He Touches Your Neck When He Lies",
     "The 3-Second Pause Before She Says I Love You",
-    "The Dopamine Hit Of A Text Message Vs Real Intimacy",
+    "When They Only Text You After Midnight",
     "What It Really Means When They Don't Call Back After A First Date",
     "How To React When Your Partner Brings Up An Ex In An Argument",
-    "Why Intermittent Reinforcement Feels Stronger Than Real Love",
-    "The Anxious-Avoidant Trap That Hijacks Your Nervous System",
-    "Why The Zeigarnik Effect Makes Unfinished Breakups Obsessive",
-    "What Being Left On Read Does To Your Brain's Threat System",
-    "Why Breaking No Contact Resets Your Brain's Withdrawal Clock",
-    "Why Sudden Warmth After Cold Silence Signals Breadcrumbing",
+    "Why You Feel Pulled To Someone Who Barely Texts Back",
+    "Why Quiet Kindness Feels Strange After Years Of Chaos",
+    "What That 2 AM Text Actually Means After Weeks Of Silence",
+    "When They Say I Need Space But Keep Watching Your Stories",
+    "What It Really Means When They Cancel Plans At The Last Minute",
+    "Why They Suddenly Show Up Right After You Move On",
 )
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -697,101 +698,102 @@ It must flow naturally from start to finish with zero filler, zero jargon glitch
 
 {SHORT_SCRIPT_STRUCTURE_RULES}
 
-1. EXACT ON-SCREEN TOPIC & CORE HOOK FORMULA:
-   - Pick ONE specific romantic behavior or painful dating moment and explain it with ONE concrete scientific principle (e.g., intermittent reinforcement, attachment theory, dopamine loops, cognitive load, Zeigarnik effect, oxytocin bonding) framed as a 'secret' or hidden 'truth' the viewer didn't know before.
-   - REJECT weak generic lines like "Relationships are hard." Lead with razor-sharp phrasing like "Here is exactly why your brain is addicted to someone who doesn't care about you, and how to break the cycle."
+1. REAL-LIFE SITUATIONS FIRST — STRAIGHT TO THE POINT & ZERO CHEMISTRY:
+   - Use real-life everyday situations and things that actually happen around us (texts, late replies, silence at dinner, sudden jokes, cancelled plans, arguments, looking away, walking out).
+   - STRICTLY NO CHEMISTRY OR LAB JARGON: NEVER mention dopamine, cortisol, oxytocin, serotonin, hormones, brain chemistry, neurochemistry, biochemistry, "nervous system", "reward system", "slot machine payout", "intermittent reinforcement", or "Zeigarnik effect".
+   - Every new Short MUST deliver genuinely NEW, fresh information — specific observable details, never recycled generic relationship quotes like "Relationships are hard."
    - Beat 1 ("stage": "cold_open") MUST start by speaking the EXACT on-screen "title" word-for-word BEFORE any other detail, backstory, or tease.
-   - Include a crisp 1-sentence "thesis" capturing the single hidden truth.
+   - Include a crisp 1-sentence "thesis" capturing the real-life hidden truth.
 2. ONE UNBROKEN 7-STAGE ARC (NO LISTICLE TRANSITIONS):
    - Use ALL 7 stages in exact order: cold_open | stakes | reframe | mechanism_1 | mechanism_2 | timing | callback_close.
    - NEVER use bulleted list transitions ("First", "Number 5", "Next", "Point two").
-   - Connect every beat with natural cause-and-effect bridges ("What you're feeling isn't...", "Here's the fascinating part...", "But there's even more to it...", "So no, it's not...").
+   - Connect every beat with natural cause-and-effect bridges ("What you're feeling isn't...", "Here's what's really happening...", "And notice this detail...", "So no, it's not...").
 3. SPOKEN CADENCE, COMPLETE SENTENCES & DUAL TEXT OUTPUT:
-   - Use natural contractions ("isn't", "don't", "it's", "aren't"). Alternate vivid emotional stakes with short, punchy payoffs.
+   - Use natural contractions ("isn't", "don't", "it's", "aren't"). Alternate vivid everyday moments with short, punchy lines.
    - EVERY beat MUST be a complete, grammatical sentence ending in terminal punctuation (. ? !). NEVER end a beat on a dangling word (often, of, them, which, and).
    - Output BOTH "caption_text" (exact spelling for subtitles) and "tts_text" (normalized/phonetic spoken version for TTS). Keep word order 100% identical between "caption_text" and "tts_text".
-4. CLEAN VISUAL DIRECTION & DOMAIN LOCK:
-   - Declare top-level "domain" (e.g. "{prompt_domain}"), "required_entity" (exact behavior/principle name), and "forbidden_domains" (e.g. {json.dumps(prompt_forbidden)}).
-   - Every beat MUST include ONE subject-locked "visual_query" (relatable couple, portrait, texting, late-night window, or relationship moment), "subject_type" (close_up, couple, portrait, diagram, text_message, lifestyle, archival), and "forbidden_terms" (blocking costumes, pets, food, unkeyed green screens, cartoons, memes, volcano, space, planet).
-5. CALLBACK ENDING (NO TACKED-ON CTA):
-   - "callback_close" echoes the opening hook and reframes the hidden relationship truth — NEVER a tacked-on generic question or CTA.
+4. CLEAN FILMABLE VISUAL DIRECTION & DOMAIN LOCK:
+   - Declare top-level "domain" (e.g. "{prompt_domain}"), "required_entity" (exact concrete filmable relationship subject, e.g. "Couple Distance" or "Couple Texting"), and "forbidden_domains" (e.g. {json.dumps(prompt_forbidden)}).
+   - Every beat MUST include ONE concrete, filmable love/relationship "visual_query" (different scene on every beat: couple holding hands, texting at night, arguing softly at kitchen table, sitting apart at cafe, smiling walk, rainy window), "subject_type" (close_up, couple, portrait, text_message, lifestyle), and "forbidden_terms" (blocking costumes, pets, food, unkeyed green screens, cartoons, memes, volcano, space, planet, office code).
+5. MEMORABLE CLOSING REMARK SENTENCE (NO TACKED-ON CTA):
+   - "callback_close" echoes the opening hook AND ends with ONE sharp, unforgettable remark sentence that makes the whole Short feel punchy, honest, and worth replaying — NEVER a tacked-on generic question or CTA.
    - Return ONLY valid JSON (no markdown fences, no commentary). Include "hashtags" (3–5 specific relationship hashtags), "ending_takeaway", and "thumbnail_idea".
 
 EXACT JSON SCHEMA:
 {{
   "title": "Why You Miss the Person Who Treated You Worst #shorts",
-  "thesis": "You don't miss them because it was true love — unpredictable affection triggered intermittent reinforcement inside your brain's dopamine loop.",
+  "thesis": "You don't miss how they treated you — you miss how rare a kind moment felt after days of cold silence.",
   "domain": "attraction",
-  "required_entity": "Intermittent Reinforcement",
+  "required_entity": "Couple Distance",
   "forbidden_domains": ["space", "planets", "marine_biology", "volcanoes", "land_mammals", "insects", "paleontology"],
-  "hashtags": ["#RelationshipPsychology", "#IntermittentReinforcement", "#AttachmentTheory", "#Shorts"],
+  "hashtags": ["#LoveAndRelationships", "#RelationshipTruth", "#DatingAdvice", "#Shorts"],
   "beats": [
     {{
       "stage": "cold_open",
       "caption_text": "Why You Miss the Person Who Treated You Worst. What you're feeling isn't love.",
       "tts_text": "Why You Miss the Person Who Treated You Worst. What you're feeling isn't love.",
       "on_screen_caption": "IT ISN'T LOVE",
-      "visual_query": "woman staring at phone alone dim bedroom night",
+      "visual_query": "woman staring at phone alone bedroom night",
       "subject_type": "close_up",
       "forbidden_terms": ["costume", "cosplay", "mask", "pet", "dog", "cat", "food", "recipe", "green screen", "chroma key", "unkeyed", "cartoon", "meme", "volcano", "space", "planet"],
       "min_duration_sec": 7
     }},
     {{
       "stage": "stakes",
-      "caption_text": "Here is exactly why your brain is addicted to someone who doesn't care about you, while calm, steady kindness feels weirdly boring.",
-      "tts_text": "Here is exactly why your brain is addicted to someone who doesn't care about you, while calm, steady kindness feels weirdly boring.",
-      "on_screen_caption": "ADDICTED TO CHAOS",
-      "visual_query": "couple standing apart moody window twilight",
+      "caption_text": "When someone keeps you guessing all week, a single polite text feels like a huge victory you can't stop replaying.",
+      "tts_text": "When someone keeps you guessing all week, a single polite text feels like a huge victory you can't stop replaying.",
+      "on_screen_caption": "GUESSING ALL WEEK",
+      "visual_query": "couple standing apart window twilight",
       "subject_type": "couple",
       "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
       "min_duration_sec": 6
     }},
     {{
       "stage": "reframe",
-      "caption_text": "So no, your heart isn't broken — your reward system just got hooked on a psychological trap called intermittent reinforcement.",
-      "tts_text": "So no, your heart isn't broken — your reward system just got hooked on a psychological trap called in-ter-MIT-ent ree-in-FORS-ment.",
-      "on_screen_caption": "HIDDEN BRAIN TRAP",
-      "visual_query": "person awake night glowing smartphone screen reflection",
-      "subject_type": "portrait",
+      "caption_text": "So no, steady kindness didn't suddenly turn boring — you just got used to earning basic respect in scraps.",
+      "tts_text": "So no, steady kindness didn't suddenly turn boring, you just got used to earning basic respect in scraps.",
+      "on_screen_caption": "EARNING SCRAPS",
+      "visual_query": "couple sitting apart quiet cafe table",
+      "subject_type": "couple",
       "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
       "min_duration_sec": 6
     }},
     {{
       "stage": "mechanism_1",
-      "caption_text": "Here's the fascinating part: predictable warmth stops spiking dopamine, but random affection hits like a slot machine payout.",
-      "tts_text": "Here's the fascinating part: predictable warmth stops spiking DOH-puh-meen, but random affection hits like a slot machine payout.",
-      "on_screen_caption": "SLOT MACHINE LOVE",
-      "visual_query": "fingers hovering over phone message screen close up",
+      "caption_text": "Here's what's really happening: you remember the one night they stayed late and apologized, not the ten nights they ignored your call.",
+      "tts_text": "Here's what's really happening, you remember the one night they stayed late and apologized, not the ten nights they ignored your call.",
+      "on_screen_caption": "ONE NIGHT VS TEN",
+      "visual_query": "fingers hovering over phone message screen",
       "subject_type": "close_up",
       "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
       "min_duration_sec": 8
     }},
     {{
       "stage": "mechanism_2",
-      "caption_text": "But there's even more to it — cold silence spikes cortisol stress, so the next warm text triggers sudden physical relief.",
-      "tts_text": "But there's even more to it — cold silence spikes KOR-tih-sawl stress, so the next warm text triggers sudden physical relief.",
-      "on_screen_caption": "STRESS THEN RELIEF",
-      "visual_query": "emotional person exhaling near rainy window light",
+      "caption_text": "And notice this detail: you're not missing who they actually were on an ordinary Tuesday — you're missing the version you hoped would finally stay.",
+      "tts_text": "And notice this detail, you're not missing who they actually were on an ordinary Tuesday, you're missing the version you hoped would finally stay.",
+      "on_screen_caption": "THE HOPE VERSION",
+      "visual_query": "sad woman looking out rainy window evening",
       "subject_type": "portrait",
       "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
       "min_duration_sec": 8
     }},
     {{
       "stage": "timing",
-      "caption_text": "Every time they pull away and circle back, your brain pairs their absence with craving and confuses anxiety with real chemistry.",
-      "tts_text": "Every time they pull away and circle back, your brain pairs their absence with craving and confuses anxiety with real chemistry.",
-      "on_screen_caption": "ANXIETY VS CHEMISTRY",
-      "visual_query": "couple silhouette walking away city street dusk",
+      "caption_text": "The moment someone truly consistent sits across from you, there's no panic to fix anything, so peace feels unfamiliar at first.",
+      "tts_text": "The moment someone truly consistent sits across from you, there's no panic to fix anything, so peace feels unfamiliar at first.",
+      "on_screen_caption": "PEACE FEELS NEW",
+      "visual_query": "happy couple holding hands walking sunset park",
       "subject_type": "couple",
       "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
       "min_duration_sec": 7
     }},
     {{
       "stage": "callback_close",
-      "caption_text": "So no, you don't miss the person who treated you worst — you miss the dopamine relief after the pain stopped.",
-      "tts_text": "So no, you don't miss the person who treated you worst — you miss the DOH-puh-meen relief after the pain stopped.",
-      "on_screen_caption": "IT WAS RELIEF",
-      "visual_query": "person placing phone face down morning window light",
+      "caption_text": "So no, you don't miss the person who treated you worst — you just confuse relief with romance when someone finally stops hurting you.",
+      "tts_text": "So no, you don't miss the person who treated you worst, you just confuse relief with romance when someone finally stops hurting you.",
+      "on_screen_caption": "RELIEF IS NOT LOVE",
+      "visual_query": "woman placing phone face down morning sunlight",
       "subject_type": "close_up",
       "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
       "min_duration_sec": 7
@@ -853,20 +855,20 @@ EXACT JSON SCHEMA:
 
 
 def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
-    """Deterministic 7-stage unbroken-arc Love & Relationships fixture for --sample / offline smoke tests."""
+    """Deterministic 7-stage real-life Love & Relationships fixture (zero chemistry) for --sample / offline smoke tests."""
     sample_topic = topic if (topic and "miss" in topic.lower()) else "Why You Miss the Person Who Treated You Worst"
     return normalize_plan(
         {
             "chosen_topic": sample_topic,
             "domain": "attraction",
-            "required_entity": "Intermittent Reinforcement",
+            "required_entity": "Couple Distance",
             "forbidden_domains": ["space", "planets", "marine_biology", "volcanoes", "land_mammals", "insects", "paleontology"],
             "title": "Why You Miss the Person Who Treated You Worst #shorts",
-            "thesis": "You don't miss them because it was true love — unpredictable affection triggered intermittent reinforcement inside your brain's dopamine loop.",
-            "thumbnail_idea": "Person staring at a glowing phone in a dark room while a silhouette walks away — IT ISN'T LOVE",
-            "ending_takeaway": "You don't miss the person who treated you worst — your brain misses the dopamine relief that hit when their cold silence broke.",
+            "thesis": "You don't miss how they treated you — you miss how rare a kind moment felt after days of cold silence.",
+            "thumbnail_idea": "Woman staring at a glowing phone in a dim bedroom while a couple stands apart at dusk — IT ISN'T LOVE",
+            "ending_takeaway": "You just confuse relief with romance when someone finally stops hurting you.",
             "comment_prompt": "Have you ever missed someone even after knowing they weren't good for you?",
-            "hashtags": ["#RelationshipPsychology", "#IntermittentReinforcement", "#AttachmentTheory", "#Shorts"],
+            "hashtags": ["#LoveAndRelationships", "#RelationshipTruth", "#DatingAdvice", "#Shorts"],
             "beats": [
                 {
                     "stage": "cold_open",
@@ -877,15 +879,15 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "anchorPhrase": "treated you worst",
                     "caption_text": "Why You Miss the Person Who Treated You Worst. What you're feeling isn't love.",
                     "tts_text": "Why You Miss the Person Who Treated You Worst. What you're feeling isn't love.",
-                    "onScreenVisual": "TITLE CARD pasted boldly front-center: 'Why You Miss the Person Who Treated You Worst' FIRST as voiceover calls it out — then cut to: Emotional close-up of a person staring at a silent smartphone in dim twilight.",
-                    "visual_query": "woman staring at phone alone dim bedroom night",
+                    "onScreenVisual": "TITLE CARD pasted boldly front-center: 'Why You Miss the Person Who Treated You Worst' FIRST as voiceover calls it out — then cut to: Emotional close-up of a woman staring at a silent phone in a dim bedroom at night.",
+                    "visual_query": "woman staring at phone alone bedroom night",
                     "subject_type": "close_up",
                     "forbidden_terms": ["costume", "cosplay", "mask", "pet", "food", "green screen", "unkeyed", "cartoon", "meme", "volcano", "space", "planet"],
-                    "fallbackQuery": "person looking at phone night",
-                    "fallback_visual": "Moody portrait lit only by a dim phone screen beside a rainy window.",
+                    "fallbackQuery": "woman looking phone night",
+                    "fallback_visual": "Moody portrait of a woman lit by a soft phone screen beside a rainy window.",
                     "matchCheck": "Shows late-night longing right as the cold open challenges the viewer's assumption.",
                     "statusStamp": "TRUTH",
-                    "flowPrompt": "Close-up of a thoughtful person looking at a silent smartphone in a dimly lit room at dusk.",
+                    "flowPrompt": "Close-up of a thoughtful woman looking at a silent smartphone in a dimly lit bedroom at night.",
                     "cameraMotion": "zoom_in_slow",
                     "overlay": "fog_mist",
                     "sfx": "boom_impact",
@@ -895,20 +897,20 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stage": "stakes",
                     "durationSec": 6.5,
                     "min_duration_sec": 6,
-                    "stageTitle": "ADDICTED TO CHAOS",
-                    "on_screen_caption": "ADDICTED TO CHAOS",
-                    "anchorPhrase": "addicted to someone",
-                    "caption_text": "Here is exactly why your brain is addicted to someone who doesn't care about you, while steady kindness feels weirdly boring.",
-                    "tts_text": "Here is exactly why your brain is addicted to someone who doesn't care about you, while steady kindness feels weirdly boring.",
+                    "stageTitle": "GUESSING ALL WEEK",
+                    "on_screen_caption": "GUESSING ALL WEEK",
+                    "anchorPhrase": "guessing all week",
+                    "caption_text": "When someone keeps you guessing all week, one polite text feels like a victory you keep replaying.",
+                    "tts_text": "When someone keeps you guessing all week, one polite text feels like a victory you keep replaying.",
                     "onScreenVisual": "Couple standing apart near a window in muted twilight light, showing unmistakable emotional distance.",
-                    "visual_query": "couple standing apart moody window twilight",
+                    "visual_query": "couple standing apart window twilight",
                     "subject_type": "couple",
                     "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
                     "fallbackQuery": "couple distance window",
-                    "fallback_visual": "Two silhouettes standing on opposite sides of a quiet cafe table.",
-                    "matchCheck": "Captures the emotional pull of someone distant vs steady warmth.",
+                    "fallback_visual": "Couple standing on opposite sides of a quiet cafe table.",
+                    "matchCheck": "Captures the emotional pull of someone distant versus steady warmth.",
                     "statusStamp": "REAL",
-                    "flowPrompt": "Two people standing silently apart near a tall window during blue hour.",
+                    "flowPrompt": "Two partners standing silently apart near a tall window during blue hour.",
                     "cameraMotion": "pan_right",
                     "overlay": "fog_mist",
                     "sfx": "whoosh",
@@ -918,42 +920,42 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stage": "reframe",
                     "durationSec": 6.5,
                     "min_duration_sec": 6,
-                    "stageTitle": "HIDDEN BRAIN TRAP",
-                    "on_screen_caption": "HIDDEN BRAIN TRAP",
-                    "anchorPhrase": "intermittent reinforcement",
-                    "caption_text": "So no, your heart isn't broken — your reward system got hooked on a trap called intermittent reinforcement.",
-                    "tts_text": "So no, your heart isn't broken — your reward system got hooked on a trap called in-ter-MIT-ent ree-in-FORS-ment.",
-                    "onScreenVisual": "Clean portrait illuminated by soft phone glow at night paired with subtle reward-cycle line overlay.",
-                    "visual_query": "person awake night glowing smartphone screen reflection",
-                    "subject_type": "portrait",
+                    "stageTitle": "EARNING SCRAPS",
+                    "on_screen_caption": "EARNING SCRAPS",
+                    "anchorPhrase": "respect in scraps",
+                    "caption_text": "So no, steady kindness didn't suddenly turn boring — you just got used to earning basic respect in scraps.",
+                    "tts_text": "So no, steady kindness didn't suddenly turn boring, you just got used to earning basic respect in scraps.",
+                    "onScreenVisual": "Couple sitting apart across a quiet cafe table, looking away in silence.",
+                    "visual_query": "couple sitting apart quiet cafe table",
+                    "subject_type": "couple",
                     "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
-                    "fallbackQuery": "smartphone glow face night",
-                    "fallback_visual": "Simple diagram showing unpredictable reward spikes outperforming steady affection.",
-                    "matchCheck": "Visually anchors the shift from romance to behavioral conditioning.",
+                    "fallbackQuery": "couple silent cafe table",
+                    "fallback_visual": "Two people sitting in awkward silence over untouched coffee cups.",
+                    "matchCheck": "Visually anchors the reality of settling for crumbs of attention.",
                     "statusStamp": "SHIFT",
-                    "flowPrompt": "Quiet late-night portrait of someone waiting by a dim glowing phone screen.",
+                    "flowPrompt": "Quiet cafe scene of a couple sitting apart without speaking.",
                     "cameraMotion": "zoom_in_slow",
                     "overlay": "light_rays",
                     "sfx": "whoosh",
-                    "musicCue": "focused analytical pulse",
+                    "musicCue": "focused reflective pulse",
                 },
                 {
                     "stage": "mechanism_1",
                     "durationSec": 7.5,
                     "min_duration_sec": 7,
-                    "stageTitle": "SLOT MACHINE LOVE",
-                    "on_screen_caption": "SLOT MACHINE LOVE",
-                    "anchorPhrase": "spiking dopamine",
-                    "caption_text": "Here's the fascinating part: predictable warmth stops spiking dopamine, but random affection hits like a slot machine payout.",
-                    "tts_text": "Here's the fascinating part: predictable warmth stops spiking DOH-puh-meen, but random affection hits like a slot machine payout.",
-                    "onScreenVisual": "Close-up of fingers hovering anxiously over a glowing chat thread waiting for a reply.",
-                    "visual_query": "fingers hovering over phone message screen close up",
+                    "stageTitle": "ONE NIGHT VS TEN",
+                    "on_screen_caption": "ONE NIGHT VS TEN",
+                    "anchorPhrase": "ignored your call",
+                    "caption_text": "Here's what's really happening: you remember the one night they stayed late and apologized, not the ten nights they ignored your call.",
+                    "tts_text": "Here's what's really happening, you remember the one night they stayed late and apologized, not the ten nights they ignored your call.",
+                    "onScreenVisual": "Close-up of fingers hovering over a glowing chat thread waiting for a reply.",
+                    "visual_query": "fingers hovering over phone message screen",
                     "subject_type": "close_up",
                     "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
-                    "fallbackQuery": "typing message phone close up",
-                    "fallback_visual": "Clean comparison chart of predictable warmth versus erratic dopamine spikes.",
-                    "matchCheck": "Pairs the variable-reward dopamine explanation with waiting for a text.",
-                    "statusStamp": "SCIENCE",
+                    "fallbackQuery": "typing text message phone",
+                    "fallback_visual": "Close-up of hands waiting over a silent phone on a wooden table.",
+                    "matchCheck": "Pairs selective memory of rare apologies with real-life texting moments.",
+                    "statusStamp": "TRUTH",
                     "callouts": [{"x": 0.52, "y": 0.52, "radius": 0.09}],
                     "flowPrompt": "Close-up of hands hesitating over a glowing phone screen in warm shadow.",
                     "cameraMotion": "pan_right",
@@ -965,21 +967,21 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stage": "mechanism_2",
                     "durationSec": 7.5,
                     "min_duration_sec": 7,
-                    "stageTitle": "STRESS THEN RELIEF",
-                    "on_screen_caption": "STRESS THEN RELIEF",
-                    "anchorPhrase": "spikes cortisol stress",
-                    "caption_text": "But there's even more to it — cold silence spikes cortisol stress, so one warm text triggers instant physical relief.",
-                    "tts_text": "But there's even more to it — cold silence spikes KOR-tih-sawl stress, so one warm text triggers instant physical relief.",
-                    "onScreenVisual": "Emotional portrait of a person exhaling in relief beside raindrops streaming down glass.",
-                    "visual_query": "emotional person exhaling near rainy window light",
+                    "stageTitle": "THE HOPE VERSION",
+                    "on_screen_caption": "THE HOPE VERSION",
+                    "anchorPhrase": "finally stay",
+                    "caption_text": "And notice this detail: you're not missing who they actually were on an ordinary Tuesday — you're missing the version you hoped would finally stay.",
+                    "tts_text": "And notice this detail, you're not missing who they actually were on an ordinary Tuesday, you're missing the version you hoped would finally stay.",
+                    "onScreenVisual": "Emotional portrait of a woman looking quietly out a rain-streaked evening window.",
+                    "visual_query": "sad woman looking out rainy window evening",
                     "subject_type": "portrait",
                     "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
-                    "fallbackQuery": "person looking out rainy window",
-                    "fallback_visual": "Rain-streaked window silhouette representing the cortisol-to-relief swing.",
-                    "matchCheck": "Reflects the sharp nervous-system swing from dread to sudden relief.",
-                    "statusStamp": "CYCLE",
+                    "fallbackQuery": "woman rainy window evening",
+                    "fallback_visual": "Soft evening portrait beside rain running down window glass.",
+                    "matchCheck": "Shows quiet reflection about holding on to hope instead of real behavior.",
+                    "statusStamp": "REALITY",
                     "callouts": [{"x": 0.48, "y": 0.56, "radius": 0.09}],
-                    "flowPrompt": "Intimate portrait of a person breathing out beside a rain-covered window in soft daylight.",
+                    "flowPrompt": "Intimate portrait of a woman looking out a rain-covered window at dusk.",
                     "cameraMotion": "zoom_out_slow",
                     "overlay": "rain_storm",
                     "sfx": "whoosh",
@@ -989,41 +991,41 @@ def build_sample_plan(topic: str, media_dir: Path) -> dict[str, Any]:
                     "stage": "timing",
                     "durationSec": 7.5,
                     "min_duration_sec": 7,
-                    "stageTitle": "ANXIETY VS CHEMISTRY",
-                    "on_screen_caption": "ANXIETY VS CHEMISTRY",
-                    "anchorPhrase": "confuses anxiety",
-                    "caption_text": "Every time they pull away and circle back, your brain pairs absence with craving and confuses anxiety with real chemistry.",
-                    "tts_text": "Every time they pull away and circle back, your brain pairs absence with craving and confuses anxiety with real chemistry.",
-                    "onScreenVisual": "Silhouette of a couple parting on a quiet evening city street, stretching distance between them.",
-                    "visual_query": "couple silhouette walking away city street dusk",
+                    "stageTitle": "PEACE FEELS NEW",
+                    "on_screen_caption": "PEACE FEELS NEW",
+                    "anchorPhrase": "peace feels unfamiliar",
+                    "caption_text": "The moment someone truly consistent sits across from you, there's no panic to fix anything, so peace feels unfamiliar at first.",
+                    "tts_text": "The moment someone truly consistent sits across from you, there's no panic to fix anything, so peace feels unfamiliar at first.",
+                    "onScreenVisual": "Warm shot of a happy couple holding hands walking calmly along a sunset park path.",
+                    "visual_query": "happy couple holding hands walking sunset park",
                     "subject_type": "couple",
                     "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
-                    "fallbackQuery": "couple walking away twilight",
-                    "fallback_visual": "Dusk street shot showing two silhouettes pulling apart.",
-                    "matchCheck": "Shows the push-pull cycle that wires anxiety to longing.",
-                    "statusStamp": "TRAP",
-                    "flowPrompt": "Two silhouettes walking apart along a quiet softly lit city street at dusk.",
+                    "fallbackQuery": "couple holding hands walk",
+                    "fallback_visual": "Couple walking calmly together in soft golden light.",
+                    "matchCheck": "Contrasts exhausting unpredictability with calm, reliable affection.",
+                    "statusStamp": "SHIFT",
+                    "flowPrompt": "Happy couple holding hands while strolling calmly down a sunset park path.",
                     "cameraMotion": "pan_left",
                     "overlay": "none",
                     "sfx": "whoosh",
-                    "musicCue": "subtle reflective tension",
+                    "musicCue": "subtle warm uplift",
                 },
                 {
                     "stage": "callback_close",
                     "durationSec": 7.5,
                     "min_duration_sec": 6,
-                    "stageTitle": "IT WAS RELIEF",
-                    "on_screen_caption": "IT WAS RELIEF",
-                    "anchorPhrase": "pain stopped",
-                    "caption_text": "So no, you don't miss the person who treated you worst — you miss the dopamine relief after the pain stopped.",
-                    "tts_text": "So no, you don't miss the person who treated you worst — you miss the DOH-puh-meen relief after the pain stopped.",
-                    "onScreenVisual": "Calm morning shot of a person placing their phone face down in warm sunlight beside a window.",
-                    "visual_query": "person placing phone face down morning window light",
+                    "stageTitle": "RELIEF IS NOT LOVE",
+                    "on_screen_caption": "RELIEF IS NOT LOVE",
+                    "anchorPhrase": "stops hurting you",
+                    "caption_text": "So no, you don't miss the person who treated you worst — you just confuse relief with romance when someone finally stops hurting you.",
+                    "tts_text": "So no, you don't miss the person who treated you worst, you just confuse relief with romance when someone finally stops hurting you.",
+                    "onScreenVisual": "Calm morning shot of a woman placing her phone face down in warm sunlight beside a window.",
+                    "visual_query": "woman placing phone face down morning sunlight",
                     "subject_type": "close_up",
                     "forbidden_terms": ["costume", "pet", "food", "green screen", "cartoon", "meme", "volcano", "space", "planet"],
-                    "fallbackQuery": "phone face down morning sunlight",
-                    "fallback_visual": "Warm calm morning light across an empty table with a turned-over phone.",
-                    "matchCheck": "Closes on calm clarity directly echoing the opening hook.",
+                    "fallbackQuery": "phone face down sunlight",
+                    "fallback_visual": "Warm morning light across a table with a turned-over phone.",
+                    "matchCheck": "Closes on a memorable remark sentence echoing the opening hook.",
                     "flowPrompt": "Morning sunlight falling across a wooden table as a hand calmly sets a smartphone face down.",
                     "cameraMotion": "zoom_out_slow",
                     "overlay": "light_rays",
@@ -1357,7 +1359,7 @@ def synthesize_beats_voiceover(
                 next_is_reveal = next_stage in ("reframe", "mechanism_2", "timing", "callback_close", "limits", "tradeoff", "payoff")
                 pause_after = compute_beat_pause_sec(is_reveal=next_is_reveal, default_pause=NORMAL_BEAT_PAUSE_SEC)
             else:
-                pause_after = 0.08  # tiny clean tail cushion after final word
+                pause_after = 0.45  # generous clean tail cushion so the final sentence ALWAYS finishes smoothly
 
             words_for_beat: list[dict[str, Any]] = []
             synthesized = False
@@ -1441,52 +1443,71 @@ def synthesize_beats_voiceover(
         total_pauses = sum(beat_pauses)
         total_dur = total_spoken + total_pauses
 
-        # Gentle per-beat tempo adjustment ONLY when total narration exceeds MAX_TOTAL_SEC (capped at 1.22x to avoid glitches!)
+        # Gentle per-beat tempo adjustment ONLY when total narration exceeds MAX_TOTAL_SEC (capped at 1.15x so voice stays natural!)
         tempo_ratio = 1.0
         if total_dur > MAX_TOTAL_SEC and total_spoken > 1.0:
-            available_spoken = max(1.0, (MAX_TOTAL_SEC - 0.35) - total_pauses)
-            tempo_ratio = min(1.22, total_spoken / available_spoken)
+            available_spoken = max(1.0, (MAX_TOTAL_SEC - 0.55) - total_pauses)
+            tempo_ratio = min(1.15, total_spoken / available_spoken)
             log(f"Total narration {total_dur:.2f}s exceeded {MAX_TOTAL_SEC:.0f}s; gently pacing spoken audio by {tempo_ratio:.2f}x.")
         elif total_dur < MIN_TOTAL_SEC:
-            # Never pad crisp, straight-to-the-point Shorts with awkward multi-second dead silence!
-            # Keep natural tight pauses between beats and a clean 0.30s resolve tail after the final word.
-            beat_pauses[-1] = max(beat_pauses[-1], 0.30)
+            # Keep natural tight pauses between beats and a clean 0.45s resolve tail after the final word.
+            beat_pauses[-1] = max(beat_pauses[-1], 0.45)
             log(
                 f"Total narration {total_dur:.2f}s is crisp and under {MIN_TOTAL_SEC:.0f}s; "
                 f"keeping tight natural pacing with no dead-air padding."
             )
 
-        # Quantize EVERY beat to an exact integer number of 30fps frames so audio & Remotion match with 0-frame drift!
+        # Quantize EVERY beat UP with math.ceil so no spoken beat or trailing word is EVER rounded down & clipped!
         scaled_spoken_durs: list[float] = []
         beat_frames: list[int] = []
         beat_exact_durs: list[float] = []
-        for sp_d, p_after in zip(raw_spoken_durs, beat_pauses):
+        for idx_b, (sp_d, p_after) in enumerate(zip(raw_spoken_durs, beat_pauses)):
             eff_sp = sp_d / tempo_ratio
-            eff_total = max(1.5, eff_sp + p_after)
-            frames = max(45, int(round(eff_total * fps)))
+            min_tail = 0.45 if idx_b == len(raw_spoken_durs) - 1 else max(0.14, p_after)
+            eff_total = max(1.5, eff_sp + min_tail)
+            frames = max(45, int(math.ceil(eff_total * fps)))
             scaled_spoken_durs.append(eff_sp)
             beat_frames.append(frames)
             beat_exact_durs.append(frames / float(fps))
 
-        # Guard sum of integer frames strictly <= MAX_TOTAL_SEC * fps
+        # NEVER chop the end of the final beat to force MAX_TOTAL_SEC — instead nudge tempo_ratio cleanly if needed.
         max_frames = int(round(MAX_TOTAL_SEC * fps))
-        while sum(beat_frames) > max_frames and beat_frames[-1] > 45:
-            beat_frames[-1] -= 1
-            beat_exact_durs[-1] = beat_frames[-1] / float(fps)
+        if sum(beat_frames) > max_frames and total_spoken > 1.0:
+            avail_sp = max(1.0, (max_frames / float(fps)) - sum(beat_pauses) - 0.15)
+            bumped_ratio = min(1.22, max(tempo_ratio, total_spoken / avail_sp))
+            if bumped_ratio > tempo_ratio + 0.005:
+                tempo_ratio = bumped_ratio
+                scaled_spoken_durs = []
+                beat_frames = []
+                beat_exact_durs = []
+                for idx_b, (sp_d, p_after) in enumerate(zip(raw_spoken_durs, beat_pauses)):
+                    eff_sp = sp_d / tempo_ratio
+                    min_tail = 0.45 if idx_b == len(raw_spoken_durs) - 1 else max(0.14, p_after)
+                    eff_total = max(1.5, eff_sp + min_tail)
+                    frames = max(45, int(math.ceil(eff_total * fps)))
+                    scaled_spoken_durs.append(eff_sp)
+                    beat_frames.append(frames)
+                    beat_exact_durs.append(frames / float(fps))
+                log(f"Adjusted tempo slightly to {tempo_ratio:.2f}x to keep final sentence completely unclipped within {MAX_TOTAL_SEC:.0f}s.")
 
-        # Build click-free FFmpeg stitch with exact per-beat frame-locked durations + single studio mastering pass
+        # Build click-free FFmpeg stitch: NEVER atrim inside spoken audio — always keep full spoken WAV + cushion!
         concat_inputs: list[str] = []
         filter_parts: list[str] = []
         labels: list[str] = []
         for idx, (pf, eff_sp, target_d) in enumerate(zip(part_files, scaled_spoken_durs, beat_exact_durs)):
             concat_inputs.extend(["-i", str(pf)])
             tempo_chain = f"atempo={tempo_ratio:.4f}," if tempo_ratio > 1.005 else ""
-            # Pad with silence to reach exact frame boundary, then trim cleanly to target_d (ZERO drift!)
-            pad_needed = max(0.05, target_d - eff_sp + 0.06)
+            # Pad to exact integer-frame duration with generous safety margin; only trim trailing silence past eff_sp + buffer.
+            safe_pad = max(0.12, target_d - eff_sp + 0.12)
+            safe_end = max(target_d, eff_sp + (0.45 if idx == len(part_files) - 1 else 0.12))
+            if safe_end > target_d:
+                beat_frames[idx] = int(math.ceil(safe_end * fps))
+                target_d = beat_frames[idx] / float(fps)
+                beat_exact_durs[idx] = target_d
             filter_parts.append(
                 f"[{idx}:a]{tempo_chain}"
                 f"aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                f"apad=pad_dur={pad_needed:.4f},atrim=0:{target_d:.6f},asetpts=PTS-STARTPTS[a{idx}]"
+                f"apad=pad_dur={safe_pad:.4f},atrim=0:{target_d:.6f},asetpts=PTS-STARTPTS[a{idx}]"
             )
             labels.append(f"[a{idx}]")
 
@@ -1893,6 +1914,8 @@ def main() -> int:
             media_dir=media_dir,
             cache_dir=out_dir / ".media_cache",
             log_fn=log,
+            run_seed=f"{plan['title']}-{datetime.now(timezone.utc).isoformat()}",
+            persist_used_media=True,
         )
         alt_motions = ("zoom_in_slow", "pan_right", "zoom_out_slow", "pan_left")
         matched_count = 0
