@@ -1,12 +1,12 @@
 {
   "videos_per_day": 1,
-  "niche": "World Travel, Hidden History & Mysteries",
-  "niche_preset": "documentary",
-  "visual_style": "Best-match landscape documentary clips & photography scored across Coverr, NASA, Pixabay, Pexels, and Wikimedia Commons (1920x1080, 30fps)",
+  "niche": "Red Flags, Science of Attraction, Specific Scenarios",
+  "niche_preset": "relationships",
+  "visual_style": "Intimate, cinematic relationship & dating psychology clips & photography scored across Coverr, Pixabay, Pexels, and Wikimedia Commons (1920x1080, 30fps)",
   "voice": "en-US-ChristopherNeural",
   "privacy_status": "private",
   "notify_subscribers": false,
   "paired_cutaway_mode": false,
   "topic_queue": [],
-  "updated_at": "2026-12-24T11:48:00.000Z"
+  "updated_at": "2027-01-01T08:30:00.000Z"
 }

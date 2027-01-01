@@ -142,7 +142,8 @@ DOC_COLOR_GRADE_FILTER = (
     "eq=contrast=1.02:gamma=0.985:saturation=0.86"
 )
 # Optical vignette is baked into the single-frame scrim overlay for zero per-frame vignette CPU cost.
-DOC_FILM_FINISH_FILTER = "noise=alls=2.2:allf=t"
+# Luma-only subtle temporal grain (skips chroma planes U/V) cuts CPU cost ~60% while keeping 35mm film feel.
+DOC_FILM_FINISH_FILTER = "noise=c0s=1.6:c0f=t:c1s=0:c2s=0"
 BT709_COLOR_TAGS: tuple[str, ...] = (
     "-colorspace", "bt709",
     "-color_primaries", "bt709",
@@ -369,23 +370,127 @@ def escape_subtitles_path(sub_path: Path) -> str:
     )
 
 
-def run_ffmpeg(cmd: list[str], context: str = "ffmpeg") -> None:
-    """Execute FFmpeg and log the exact filter string, command, and stderr output on failure."""
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.returncode != 0:
-        stderr_raw = (result.stderr or "").strip()
+def run_ffmpeg(
+    cmd: list[str],
+    context: str = "ffmpeg",
+    timeout_sec: float | None = None,
+    log_progress: bool = False,
+    total_duration_sec: float | None = None,
+) -> None:
+    """Execute FFmpeg with optional timeout guard, live progress heartbeats, and detailed stderr on failure."""
+    if not log_progress:
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec)
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                f"FFmpeg timed out during {context} after {timeout_sec:.0f}s."
+            ) from exc
+        if result.returncode != 0:
+            stderr_raw = (result.stderr or "").strip()
+            if len(stderr_raw) > 2500:
+                stderr_msg = f"{stderr_raw[:1200]}\n... [truncated] ...\n{stderr_raw[-1200:]}"
+            else:
+                stderr_msg = stderr_raw
+            full_cmd = " ".join(str(part) for part in cmd)
+            filter_notes: list[str] = []
+            for idx, part in enumerate(cmd):
+                if part in ("-vf", "-af", "-filter_complex") and idx + 1 < len(cmd):
+                    filter_notes.append(f"{part}: {cmd[idx + 1]}")
+            filter_block = ("\nFilters:\n" + "\n".join(filter_notes)) if filter_notes else ""
+            print(
+                f"[FFmpeg ERROR in {context}] exit={result.returncode}\n"
+                f"Command: {full_cmd}"
+                f"{filter_block}\n"
+                f"Stderr:\n{stderr_msg}",
+                file=sys.stderr,
+                flush=True,
+            )
+            filter_summary = f" | Filters: {' ; '.join(filter_notes)[:500]}" if filter_notes else ""
+            raise RuntimeError(
+                f"FFmpeg failed during {context} (exit {result.returncode}): {stderr_msg[:700]}{filter_summary}"
+            )
+        return
+
+    import time as _time
+
+    # Inject machine-readable progress stream on stdout without flooding stderr
+    prog_cmd = list(cmd)
+    insert_at = 1 if prog_cmd and prog_cmd[0].endswith("ffmpeg") else 0
+    prog_cmd[insert_at:insert_at] = ["-nostats", "-progress", "pipe:1"]
+
+    proc = subprocess.Popen(
+        prog_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+    )
+    stderr_lines: list[str] = []
+    start_t = _time.monotonic()
+    last_log_t = start_t
+    state: dict[str, str] = {}
+
+    import threading
+
+    def _drain_stderr() -> None:
+        if proc.stderr is None:
+            return
+        for line in proc.stderr:
+            stderr_lines.append(line)
+
+    stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+    stderr_thread.start()
+
+    try:
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            now = _time.monotonic()
+            if timeout_sec is not None and (now - start_t) > timeout_sec:
+                proc.kill()
+                proc.wait(timeout=10)
+                raise RuntimeError(f"FFmpeg timed out during {context} after {timeout_sec:.0f}s.")
+            line = raw_line.strip()
+            if "=" in line:
+                k, v = line.split("=", 1)
+                state[k.strip()] = v.strip()
+            if line == "progress=continue" and (now - last_log_t) >= 15.0:
+                last_log_t = now
+                elapsed = now - start_t
+                out_us_raw = state.get("out_time_us") or state.get("out_time_ms") or "0"
+                try:
+                    out_sec = max(0.0, float(out_us_raw) / 1_000_000.0)
+                except ValueError:
+                    out_sec = 0.0
+                pct_part = ""
+                if total_duration_sec and total_duration_sec > 0:
+                    pct_part = f" ({min(100.0, (out_sec / total_duration_sec) * 100.0):.1f}%)"
+                log(
+                    f"  [{context}] frame={state.get('frame', '?')} "
+                    f"time={out_sec:.1f}s{pct_part} speed={state.get('speed', '?')} "
+                    f"elapsed={elapsed:.0f}s"
+                )
+        rc = proc.wait(timeout=max(5.0, (timeout_sec - (_time.monotonic() - start_t))) if timeout_sec else None)
+    except subprocess.TimeoutExpired as exc:
+        proc.kill()
+        proc.wait(timeout=10)
+        raise RuntimeError(f"FFmpeg timed out during {context} after {timeout_sec:.0f}s.") from exc
+    finally:
+        stderr_thread.join(timeout=5)
+
+    if rc != 0:
+        stderr_raw = "".join(stderr_lines).strip()
         if len(stderr_raw) > 2500:
             stderr_msg = f"{stderr_raw[:1200]}\n... [truncated] ...\n{stderr_raw[-1200:]}"
         else:
             stderr_msg = stderr_raw
         full_cmd = " ".join(str(part) for part in cmd)
-        filter_notes: list[str] = []
+        filter_notes = []
         for idx, part in enumerate(cmd):
             if part in ("-vf", "-af", "-filter_complex") and idx + 1 < len(cmd):
                 filter_notes.append(f"{part}: {cmd[idx + 1]}")
         filter_block = ("\nFilters:\n" + "\n".join(filter_notes)) if filter_notes else ""
         print(
-            f"[FFmpeg ERROR in {context}] exit={result.returncode}\n"
+            f"[FFmpeg ERROR in {context}] exit={rc}\n"
             f"Command: {full_cmd}"
             f"{filter_block}\n"
             f"Stderr:\n{stderr_msg}",
@@ -394,7 +499,7 @@ def run_ffmpeg(cmd: list[str], context: str = "ffmpeg") -> None:
         )
         filter_summary = f" | Filters: {' ; '.join(filter_notes)[:500]}" if filter_notes else ""
         raise RuntimeError(
-            f"FFmpeg failed during {context} (exit {result.returncode}): {stderr_msg[:700]}{filter_summary}"
+            f"FFmpeg failed during {context} (exit {rc}): {stderr_msg[:700]}{filter_summary}"
         )
 
 
@@ -4416,17 +4521,22 @@ def finalize_with_subtitles_and_ducked_bgm(
         # Always normalize sample rate/format/layout before sidechaincompress/amix and AFTER loudnorm (loudnorm outputs 192kHz!)
         a_norm = "aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
         post_loudnorm = f"{TARGET_LOUDNORM_FILTER},aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+        # Single-pass vocal EQ + compression WITHOUT a duplicate inner loudnorm (final loudnorm runs ONCE at [aout]).
+        vocal_eq_comp = (
+            "highpass=f=80,"
+            "equalizer=f=220:t=q:w=1:g=2,"
+            "equalizer=f=3500:t=q:w=1:g=2,"
+            "acompressor=threshold=-18dB:ratio=3:attack=5:release=50"
+        )
 
-        cmd: list[str] = ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i", str(stitched_mp4)]
-        next_input_idx = 1
+        # ------------------------------------------------------------------
+        # PASS 1: Fast standalone audio master (eliminates A/V graph stalls
+        # and redundant triple 192kHz loudnorm passes).
+        # ------------------------------------------------------------------
+        master_audio_m4a = gfx_dir / f".{out_mp4.stem}_master_audio.m4a"
+        temp_gfx_files.append(master_audio_m4a)
 
         use_bgm = bgm_path is not None and _is_valid_audio_file(bgm_path)
-        bgm_idx: int | None = None
-        if use_bgm:
-            bgm_idx = next_input_idx
-            cmd.extend(["-stream_loop", "-1", "-i", str(bgm_path)])
-            next_input_idx += 1
-
         valid_trans_times = sorted(
             {
                 round(max(0.0, float(t)), 3)
@@ -4439,26 +4549,125 @@ def finalize_with_subtitles_and_ducked_bgm(
             and _is_valid_audio_file(transition_sfx_path, min_duration=0.15)
             and bool(valid_trans_times)
         )
+
+        a_cmd: list[str] = ["ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error"]
+        has_voice_audio = bool(stream_meta.get("has_audio", True))
+        if has_voice_audio:
+            a_cmd.extend(["-i", str(stitched_mp4)])
+        else:
+            a_cmd.extend(["-f", "lavfi", "-t", f"{total_dur:.3f}", "-i", "anullsrc=r=48000:cl=stereo"])
+        a_next_idx = 1
+
+        bgm_idx: int | None = None
+        if use_bgm and bgm_path is not None:
+            bgm_idx = a_next_idx
+            # Bound -stream_loop at the demuxer level so FFmpeg can NEVER read an unbounded loop.
+            a_cmd.extend(["-stream_loop", "-1", "-t", f"{total_dur + 1.0:.3f}", "-i", str(bgm_path)])
+            a_next_idx += 1
+
         sfx_idx: int | None = None
-        if use_sfx:
-            sfx_idx = next_input_idx
-            cmd.extend(["-i", str(transition_sfx_path)])
-            next_input_idx += 1
+        if use_sfx and transition_sfx_path is not None:
+            sfx_idx = a_next_idx
+            a_cmd.extend(["-i", str(transition_sfx_path)])
+            a_next_idx += 1
+
+        a_parts: list[str] = []
+        mix_labels: list[str] = []
+
+        if use_bgm and bgm_idx is not None:
+            vo_chain = (
+                f"[0:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                f"{vocal_eq_comp},"
+                "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                "volume=1.0,"
+                "asplit=2[vo_main][vo_sc]"
+            )
+            safe_bgm_vol = max(0.0, min(0.50, float(bgm_volume)))
+            bgm_chain = (
+                f"[{bgm_idx}:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                "dynaudnorm=f=250:g=15:p=0.90:m=6,"
+                "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                "highpass=f=50,"
+                "equalizer=f=2200:width_type=o:w=1.6:g=-4.0,"
+                "lowpass=f=4800,"
+                f"volume={safe_bgm_vol:.3f},"
+                f"afade=t=in:st=0:d={BGM_FADE_IN_SEC:.1f},afade=t=out:st={fade_out_start:.2f}:d={BGM_FADE_OUT_SEC:.1f}[bgm]"
+            )
+            duck_chain = (
+                "[bgm][vo_sc]sidechaincompress=threshold=0.04:ratio=2.2:attack=35:release=600:knee=4:makeup=1[bgm_duck]"
+            )
+            a_parts.extend([vo_chain, bgm_chain, duck_chain])
+            mix_labels.extend(["[vo_main]", "[bgm_duck]"])
+        else:
+            a_parts.append(
+                f"[0:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
+                f"{vocal_eq_comp},"
+                "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                "volume=1.0[vo_main]"
+            )
+            mix_labels.append("[vo_main]")
+
+        if use_sfx and sfx_idx is not None:
+            n_cues = len(valid_trans_times)
+            if n_cues == 1:
+                split_labels = ["[sfx_raw0]"]
+                a_parts.append(f"[{sfx_idx}:a]{a_norm},lowpass=f=2400,volume={TRANSITION_SFX_VOLUME:.2f}[sfx_raw0]")
+            else:
+                split_labels = [f"[sfx_raw{i}]" for i in range(n_cues)]
+                a_parts.append(
+                    f"[{sfx_idx}:a]{a_norm},lowpass=f=2400,volume={TRANSITION_SFX_VOLUME:.2f},asplit={n_cues}{''.join(split_labels)}"
+                )
+            for i, ts in enumerate(valid_trans_times):
+                delay_ms = max(0, int(round(max(0.0, ts - 0.15) * 1000)))
+                lbl = f"[sfx_cue{i}]"
+                a_parts.append(f"{split_labels[i]}adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{lbl}")
+                mix_labels.append(lbl)
+
+        if len(mix_labels) == 1:
+            a_parts.append(f"{mix_labels[0]}alimiter=limit=0.92:attack=5:release=50,{post_loudnorm}[aout]")
+        else:
+            a_parts.append(
+                f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=2:normalize=0,"
+                f"alimiter=limit=0.92:attack=5:release=50,{post_loudnorm}[aout]"
+            )
+
+        a_cmd.extend([
+            "-t", f"{total_dur:.3f}",
+            "-vn",
+            "-filter_complex", ";".join(a_parts),
+            "-map", "[aout]",
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            str(master_audio_m4a),
+        ])
+        t_aud = datetime.now(timezone.utc)
+        run_ffmpeg(a_cmd, context="finalize_master_audio", timeout_sec=600)
+        aud_elapsed = (datetime.now(timezone.utc) - t_aud).total_seconds()
+        log(f"  Audio master ready in {aud_elapsed:.1f}s (loudnorm=-16 LUFS, 48kHz stereo AAC).")
+
+        # ------------------------------------------------------------------
+        # PASS 2: Fast cinema video grade + graphics + stream-copied audio
+        # ------------------------------------------------------------------
+        v_cmd: list[str] = [
+            "ffmpeg", "-nostdin", "-y", "-hide_banner", "-loglevel", "error",
+            "-i", str(stitched_mp4),
+            "-i", str(master_audio_m4a),
+        ]
+        v_next_idx = 2
 
         scrim_idx: int | None = None
         if use_scrim:
-            scrim_idx = next_input_idx
-            # Single-frame input repeated by overlay(repeatlast=1) decodes the 1080p PNG ONCE instead of 30x/sec
-            cmd.extend(["-i", str(scrim_png)])
-            next_input_idx += 1
+            scrim_idx = v_next_idx
+            # Single-frame input repeated by overlay(repeatlast=1:shortest=1) decodes the 1080p PNG ONCE
+            v_cmd.extend(["-i", str(scrim_png)])
+            v_next_idx += 1
 
         bar_idx: int | None = None
         use_bar = bool(enable_progress_bar) and total_dur >= 2.0
         if use_bar:
             bar_h = max(2, int(round(height * 0.0028)))
-            bar_idx = next_input_idx
-            cmd.extend(["-f", "lavfi", "-i", f"color=c={accent_hex}@0.82:s={width}x{bar_h}:r={FPS}:d=0.1,format=yuva420p"])
-            next_input_idx += 1
+            bar_idx = v_next_idx
+            v_cmd.extend(["-f", "lavfi", "-i", f"color=c={accent_hex}@0.82:s={width}x{bar_h}:r={FPS}:d=0.1,format=yuva420p"])
+            v_next_idx += 1
 
         # Build cinema video filtergraph
         v_parts: list[str] = []
@@ -4466,17 +4675,17 @@ def finalize_with_subtitles_and_ducked_bgm(
             active_grade = color_grade_filter or DOC_COLOR_GRADE_FILTER
             v_parts.append(f"[0:v]{active_grade}[v_graded]")
             if enable_halation:
-                # Ultra-fast 1/6-res optical highlight halation: silky cinema bloom with minimal CPU overhead
-                hw = max(2, (width // 6) - ((width // 6) % 2))
-                hh = max(2, (height // 6) - ((height // 6) % 2))
+                # Ultra-fast 1/8-res optical highlight halation: silky cinema bloom with minimal CPU overhead
+                hw = max(2, (width // 8) - ((width // 8) % 2))
+                hh = max(2, (height // 8) - ((height // 8) % 2))
                 v_parts.append("[v_graded]split=2[v_base][v_hi]")
                 v_parts.append(
                     f"[v_hi]scale={hw}:{hh}:flags=fast_bilinear,"
                     "lutyuv=y='if(gt(val\\,185)\\,(val-185)*3.0\\,0)':u=128:v=128,"
-                    f"boxblur=3:1,scale={width}:{height}:flags=fast_bilinear,format=yuv420p[v_glow]"
+                    f"boxblur=2:1,scale={width}:{height}:flags=fast_bilinear,format=yuv420p[v_glow]"
                 )
                 v_parts.append(
-                    "[v_base][v_glow]blend=all_mode=screen:all_opacity=0.14,"
+                    "[v_base][v_glow]blend=all_mode=screen:all_opacity=0.14:shortest=1,"
                     f"{DOC_FILM_FINISH_FILTER}[v_film]"
                 )
             else:
@@ -4528,97 +4737,41 @@ def finalize_with_subtitles_and_ducked_bgm(
             cur_v = "[v_bar]"
 
         # Dedicated full-screen SOLO bold number cards rendered LAST (on top of everything)
-        # so ONLY the giant bold number appears on screen first before the place/footage reveals
         if use_num_ass:
             v_parts.append(f"{cur_v}ass='{escape_subtitles_path(num_ass)}',format=yuv420p[vout]")
         else:
             v_parts.append(f"{cur_v}format=yuv420p[vout]")
 
-        a_parts: list[str] = []
-        mix_labels: list[str] = []
+        master_preset = os.getenv("DOC_MASTER_PRESET", "superfast").strip() or "superfast"
+        master_crf = os.getenv("DOC_MASTER_CRF", "20").strip() or "20"
 
-        if use_bgm and bgm_idx is not None:
-            # 1) Apply the exact studio vocal chain to the voice track at 48kHz stereo, explicit volume=1.0
-            vo_chain = (
-                f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
-                f"{STUDIO_VOCAL_CHAIN_FILTER},"
-                "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                "volume=1.0,"
-                "asplit=2[vo_main][vo_sc]"
-            )
-            # 2) Loop subtle ambient bed underneath at -24 dB default (0.063, inside -22 dB to -26 dB)
-            safe_bgm_vol = max(0.0, min(0.50, float(bgm_volume)))
-            bgm_chain = (
-                f"[{bgm_idx}:a]{a_norm},atrim=0:{total_dur:.3f},asetpts=PTS-STARTPTS,"
-                "loudnorm=I=-16:TP=-2.0:LRA=8,"
-                "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                "highpass=f=50,"
-                "equalizer=f=2200:width_type=o:w=1.6:g=-4.0,"
-                "lowpass=f=4800,"
-                f"volume={safe_bgm_vol:.3f},"
-                f"afade=t=in:st=0:d={BGM_FADE_IN_SEC:.1f},afade=t=out:st={fade_out_start:.2f}:d={BGM_FADE_OUT_SEC:.1f}[bgm]"
-            )
-            # 3) Smooth, musical sidechain ducking keyed off the studio-mastered narrator
-            duck_chain = (
-                "[bgm][vo_sc]sidechaincompress=threshold=0.04:ratio=2.2:attack=35:release=600:knee=4:makeup=1[bgm_duck]"
-            )
-            a_parts.extend([vo_chain, bgm_chain, duck_chain])
-            mix_labels.extend(["[vo_main]", "[bgm_duck]"])
-        else:
-            a_parts.append(
-                f"[0:a]{a_norm},asetpts=PTS-STARTPTS,"
-                f"{STUDIO_VOCAL_CHAIN_FILTER},"
-                "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                "volume=1.0[vo_main]"
-            )
-            mix_labels.append("[vo_main]")
-
-        if use_sfx and sfx_idx is not None:
-            # Place a refined low-passed sub boom/riser at every chapter transition via integer-ms adelay
-            n_cues = len(valid_trans_times)
-            if n_cues == 1:
-                split_labels = ["[sfx_raw0]"]
-                a_parts.append(f"[{sfx_idx}:a]{a_norm},lowpass=f=2400,volume={TRANSITION_SFX_VOLUME:.2f}[sfx_raw0]")
-            else:
-                split_labels = [f"[sfx_raw{i}]" for i in range(n_cues)]
-                a_parts.append(
-                    f"[{sfx_idx}:a]{a_norm},lowpass=f=2400,volume={TRANSITION_SFX_VOLUME:.2f},asplit={n_cues}{''.join(split_labels)}"
-                )
-            for i, ts in enumerate(valid_trans_times):
-                delay_ms = max(0, int(round(max(0.0, ts - 0.15) * 1000)))
-                lbl = f"[sfx_cue{i}]"
-                a_parts.append(f"{split_labels[i]}adelay={delay_ms}|{delay_ms},asetpts=PTS-STARTPTS{lbl}")
-                mix_labels.append(lbl)
-
-        if len(mix_labels) == 1:
-            a_parts.append(f"{mix_labels[0]}alimiter=limit=0.92:attack=5:release=50,{post_loudnorm}[aout]")
-        else:
-            a_parts.append(
-                f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=2:normalize=0,"
-                f"alimiter=limit=0.92:attack=5:release=50,{post_loudnorm}[aout]"
-            )
-
-        fc = ";".join([*v_parts, *a_parts])
-        cmd.extend([
+        v_cmd.extend([
             "-t", f"{total_dur:.3f}",
-            "-filter_complex", fc,
-            "-map", "[vout]", "-map", "[aout]",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "19",
-            "-profile:v", "high", "-level", "4.1", "-aq-mode", "3", "-bf", "2", "-g", str(FPS * 2),
+            "-filter_complex", ";".join(v_parts),
+            "-map", "[vout]", "-map", "1:a:0",
+            "-c:v", "libx264", "-preset", master_preset, "-crf", master_crf,
+            "-profile:v", "high", "-level", "4.1", "-bf", "2", "-g", str(FPS * 2),
             *BT709_COLOR_TAGS,
             "-threads", "0",
             "-pix_fmt", "yuv420p", "-r", str(FPS), "-video_track_timescale", "90000",
             "-movflags", "+faststart",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+            "-c:a", "copy",
             str(out_mp4),
         ])
 
         t0 = datetime.now(timezone.utc)
-        run_ffmpeg(cmd, context="finalize_master")
+        run_ffmpeg(
+            v_cmd,
+            context="finalize_master_video",
+            timeout_sec=1800,
+            log_progress=True,
+            total_duration_sec=total_dur,
+        )
         elapsed_fin = (datetime.now(timezone.utc) - t0).total_seconds()
         log(
-            f"Final master rendered in {elapsed_fin:.1f}s "
-            f"(duration={total_dur:.1f}s, grade={apply_color_grade}, halation={enable_halation}, "
+            f"Final master rendered in {aud_elapsed + elapsed_fin:.1f}s "
+            f"(audio={aud_elapsed:.1f}s, video={elapsed_fin:.1f}s, preset={master_preset}, crf={master_crf}, "
+            f"duration={total_dur:.1f}s, grade={apply_color_grade}, halation={enable_halation}, "
             f"scrim={use_scrim}, gfx_ass={use_gfx_ass}, progress_bar={use_bar}, "
             f"bgm={bgm_path.name if (use_bgm and bgm_path is not None) else 'none'}, "
             f"bgm_vol={max(0.0, min(0.50, float(bgm_volume))):.3f}, "

@@ -28,8 +28,8 @@ STATE_FILE = ROOT_DIR / "dashboard_state.json"
 CONFIG_FILE = ROOT_DIR / "config" / "channel_config.json"
 HISTORY_FILE = ROOT_DIR / "history.json"
 PUBLISHED_TITLES_FILE = ROOT_DIR / "data" / "published_titles.json"
-DEFAULT_LONG_NICHE = "World Travel, Hidden History & Mysteries"
-DEFAULT_SHORT_TOPIC = "How Engineers Stopped A River From Eroding A Concrete Dam"
+DEFAULT_LONG_NICHE = "Red Flags, Science of Attraction, Specific Scenarios"
+DEFAULT_SHORT_TOPIC = "Why You Miss the Person Who Treated You Worst"
 
 
 def log(msg: str) -> None:
@@ -106,7 +106,17 @@ def main() -> int:
         topic = ""
     else:
         topic = str(state.get("niche") or config.get("niche") or DEFAULT_LONG_NICHE).strip()
-        if "african folktale" in topic.lower():
+        topic_low = topic.lower()
+        if any(
+            legacy in topic_low
+            for legacy in (
+                "african folktale",
+                "world travel",
+                "hidden history",
+                "nature, psychology",
+                "earth, animals, mysteries",
+            )
+        ):
             topic = DEFAULT_LONG_NICHE
 
     voice = resolve_voice(str(state.get("voice") or config.get("voice") or ""))

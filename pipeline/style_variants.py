@@ -84,29 +84,24 @@ SHORT_STORY_ANGLES: tuple[dict[str, str], ...] = (
 
 LONG_STORY_ANGLES: tuple[dict[str, str], ...] = (
     {
-        "id": "expedition_arc",
-        "label": "Expedition & Discovery Arc",
-        "instruction": "Frame the documentary like an escalating expedition: move from reachable outer phenomena toward the most remote, extreme, least-understood entry last.",
+        "id": "red_flag_lens",
+        "label": "Red Flag Decoder Arc",
+        "instruction": "Frame every chapter like decoding a subtle warning sign: open with the exact behavior people brush off, unpack the behavioral motive underneath, and show what happens next if ignored.",
     },
     {
-        "id": "forensic_mystery",
-        "label": "Forensic Mystery Arc",
-        "instruction": "Frame each entry as a real scientific or historical case file: open with the puzzle/evidence, walk through competing theories, and close with what remains unexplained.",
+        "id": "attraction_science",
+        "label": "Science of Attraction Arc",
+        "instruction": "Frame the episode around one hidden brain or nervous-system loop (intermittent reinforcement, dopamine, attachment theory, oxytocin), turning confusing feelings into crystal-clear cause and effect.",
     },
     {
-        "id": "human_limit",
-        "label": "Edge of Survival Arc",
-        "instruction": "Contrast extreme natural forces against human ingenuity or endurance, highlighting the exact physical threshold that makes each place or event astonishing.",
+        "id": "specific_scenario",
+        "label": "Moment-by-Moment Scenario Arc",
+        "instruction": "Anchor every chapter inside one vivid, painfully relatable dating or relationship moment (the pause before 'I love you', the unreturned call, bringing up an ex), decoding what it actually means.",
     },
     {
-        "id": "deep_time",
-        "label": "Deep-Time Transformation Arc",
-        "instruction": "Emphasize how ancient geological, cosmic, or historical events created what we see today — weaving brief 'before vs now' turns into every chapter.",
-    },
-    {
-        "id": "signal_anomaly",
-        "label": "Unexpected Signal Arc",
-        "instruction": "Lead each chapter with a strange measurement, eyewitness report, or anomaly scientists initially couldn't explain before unpacking the real mechanism.",
+        "id": "before_after_truth",
+        "label": "What You Thought vs The Truth Arc",
+        "instruction": "Contrast what most people believe about love or heartbreak against the hidden psychological truth driving the pattern — weaving sharp 'not X, actually Y' reframes throughout.",
     },
 )
 
@@ -394,18 +389,14 @@ THUMB_VARIANTS: tuple[dict[str, Any], ...] = (
 )
 
 TOPIC_KICKER_MAP: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
-    (("animal", "wildlife", "octopus", "whale", "shark", "bird", "ant", "creature", "predator", "species", "tardigrade", "insect"),
-     ("WILD NATURE", "NATURE SECRET", "LIVING WORLD", "ANIMAL FACT")),
-    (("history", "ancient", "roman", "rome", "egypt", "pompeii", "empire", "ruins", "lost", "pyramid", "medieval", "war", "chernobyl"),
-     ("LOST HISTORY", "ARCHIVE FILE", "UNTOLD PAST", "HIDDEN HISTORY")),
-    (("ocean", "sea", "trench", "mariana", "deep", "underwater", "river", "lake", "reef", "wave", "beach"),
-     ("DEEP EARTH", "OCEAN MYSTERY", "BELOW SURFACE", "UNCHARTED")),
-    (("space", "planet", "earth", "mars", "jupiter", "saturn", "sun", "solar", "asteroid", "comet", "galaxy", "black hole", "star", "moon", "cosmos"),
-     ("DEEP SPACE", "COSMIC FILE", "EARTH & SPACE", "BEYOND EARTH")),
-    (("engineer", "dam", "bridge", "tunnel", "concrete", "drill", "tower", "machine", "build", "stone"),
-     ("HOW IT WORKS", "MEGA BUILD", "REAL SCIENCE", "GENIUS DESIGN")),
-    (("mystery", "unsolved", "secret", "strange", "weird", "bizarre", "vanish", "anomaly", "glow"),
-     ("UNSOLVED", "TRUE MYSTERY", "CASE FILE", "HIDDEN TRUTH")),
+    (("red flag", "lie", "lies", "lying", "toxic", "gaslight", "manipulat", "breadcrumb", "stonewall", "cheat", "love bomb", "pause", "neck", "warning"),
+     ("RED FLAG", "TOXIC SIGN", "HIDDEN SIGNAL", "REALITY CHECK")),
+    (("attraction", "dopamine", "oxytocin", "cortisol", "attachment", "intermittent", "limerence", "trauma bond", "zeigarnik", "chemistry", "addict", "obsess", "miss"),
+     ("LOVE SCIENCE", "ATTRACTION", "ATTACHMENT", "MIND TRICK")),
+    (("first date", "call back", "text", "on read", "ex", "argument", "fight", "ghost", "need space", "no contact", "breakup", "closure", "mixed signal", "apolog"),
+     ("DATING SECRET", "HARD TRUTH", "REALITY CHECK", "HIDDEN SIGNAL")),
+    (("love", "relationship", "partner", "dating", "heartbreak", "intimacy", "couple", "trust"),
+     ("HARD TRUTH", "LOVE SCIENCE", "DATING SECRET", "ATTRACTION")),
 )
 
 
@@ -466,12 +457,12 @@ def _pick_non_repeating(items: tuple[Any, ...], seed_int: int, recent_ids: list[
     return items[seed_int % n]
 
 
-def pick_topic_kicker(title: str, seed_int: int, default_kicker: str = "HIDDEN TRUTH") -> str:
+def pick_topic_kicker(title: str, seed_int: int, default_kicker: str = "HARD TRUTH") -> str:
     lower = str(title or "").lower()
     for keywords, kickers in TOPIC_KICKER_MAP:
         if any(kw in lower for kw in keywords):
             return kickers[seed_int % len(kickers)]
-    fallback_pool = ("HIDDEN TRUTH", "REAL SCIENCE", "UNTOLD STORY", "DEEP MYSTERY", "EARTH FILES", "WHAT HAPPENED")
+    fallback_pool = ("RED FLAG", "LOVE SCIENCE", "HARD TRUTH", "DATING SECRET", "ATTACHMENT", "HIDDEN SIGNAL")
     return fallback_pool[seed_int % len(fallback_pool)] or default_kicker
 
 

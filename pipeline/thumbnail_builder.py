@@ -26,18 +26,18 @@ from typing import Any
 MAX_THUMB_BYTES = 1_950_000
 
 COSMIC_EARTH_QUERIES: tuple[str, ...] = (
-    "asteroid meteor space rock",
-    "earth from space storm",
-    "solar flare coronal mass ejection",
-    "volcano lava eruption night",
-    "jupiter great red spot planet",
-    "saturn rings deep space",
-    "supernova nebula explosion space",
-    "galaxy collision cosmic chaos",
-    "mars dust storm planet",
-    "earth aurora lightning space",
-    "comet flying through space",
-    "black hole accretion disk space",
+    "couple silhouette twilight moody",
+    "woman looking at phone night",
+    "two people sitting apart cafe",
+    "emotional couple argument window light",
+    "lonely person rainy window night",
+    "holding hands close up warm light",
+    "man checking smartphone dark room",
+    "couple walking away city street dusk",
+    "thoughtful woman window evening light",
+    "couple silent dinner table shadows",
+    "phone glowing night bedroom pillow",
+    "silhouette couple distance sunset",
 )
 
 STOP_WORDS = {
@@ -77,7 +77,7 @@ def _extract_hook_words(title: str, max_words: int = 4) -> str:
     clean = re.sub(r"[^\w\s'!?]", "", clean)
     tokens = [t for t in clean.split() if t]
     if not tokens:
-        return "BEYOND OUR WORLD"
+        return "LOVE TRUTH"
     strong = [t for t in tokens if t.lower() not in STOP_WORDS]
     picked = strong[:max_words] if len(strong) >= 2 else tokens[:max_words]
     # Keep whole words only so nothing ever gets sliced mid-letter
@@ -87,7 +87,7 @@ def _extract_hook_words(title: str, max_words: int = 4) -> str:
         if out_words and len(cand) > 26:
             break
         out_words.append(w.upper())
-    return " ".join(out_words).strip() or "BEYOND OUR WORLD"
+    return " ".join(out_words).strip() or "LOVE TRUTH"
 
 
 def _download_image_bytes(url: str, timeout: int = 18) -> bytes | None:
@@ -263,10 +263,10 @@ def _fetch_cloudflare_cosmic_image(title: str, width: int = 1280, height: int = 
     clean_title = re.sub(r"#\w+", "", str(title or "")).strip()
     orient = "vertical 9:16" if height > width else "widescreen 16:9"
     prompt = (
-        f"Ultra-dramatic photorealistic cinematic {orient} cosmic scene inspired by '{clean_title}': "
-        "Earth from orbit with chaotic storm clouds, glowing molten asteroid debris and space rocks flying past, "
-        "distant giant planet horizon lit by a blazing solar flare, deep black starfield, high contrast, "
-        "volumetric lighting, zero text, zero watermarks, zero logos."
+        f"Ultra-dramatic photorealistic cinematic {orient} emotional relationship scene inspired by '{clean_title}': "
+        "moody twilight window light, subtle emotional distance between two silhouettes, soft rim lighting, "
+        "intimate shallow depth of field, muted warm amber and deep slate blue tones, "
+        "editorial film photography aesthetic, zero text, zero watermarks, zero logos."
     )
     try:
         import requests
@@ -315,7 +315,7 @@ def _fetch_cloudflare_cosmic_image(title: str, width: int = 1280, height: int = 
 
 
 def fetch_dramatic_space_background(title: str, width: int = 1280, height: int = 720) -> bytes | None:
-    """Try Cloudflare Workers AI first (if configured), then free NASA/Wikimedia/Pexels/Pixabay APIs."""
+    """Try Cloudflare Workers AI first (if configured), then free Pexels/Pixabay/Wikimedia stock APIs."""
     cf_img = _fetch_cloudflare_cosmic_image(title, width=width, height=height)
     if cf_img:
         return cf_img
@@ -324,10 +324,9 @@ def fetch_dramatic_space_background(title: str, width: int = 1280, height: int =
     queries = _pick_cosmic_queries(title, count=4)
     for q in queries:
         for fn in (
-            _fetch_nasa_cosmic_image,
-            _fetch_wikimedia_cosmic_image,
             _fetch_pexels_cosmic_image,
             _fetch_pixabay_cosmic_image,
+            _fetch_wikimedia_cosmic_image,
         ):
             data = fn(q, seed_idx)
             if data:
@@ -717,24 +716,24 @@ def upload_thumbnail_safe(youtube_client: Any, video_id: str, thumbnail_path: Pa
 
 
 _LONG_INTROS = (
-    "In this deep-dive documentary, we investigate the hidden forces, extreme places, and real clues behind this story.",
-    "From remote landscapes to unanswered scientific records, here is the full story most people never hear.",
-    "Every detail in this film points back to a stranger reality than the textbook version. Watch closely.",
-    "We traced the evidence, history, and real-world footage behind one of the most fascinating subjects on Earth.",
-    "Some mysteries survive centuries because nobody looks in the right place. Tonight, we do.",
+    "In this deep-dive breakdown, we uncover the hidden psychology driving the romantic patterns most people ignore.",
+    "Behind every confusing text, cold silence, and painful cycle is one clear psychological mechanism. Watch closely.",
+    "Every detail here explains why your feelings react the way they do — and how to spot the pattern before it hurts you again.",
+    "We decoded the subtle behaviors, brain chemistry, and attachment dynamics behind modern love.",
+    "Once you recognize this pattern in your own relationships, you'll never unsee it.",
 )
 _LONG_CTAS = (
-    "Which chapter surprised you the most? Let us know in the comments.",
-    "Have you ever visited or heard of any of these? Share your thoughts below.",
-    "Which part would you want us to investigate deeper next?",
-    "Drop a comment with the moment that caught you off guard.",
+    "Have you noticed this pattern in your own relationship or dating life? Share your story below.",
+    "Which sign or moment hit closest to home for you? Let us know in the comments.",
+    "Do you think people recognize this before it's too late? Tell us what you think below.",
+    "Drop a comment with the moment that finally made things click for you.",
 )
 _SHORT_CTAS = (
-    "Which part surprised you the most? Comment below.",
-    "Did you already know this, or was that a twist? Tell us below.",
-    "Wait—what topic should we uncover next? Drop it in the comments.",
-    "Would you have guessed the ending before the last second?",
-    "Rewatch the opening knowing how it ends.",
+    "Have you experienced this before? Share it below.",
+    "Which second made it click for you? Comment below.",
+    "Did you notice this sign early or way too late? Tell us below.",
+    "Save this so you spot it instantly next time.",
+    "Rewatch the opening knowing the real psychology behind it.",
 )
 
 
@@ -749,15 +748,15 @@ def build_engaging_long_description(
     comment_prompt: str = "",
     hashtags: list[str] | None = None,
 ) -> str:
-    """Create a varied, curiosity-driven long-form YouTube description with chapters, CTA & credits."""
-    clean_hook = str(hook or "").strip() or "Some places and cosmic events defy everything we thought we knew about our planet."
+    """Create a varied, curiosity-driven long-form relationship YouTube description with chapters, CTA & credits."""
+    clean_hook = str(hook or "").strip() or "Behind every painful dating pattern is one hidden psychological truth."
     clean_title = re.sub(r"#\w+", "", str(title or "")).strip()
     seed = desc_seed if desc_seed is not None else int(hashlib.sha256(clean_title.encode("utf-8", errors="ignore")).hexdigest()[:8], 16)
     intro_line = str(ending_takeaway or "").strip() or _LONG_INTROS[seed % len(_LONG_INTROS)]
     cta_line = str(comment_prompt or "").strip() or _LONG_CTAS[(seed // 3) % len(_LONG_CTAS)]
 
     lines: list[str] = [
-        clean_title or "Inside the strangest mysteries on Earth and beyond.",
+        clean_title or "The hidden psychology behind modern love and relationships.",
         "",
         clean_hook,
         "",
@@ -791,12 +790,12 @@ def build_engaging_long_description(
         if slug and f"#{slug}".lower() not in {x.lower() for x in hash_tags} and len(hash_tags) < 5:
             hash_tags.append(f"#{slug}")
     if not hash_tags:
-        hash_tags = ["#documentary"]
+        hash_tags = ["#relationships"]
         for t in (tags or []):
             slug = re.sub(r"[^a-zA-Z0-9]", "", str(t or "")).lower()
             if slug and f"#{slug}" not in hash_tags and len(hash_tags) < 5:
                 hash_tags.append(f"#{slug}")
-        for extra in ("#earth", "#science", "#mystery", "#history"):
+        for extra in ("#datingpsychology", "#redflags", "#attachmenttheory", "#loveadvice"):
             if extra not in hash_tags and len(hash_tags) < 5:
                 hash_tags.append(extra)
     lines.extend(["", " ".join(hash_tags[:5])])
@@ -845,7 +844,7 @@ def build_engaging_short_description(
             tag = f"#{w}"
             if tag.lower() not in {t.lower() for t in tags} and len(tags) < 5:
                 tags.append(tag)
-        for fallback_tag in ("#facts", "#science", "#mystery", "#nature"):
+        for fallback_tag in ("#relationships", "#datingpsychology", "#redflags", "#loveadvice"):
             if fallback_tag.lower() not in {t.lower() for t in tags} and len(tags) < 5:
                 tags.append(fallback_tag)
 

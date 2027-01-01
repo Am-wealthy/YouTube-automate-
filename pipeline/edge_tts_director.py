@@ -109,7 +109,7 @@ CORE_RETENTION_RULES = """### CORE SCRIPTWRITING & RETENTION RULES (APPLY STRICT
 8. For Short-Form: ensure the final spoken sentence ends on a COMPLETE, sharp payoff line. NEVER append or repeat the opening hook sentence at the end, and NEVER cut off mid-sentence.
 9. Close cleanly: blend the final takeaway into one sharp closing line, or make any closing CTA a 1-line curiosity tease directly tied to the topic — NEVER a flat generic question like "What should we cover next?".
 10. Include 3 to 5 specific hashtags matching the exact topic.
-11. NICHE ISOLATION (CRITICAL): One video = one niche ([Nature | Psychology | Earth | Animals | Mysteries]) = one central premise. Lock 100% of the script inside the single randomly chosen primary niche — NEVER blend or combine multiple niches in one video."""
+11. LOVE & RELATIONSHIPS ANGLE LOCK (CRITICAL): Every video belongs to Love & Relationships and picks EXACTLY ONE angle from [Red Flags | Science of Attraction | Specific Scenarios]. Pick ONE specific behavior or painful moment and explain it with ONE scientific principle framed as a hidden truth — NEVER drift into old niches (general psychology, Nature, Earth, Animals, Space, History, or Mysteries) and NEVER use weak generic lines like "Relationships are hard."."""
 
 RECENT_KNOWLEDGE_PROFESSIONAL_RULES = """### RECENT KNOWLEDGE & PROFESSIONAL EXPLANATION RULES (REQUIRED FOR EVERY VIDEO):
 1. Attach REAL recent knowledge to every topic: anchor the video in at least one newer scientific finding, contemporary study, modern measurement, updated field survey (e.g., satellite, LiDAR, deep-sea sonar, neuroimaging, DNA/isotope analysis), or current expert consensus — clearly contrast what people used to assume with what newer evidence shows.
@@ -1429,6 +1429,11 @@ def enforce_complete_sentence_no_seam_trap(text: str) -> str:
     return result + "."
 
 DOMAIN_FORBIDDEN_DEFAULTS: dict[str, tuple[str, ...]] = {
+    "relationships": ("space", "planets", "marine_biology", "volcanoes", "land_mammals", "insects", "paleontology"),
+    "dating": ("space", "planets", "marine_biology", "volcanoes", "land_mammals", "insects", "paleontology"),
+    "red_flags": ("space", "planets", "marine_biology", "volcanoes", "land_mammals", "insects", "paleontology"),
+    "attraction": ("space", "planets", "marine_biology", "volcanoes", "land_mammals", "insects", "paleontology"),
+    "breakup": ("space", "planets", "marine_biology", "volcanoes", "land_mammals", "insects", "paleontology"),
     "marine_biology": ("space", "planets", "land_mammals", "city"),
     "terrestrial_wildlife": ("space", "planets", "marine_biology", "city"),
     "astronomy": ("marine_biology", "land_mammals", "insects", "city", "food"),
@@ -1453,6 +1458,7 @@ DOMAIN_FORBIDDEN_KEYWORDS: dict[str, tuple[str, ...]] = {
     "terrestrial_mammals": ("lion", "tiger", "elephant", "giraffe", "wolf", "bear", "deer", "horse", "dog", "cat", "zebra", "cheetah", "rhino", "hippo", "monkey", "gorilla"),
     "marine_biology": ("octopus", "squid", "whale", "dolphin", "shark", "coral reef", "jellyfish", "seahorse", "starfish", "tuna", "salmon", "clam", "crab", "lobster", "sea turtle"),
     "insects": ("ant", "ants", "bee", "bees", "beetle", "butterfly", "mosquito", "spider", "wasp", "grasshopper", "termite"),
+    "paleontology": ("dinosaur", "fossil", "mammoth", "t-rex", "jurassic", "cretaceous"),
     "city": ("skyscraper", "traffic", "highway", "subway", "billboard", "shopping mall", "apartment", "office building", "downtown", "nightlife"),
     "modern_cars": ("sedan", "suv", "sports car", "highway traffic", "parking lot", "motorway"),
     "smartphones": ("smartphone", "iphone", "laptop", "tablet", "keyboard", "social media"),
@@ -1465,40 +1471,26 @@ DOMAIN_FORBIDDEN_KEYWORDS: dict[str, tuple[str, ...]] = {
 def infer_short_domain(topic: str, niche: str = "") -> str:
     """Infer a concise snake_case domain tag for strict anti-drift visual locking."""
     low = str(topic or "").lower()
-    if any(k in low for k in ("octopus", "whale", "shark", "dolphin", "ocean", "trench", "coral", "squid", "jellyfish", "tardigrade", "marine", "fish", "sea", "reef", "bioluminescen")):
-        return "marine_biology"
-    if any(k in low for k in ("planet", "mars", "jupiter", "saturn", "moon", "galaxy", "black hole", "star", "space", "orbit", "asteroid", "comet", "nasa", "solar")):
-        return "astronomy"
-    if any(k in low for k in ("dinosaur", "fossil", "trex", "mammoth", "amber", "extinct", "cretaceous", "jurassic")):
-        return "paleontology"
-    if any(k in low for k in ("ant ", "ants", "lion", "tiger", "elephant", "eagle", "bird", "wolf", "cheetah", "snake", "spider", "bee", "migration", "predator", "wildlife")):
-        return "terrestrial_wildlife"
-    if any(k in low for k in ("pompeii", "roman", "egypt", "pyramid", "maya", "ancient", "empire", "tomb", "ruins", "bronze age", "temple", "stonehenge")):
-        return "ancient_history"
-    if any(k in low for k in ("volcano", "lava", "earthquake", "glacier", "canyon", "hole", "drilled", "crust", "tectonic", "sinkhole", "cave", "waterfall", "blood falls")):
-        return "geology"
-    if any(k in low for k in ("dam", "bridge", "tunnel", "tower", "concrete", "turbine", "engine", "skyscraper", "spillway", "submarine", "aircraft", "rocket")):
-        return "engineering"
+    if any(k in low for k in ("red flag", "lies", "lying", "liar", "gaslight", "love bomb", "breadcrumb", "stonewall", "manipulat", "toxic", "cheat", "silent treatment", "deflect", "pause before she", "touches your neck")):
+        return "red_flags"
+    if any(k in low for k in ("attraction", "dopamine", "oxytocin", "attachment", "intermittent reinforcement", "limerence", "trauma bond", "zeigarnik", "sunken-cost", "chemistry", "intimacy", "obsess", "addicted to someone", "miss the person", "treated you worst")):
+        return "attraction"
+    if any(k in low for k in ("breakup", "broke up", "no contact", "ghost", "left on read", "first date", "call back", "text back", "need space", "brings up an ex", "an ex", "2 am text", "mixed signals", "situationship", "move on")):
+        return "breakup"
+    if any(k in low for k in ("relationship", "dating", "partner", "love", "boyfriend", "girlfriend", "husband", "wife", "couple", "romance", "romantic", "text", "argument", "apology", "closure", "heartbreak", "crush", "date")):
+        return "relationships"
     if any(k in low for k in ("brain", "memory", "sleep", "dream", "fear", "bias", "habit", "psychology", "attention", "mind", "stress")):
-        return "psychology"
-    if any(k in low for k in ("bacteria", "virus", "cell", "dna", "microbe", "amoeba", "fungi", "mushroom", "microscop")):
-        return "microbiology"
-    if any(k in low for k in ("tree", "plant", "flower", "seed", "leaf", "root", "forest", "bamboo", "cactus", "mangrove")):
-        return "botany"
-    if any(k in low for k in ("lightning", "hurricane", "tornado", "storm", "cloud", "wind", "blizzard", "aurora", "rain")):
-        return "meteorology"
+        return "relationships"
     n_low = str(niche or "").lower()
-    if "animal" in n_low:
-        return "terrestrial_wildlife"
-    if "earth" in n_low or "geo" in n_low:
-        return "geology"
-    if "nature" in n_low:
-        return "botany"
-    if "psych" in n_low:
-        return "psychology"
-    if "myster" in n_low or "hist" in n_low:
-        return "mysteries"
-    return "geology"
+    if "red flag" in n_low:
+        return "red_flags"
+    if "attraction" in n_low or "science" in n_low:
+        return "attraction"
+    if "scenario" in n_low or "dating" in n_low or "breakup" in n_low:
+        return "breakup"
+    if "love" in n_low or "relationship" in n_low:
+        return "relationships"
+    return "relationships"
 
 
 def default_forbidden_domains(domain: str) -> list[str]:
@@ -1507,13 +1499,9 @@ def default_forbidden_domains(domain: str) -> list[str]:
     items = DOMAIN_FORBIDDEN_DEFAULTS.get(key)
     if items:
         return list(items)
-    if "marine" in key or "ocean" in key or "aquatic" in key:
-        return list(DOMAIN_FORBIDDEN_DEFAULTS["marine_biology"])
-    if "space" in key or "astro" in key or "planet" in key:
-        return list(DOMAIN_FORBIDDEN_DEFAULTS["astronomy"])
-    if "wild" in key or "animal" in key or "mammal" in key:
-        return list(DOMAIN_FORBIDDEN_DEFAULTS["terrestrial_wildlife"])
-    return ["space", "planets", "food", "fashion"]
+    if any(tok in key for tok in ("relation", "dating", "red_flag", "attract", "breakup", "love")):
+        return list(DOMAIN_FORBIDDEN_DEFAULTS["relationships"])
+    return ["space", "planets", "marine_biology", "volcanoes", "land_mammals", "insects"]
 
 
 def expand_forbidden_keywords(forbidden_domains: list[str] | tuple[str, ...]) -> set[str]:

@@ -89,15 +89,22 @@ MOOD_KEYWORDS: dict[str, tuple[str, ...]] = {
         "machine", "design", "spillway", "architecture", "construct", "Mega", "ship", "aircraft",
         "rocket", "drill", "hole", "sub", "submarine",
     ),
-    "mystery": (
-        "mystery", "unsolved", "secret", "hidden", "strange", "weird", "bizarre", "phenomenon",
-        "unexplained", "vanish", "disappear", "forbidden", "dark", "truth", "clue", "shocking",
-        "legend", "myth", "enigma", "anomaly", "glow", "deepest",
-    ),
     "science": (
         "science", "scientist", "physics", "chemistry", "biology", "magnetic", "field", "quantum",
-        "energy", "experiment", "research", "lab", "microscopic", "dna", "brain", "heart", "volcano",
-        "lava", "earthquake", "storm", "lightning", "weather", "climate",
+        "energy", "experiment", "research", "lab", "microscopic", "dna", "brain", "heart", "dopamine",
+        "oxytocin", "cortisol", "hormone", "psychology", "neuroscience",
+    ),
+    "history": (
+        "relationship", "relationships", "love", "heartbreak", "breakup", "dating", "attachment",
+        "intimacy", "lonely", "loneliness", "miss", "missing", "ex", "silence", "argument", "trust",
+        "apology", "closure", "sad", "pain", "hurt", "ghost", "ghosted", "emotional", "memories",
+        "solemn", "history", "tragedy", "abandon", "abandoned",
+    ),
+    "mystery": (
+        "red flag", "red flags", "lies", "lying", "liar", "secret", "hidden", "truth", "toxic",
+        "gaslight", "manipulat", "breadcrumb", "stonewall", "pause", "hesitation", "signal",
+        "dopamine", "intermittent", "reinforcement", "attraction", "obsess", "addict", "trap",
+        "mystery", "unsolved", "clue", "shocking",
     ),
 }
 

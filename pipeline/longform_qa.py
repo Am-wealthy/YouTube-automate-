@@ -139,33 +139,47 @@ _MEDICAL_INTENT_MARKERS: frozenset[str] = frozenset({
 # ---------------------------------------------------------------------------
 
 CHANNEL_NICHES: tuple[str, ...] = (
-    "Nature",
-    "Psychology",
-    "Earth",
-    "Animals",
-    "Mysteries",
+    "Red Flags",
+    "Science of Attraction",
+    "Specific Scenarios",
 )
 
 LEGACY_NICHE_MAP: dict[str, str] = {
-    "nature/geology": "Earth",
-    "geology": "Earth",
-    "earth science": "Earth",
-    "history": "Mysteries",
-    "hidden history": "Mysteries",
-    "mystery": "Mysteries",
-    "science": "Earth",
-    "wild_animals": "Animals",
-    "deep_ocean": "Animals",
-    "psychology_mind": "Psychology",
-    "bizarre_earth": "Earth",
-    "weather_extremes": "Nature",
-    "lost_cities": "Mysteries",
-    "ancient_history": "Mysteries",
+    "red flag": "Red Flags",
+    "red flags": "Red Flags",
+    "red_flags": "Red Flags",
+    "toxic signs": "Red Flags",
+    "warning signs": "Red Flags",
+    "fear/validation": "Red Flags",
+    "science of attraction": "Science of Attraction",
+    "science_of_attraction": "Science of Attraction",
+    "attraction": "Science of Attraction",
+    "attachment": "Science of Attraction",
+    "attachment theory": "Science of Attraction",
+    "dopamine": "Science of Attraction",
+    "intermittent reinforcement": "Science of Attraction",
+    "love science": "Science of Attraction",
+    "dating psychology": "Science of Attraction",
+    "relationship psychology": "Science of Attraction",
+    "specific scenario": "Specific Scenarios",
+    "specific scenarios": "Specific Scenarios",
+    "specific_scenarios": "Specific Scenarios",
+    "scenario": "Specific Scenarios",
+    "scenarios": "Specific Scenarios",
+    "dating scenario": "Specific Scenarios",
+    "breakup": "Specific Scenarios",
+    "breakups": "Specific Scenarios",
+    "no contact": "Specific Scenarios",
+    "ghosting": "Specific Scenarios",
+    "love": "Science of Attraction",
+    "relationships": "Science of Attraction",
+    "relationship": "Science of Attraction",
+    "dating": "Specific Scenarios",
 }
 
 
 def canonicalize_niche(raw: str | None) -> str:
-    """Normalize a niche name (including legacy labels) into one of the 5 canonical CHANNEL_NICHES, or ''."""
+    """Normalize a niche name (including legacy labels) into one of the 3 canonical Love & Relationships angles, or ''."""
     cleaned = str(raw or "").strip()
     if not cleaned:
         return ""
@@ -176,184 +190,109 @@ def canonicalize_niche(raw: str | None) -> str:
     return LEGACY_NICHE_MAP.get(low, "")
 
 
-_ANIMAL_BEHAVIOR_TOPIC_RE = re.compile(
-    r"\b(?:animal|animals|dog|dogs|cat|cats|wolf|wolves|bird|birds|lion|lions|ape|apes|chimpanzee|monkey|dolphin|whale|insect|ant|bee|pet|pets|wildlife|species)\s+"
-    r"(?:behavior|behaviour|psychology|minds?|intelligence|instincts?|emotions?|memory|habits?)\b|\bethology\b",
-    flags=re.IGNORECASE,
-)
+# Drift signatures blocking accidental fallback into retired channel niches (Nature, Earth, Animals, Space, Ancient History)
+_LEGACY_DRIFT_PATTERNS: dict[str, tuple[str, ...]] = {
+    "Nature/Earth": (
+        r"\btectonic\s+plates?\b", r"\bmagma\s+chamber\b", r"\bsubduction\s+zone\b",
+        r"\bvolcanic\s+eruption(?:s)?\b", r"\bpyroclastic\b", r"\bcaldera\s+collapse\b",
+        r"\bglacier(?:s)?\b", r"\bsinkhole(?:s)?\b", r"\bcoral\s+reef(?:s)?\b",
+        r"\bmycorrhizal\b", r"\bphotosynthesis\b", r"\bearth(?:'s)?\s+inner\s+core\b",
+    ),
+    "Animals": (
+        r"\bvenomous\s+snakes?\b", r"\bgolden\s+lancehead\b", r"\boctopus(?:es)?\b",
+        r"\bwhale\s+song(?:s)?\b", r"\baxolotl(?:s)?\b", r"\barcherfish\b",
+        r"\bhoney\s+badger(?:s)?\b", r"\btardigrade(?:s)?\b", r"\bthree\s+hearts\b",
+    ),
+    "Space/Astronomy": (
+        r"\bblack\s+hole\b", r"\bsolar\s+flare\b", r"\bcoronal\s+mass\b",
+        r"\bexoplanet(?:s)?\b", r"\bsupernova\b", r"\basteroid\s+belt\b",
+    ),
+    "AncientHistory/Mysteries": (
+        r"\bbermuda\s+triangle\b", r"\bantikythera\b", r"\bderinkuyu\b",
+        r"\bnan\s+madol\b", r"\bdyatlov\b", r"\bmary\s+celeste\b",
+        r"\bwow\s+signal\b", r"\bpompeii\b", r"\blost\s+civilization\b",
+    ),
+}
 
 NICHE_PROFILES: dict[str, dict[str, Any]] = {
-    "Nature": {
-        "focus": "living ecosystems, forests, plants, fungi/mycorrhizal networks, ocean habitats, seasonal weather patterns, botanical adaptations, atmospheric nature, and recent ecological field findings",
+    "Red Flags": {
+        "angle_label": 'The "Red Flag" Angle (Fear/Validation)',
+        "focus": (
+            "identifying ONE specific, subtle romantic behavior, micro-expression, vocal pause, texting shift, "
+            "or conversational tactic that signals deception, manipulation, emotional withdrawal, or relationship trouble — "
+            "grounded in ONE clear psychological/behavioral principle (e.g., cognitive load, intermittent reinforcement, "
+            "DARVO, love bombing, breadcrumbing, micro-expressions, stonewalling, gaslighting)"
+        ),
         "forbidden": (
-            "NO psychology tangents (cognitive bias, dopamine, therapy, human memory illusions, trauma).",
-            "NO pure deep-Earth tectonic/volcano/mineral lectures better suited to Earth.",
-            "NO unrelated historical mystery/conspiracy storytelling.",
-            "NO random animal-predator trivia detached from the plant/ecosystem/weather premise.",
+            "NO weak generic openers like 'Relationships are hard' or 'Communication is important.'",
+            "NO drifting into general non-relationship psychology trivia detached from dating or romance.",
+            "NO Nature, Earth, Geology, Volcanoes, Animals, Space, Ancient History, or unrelated Mysteries.",
+            "NO diagnosing real medical disorders or claiming 100% mind-reading certainty from one isolated cue.",
         ),
         "detect_keywords": (
-            "nature", "forest", "forests", "tree", "trees", "plant", "plants", "flower", "flowers",
-            "fungi", "fungus", "mycorrhizal", "ecosystem", "ecosystems", "rainforest", "kelp", "coral",
-            "mangrove", "bamboo", "cactus", "seed", "seeds", "pollination", "moss", "lichen",
-            "weather", "storm", "lightning", "hurricane", "tornado", "cloud", "clouds", "rain",
-            "aurora", "bioluminescent", "habitat", "biome", "wildfire", "climate", "photosynthesis",
+            "red flag", "red flags", "lie", "lies", "lying", "liar", "pause", "hesitation", "neck",
+            "micro-expression", "gaslight", "gaslighting", "love bomb", "love bombing", "breadcrumb",
+            "breadcrumbing", "stonewall", "stonewalling", "silent treatment", "manipulat", "toxic",
+            "warning sign", "subtle sign", "deception", "cheat", "cheating", "guilt", "pull away",
+            "pulls away", "hot and cold", "avoidant", "narcissis", "deflect", "secret", "hiding",
         ),
-        "drift_patterns": {
-            "Psychology": (
-                r"\bcognitive\s+bias(?:es)?\b", r"\bconfirmation\s+bias\b", r"\bplacebo\s+effect\b",
-                r"\bdeja\s+vu\b", r"\bsubconscious\s+mind\b", r"\battachment\s+style\b",
-                r"\btrauma\s+response\b", r"\bdopamine\b", r"\btherapy\b",
-            ),
-            "Earth": (
-                r"\btectonic\s+plates?\b", r"\bmagma\s+chamber\b", r"\bsubduction\s+zone\b",
-                r"\bearth(?:'s)?\s+inner\s+core\b", r"\bcaldera\s+collapse\b", r"\bseismic\s+waves?\b",
-            ),
-            "Mysteries": (
-                r"\bunsolved\s+disappearance\b", r"\bmissing\s+expedition\b", r"\blost\s+civilization\b",
-                r"\bbermuda\s+triangle\b", r"\bparanormal\b", r"\bconspiracy\b",
-            ),
-        },
+        "drift_patterns": _LEGACY_DRIFT_PATTERNS,
     },
-    "Psychology": {
-        "focus": "human brain function, perception, memory consolidation, cognitive biases, attention, sleep and dreams, emotional regulation, decision-making, social behavior, and recent peer-reviewed neuroscience/psychology research",
+    "Science of Attraction": {
+        "angle_label": 'The "Science of Attraction" Angle (Authority/Curiosity)',
+        "focus": (
+            "explaining ONE specific biological or psychological mechanism behind a confusing romantic feeling — "
+            "such as intermittent reinforcement, dopamine loops, attachment theory, oxytocin bonding, limerence, "
+            "mirror neurons, mere-exposure effect, trauma bonding, Zeigarnik effect, or anxious-avoidant traps — "
+            "framed as the hidden truth behind why the viewer feels pulled toward someone"
+        ),
         "forbidden": (
-            "NO unrelated nature or weather facts (forests, fungi, storms, coral reefs).",
-            "NO geology/Earth lectures (volcanoes, tectonic plates, sinkholes, glaciers).",
-            "NO animal metaphors or animal trivia unless the topic is explicitly about animal behavior.",
-            "NO paranormal/unsolved-mystery speculation.",
+            "NO weak generic platitudes like 'Love takes work' or 'Relationships are complicated.'",
+            "NO textbook jargon dumps without translating the brain chemistry/mechanism into plain everyday love moments.",
+            "NO Nature, Earth, Geology, Volcanoes, Animals, Space, Ancient History, or unrelated Mysteries.",
+            "NO fabricated study years, fake universities, or invented statistics.",
         ),
         "detect_keywords": (
-            "psychology", "psychological", "neuroscience", "brain", "brains", "mind", "memory",
-            "memories", "deja vu", "cognitive", "bias", "illusion", "illusions", "habit", "habits",
-            "emotion", "emotions", "attention", "perception", "subconscious", "sleep", "dream",
-            "dreams", "trauma", "anxiety", "fear", "dopamine", "serotonin", "placebo", "mirror",
-            "posture", "earworm", "decision", "personality", "tickle", "focus", "loneliness",
-            "procrastination", "burnout", "empathy", "neuroplasticity", "intuition",
+            "attraction", "science", "dopamine", "oxytocin", "cortisol", "attachment", "limerence",
+            "intermittent reinforcement", "addicted", "addiction", "miss", "misses", "missing",
+            "obsess", "obsessed", "chemistry", "spark", "intimacy", "bond", "bonding", "trauma bond",
+            "brain", "neuroscience", "hormone", "variable reward", "scarcity", "zeigarnik",
+            "anxious", "avoidant", "desire", "crush", "falling in love", "heartbreak", "withdrawal",
         ),
-        "drift_patterns": {
-            "Nature": (
-                r"\bcoral\s+reef(?:s)?\b", r"\bmycorrhizal\b", r"\bphotosynthesis\b",
-                r"\blightning\s+storm(?:s)?\b", r"\bmangrove\s+forest\b",
-            ),
-            "Earth": (
-                r"\btectonic\s+plates?\b", r"\bmagma\s+chamber\b", r"\bvolcanic\s+eruption(?:s)?\b",
-                r"\bpyroclastic\b", r"\bglacier(?:s)?\b", r"\bsinkhole(?:s)?\b", r"\bcontinental\s+drift\b",
-            ),
-            "Animals": (
-                r"\blike\s+a\s+(?:wolf|lion|shark|predator|chameleon|octopus|snake|eagle)\b",
-                r"\bwolf\s+pack\b", r"\balpha\s+wolf\b", r"\bvenomous\s+snake(?:s)?\b",
-                r"\bshark\s+attack(?:s)?\b", r"\bwhale\s+song(?:s)?\b", r"\boctopus(?:es)?\b",
-                r"\bmating\s+ritual(?:s)?\b",
-            ),
-            "Mysteries": (
-                r"\bbermuda\s+triangle\b", r"\bunsolved\s+disappearance\b", r"\bghost\s+ship\b",
-                r"\blost\s+civilization\b", r"\balien\s+signal\b",
-            ),
-        },
+        "drift_patterns": _LEGACY_DRIFT_PATTERNS,
     },
-    "Earth": {
-        "focus": "planetary geology, tectonic plates, Earth's inner core and magnetic field, volcanoes, glaciers, caves, sinkholes, deep-ocean trenches, rivers, rock formations, erosion, and recent geophysical/satellite discoveries",
+    "Specific Scenarios": {
+        "angle_label": 'The "Specific Scenario" Angle (Relatability/Empathy)',
+        "focus": (
+            "a vivid, story-driven breakdown of ONE painfully common dating or relationship moment — "
+            "such as not calling back after a great first date, bringing up an ex mid-argument, "
+            "the 2 a.m. 'you up?' text, saying 'I need space', leaving a message on read, "
+            "or bumping into an ex months later — decoded through ONE clear scientific/psychological principle "
+            "with concrete next-step clarity"
+        ),
         "forbidden": (
-            "NO animal trivia (predators, venom, mating rituals, wildlife survival stories).",
-            "NO psychology tangents (cognitive bias, dopamine, memory illusions, therapy).",
-            "NO paranormal mystery tropes or conspiracy theories.",
-            "NO unrelated botanical/gardening stories.",
+            "NO vague abstract essays detached from a concrete, relatable real-life moment.",
+            "NO weak generic lines like 'Relationships are hard' or 'Just talk about your feelings.'",
+            "NO Nature, Earth, Geology, Volcanoes, Animals, Space, Ancient History, or unrelated Mysteries.",
+            "NO preaching, shaming, or robotic bullet-list advice.",
         ),
         "detect_keywords": (
-            "earth", "geology", "geological", "geophysical", "volcano", "volcanic", "volcanoes",
-            "lava", "magma", "caldera", "eruption", "glacier", "glaciers", "iceberg", "waterfall",
-            "blood falls", "desert", "canyon", "cave", "caves", "crater", "sinkhole", "earthquake",
-            "earthquakes", "tectonic", "subduction", "tsunami", "mantle", "core", "magnetic field",
-            "mountain", "mountains", "trench", "mariana", "crust", "continent", "lake", "river",
-            "geyser", "erosion", "boulders", "mineral", "minerals", "aquifer", "permafrost", "dam",
-            "spillway", "landform",
+            "scenario", "first date", "call back", "text back", "left on read", "on read", "ex",
+            "argument", "fight", "after a fight", "ghost", "ghosted", "ghosting", "need space",
+            "we need to talk", "situationship", "no contact", "breakup", "broke up", "react when",
+            "what it means when", "when they say", "when he", "when she", "breadcrumbed", "late night text",
+            "2 am", "closure", "mixed signals", "cancel", "cancels", "apology", "apologize",
         ),
-        "drift_patterns": {
-            "Animals": (
-                r"\bvenomous\s+snakes?\b", r"\bgolden\s+lancehead\b", r"\bviper(?:s)?\b",
-                r"\bpredator(?:s)?\b", r"\bmating\s+ritual(?:s)?\b", r"\banimal\s+trivia\b",
-                r"\bthree\s+hearts\b", r"\boctopus(?:es)?\b", r"\bhoney\s+badger(?:s)?\b",
-                r"\bwhale\s+song(?:s)?\b", r"\bshark(?:s)?\b",
-            ),
-            "Psychology": (
-                r"\bcognitive\s+bias(?:es)?\b", r"\bconfirmation\s+bias\b", r"\bplacebo\s+effect\b",
-                r"\bdeja\s+vu\b", r"\bsubconscious\s+mind\b", r"\bdopamine\b", r"\bserotonin\b",
-                r"\btrauma\s+response\b", r"\battachment\s+style\b",
-            ),
-            "Mysteries": (
-                r"\bbermuda\s+triangle\b", r"\bparanormal\b", r"\balien\s+signal\b",
-                r"\bghost\s+ship\b",
-            ),
-        },
-    },
-    "Animals": {
-        "focus": "animal biology, anatomy, sensory systems, adaptations, migration, predator-prey dynamics, deep-sea fauna, insects, birds, ethology, and recent wildlife tracking/genomic discoveries",
-        "forbidden": (
-            "NO unrelated geology lectures (tectonic plates, magma chambers, rock strata).",
-            "NO human psychology tangents (cognitive bias, therapy, dopamine addiction, human trauma).",
-            "NO unrelated human history or unsolved-mystery conspiracies.",
-            "NO unrelated plant/weather-only topics detached from the animal species.",
-        ),
-        "detect_keywords": (
-            "animal", "animals", "wildlife", "species", "creature", "creatures", "predator",
-            "venom", "venomous", "snake", "vipers", "octopus", "octopuses", "shark", "sharks",
-            "whale", "whales", "squid", "jellyfish", "bird", "birds", "falcon", "eagle", "owl",
-            "ant", "ants", "bee", "bees", "insect", "insects", "mammal", "reptile", "amphibian",
-            "axolotl", "honey badger", "anglerfish", "archerfish", "wolf", "lion", "tiger",
-            "bear", "crocodile", "frog", "beetle", "spider", "dolphin", "bat", "bats", "penguin",
-            "tardigrade", "migration", "echolocation",
-        ),
-        "drift_patterns": {
-            "Psychology": (
-                r"\bcognitive\s+bias(?:es)?\b", r"\bconfirmation\s+bias\b", r"\bplacebo\s+effect\b",
-                r"\bdeja\s+vu\b", r"\bsubconscious\s+mind\b", r"\battachment\s+style\b",
-                r"\btrauma\s+response\b", r"\bimp(?:o|e)stor\s+syndrome\b", r"\bdunning[\s-]kruger\b",
-                r"\bgaslighting\b", r"\btherapy\b",
-            ),
-            "Earth": (
-                r"\btectonic\s+plates?\b", r"\bmagma\s+chamber\b", r"\bsubduction\s+zone\b",
-                r"\bsinkhole\s+formation\b", r"\bcaldera\s+collapse\b", r"\bcontinental\s+drift\b",
-                r"\bearth(?:'s)?\s+inner\s+core\b",
-            ),
-            "Mysteries": (
-                r"\bbermuda\s+triangle\b", r"\bghost\s+ship\b", r"\blost\s+civilization\b",
-                r"\balien\s+signal\b", r"\bparanormal\b",
-            ),
-        },
-    },
-    "Mysteries": {
-        "focus": "documented unexplained phenomena, real historical/archaeological enigmas, vanishing events, strange recorded anomalies, and recent forensic/LiDAR/satellite/DNA evidence investigating them",
-        "forbidden": (
-            "NO random animal-biology trivia detached from the mystery.",
-            "NO psychology self-help lectures (cognitive bias, therapy, dopamine habits).",
-            "NO pure geology textbook chapters without a documented mystery/anomaly premise.",
-            "NO fabricated conspiracy claims or unverified supernatural assertions presented as fact.",
-        ),
-        "detect_keywords": (
-            "mystery", "mysteries", "unexplained", "unsolved", "enigma", "vanished", "vanishing",
-            "disappearance", "missing", "lost city", "lost cities", "archaeology", "archaeological",
-            "shipwreck", "artifact", "manuscript", "voynich", "antikythera", "derinkuyu",
-            "nan madol", "gobekli tepe", "nazca", "dyatlov", "mary celeste", "roanoke",
-            "signal", "wow signal", "anomaly", "anomalies", "secret", "forgotten", "deciphered",
-            "cipher", "expedition", "tomb", "ancient",
-        ),
-        "drift_patterns": {
-            "Animals": (
-                r"\bvenomous\s+snakes?\b", r"\bthree\s+hearts\b", r"\bmating\s+ritual(?:s)?\b",
-                r"\baxolotl(?:s)?\b", r"\barcherfish\b", r"\bhoney\s+badger(?:s)?\b",
-            ),
-            "Psychology": (
-                r"\battachment\s+style\b", r"\bimp(?:o|e)stor\s+syndrome\b", r"\bdunning[\s-]kruger\b",
-                r"\btrauma\s+response\b", r"\bgaslighting\b", r"\btherapy\b",
-            ),
-            "Nature": (
-                r"\bphotosynthesis\b", r"\bpollination\s+cycle\b", r"\bmangrove\s+ecosystem\b",
-            ),
-        },
+        "drift_patterns": _LEGACY_DRIFT_PATTERNS,
     },
 }
 
 _BROAD_MULTI_NICHE_MARKERS: tuple[str, ...] = (
+    "red flags, science of attraction, specific scenarios",
+    "love, relationships",
+    "love & relationships",
+    "relationships & dating",
+    "dating psychology",
     "nature, psychology, earth, animals, mysteries",
     "world travel",
     "hidden history & mysteries",
@@ -366,7 +305,7 @@ _BROAD_MULTI_NICHE_MARKERS: tuple[str, ...] = (
 
 
 def is_broad_multi_niche_prompt(text: str) -> bool:
-    """Return True when a topic/niche string mixes multiple categories (e.g. channel config niche list)."""
+    """Return True when a topic/niche string mixes multiple angles or reflects a retired broad config."""
     low = re.sub(r"\s+", " ", str(text or "").strip().lower())
     if not low:
         return True
@@ -387,12 +326,12 @@ def detect_primary_niche(
     recent_niches: list[str] | None = None,
     explicit_niche: str | None = None,
 ) -> str:
-    """Pick EXACTLY ONE primary niche from [Nature, Psychology, Earth, Animals, Mysteries].
+    """Pick EXACTLY ONE primary angle from [Red Flags, Science of Attraction, Specific Scenarios].
 
-    - If `explicit_niche` matches a canonical niche (or legacy alias), returns it verbatim.
-    - If `topic` is broad or combines multiple niches, randomly selects ONE niche
-      excluding the most recently used niches so consecutive videos stay diverse AND isolated.
-    - Otherwise scores topic keywords deterministically and breaks ties randomly preferring least-recent.
+    - If `explicit_niche` matches a canonical angle (or alias), returns it verbatim.
+    - If `topic` is broad, empty, or legacy (Nature/Earth/Animals/History/Mysteries), randomly selects
+      ONE relationship angle excluding the most recently used angle so consecutive videos stay varied.
+    - Otherwise scores topic keywords deterministically and breaks ties preferring least-recent.
     """
     import random
 
@@ -414,7 +353,6 @@ def detect_primary_niche(
             pool = list(CHANNEL_NICHES)
         if not recent:
             return rng.choice(pool)
-        # Exclude the last 2 distinct used niches when possible so consecutive videos stay varied.
         avoid_tail: list[str] = []
         for item in reversed(recent):
             if item not in avoid_tail:
@@ -425,22 +363,7 @@ def detect_primary_niche(
         return rng.choice(eligible)
 
     if is_broad_multi_niche_prompt(low):
-        # Honor an explicit subset if user only listed e.g. "Nature and Animals", otherwise pick from all 5.
-        subset: list[str] = []
-        if "nature" in low:
-            subset.append("Nature")
-        if "psycholog" in low or "mind" in low or "brain" in low:
-            subset.append("Psychology")
-        if "earth" in low or "geolog" in low or "travel" in low or "places" in low:
-            subset.append("Earth")
-        if "animal" in low or "wildlife" in low:
-            subset.append("Animals")
-        if "myster" in low or "history" in low or "unexplained" in low:
-            subset.append("Mysteries")
-        if len(subset) == 1:
-            return subset[0]
-        pool = list(CHANNEL_NICHES) if (not subset or "world travel" in low) else subset
-        return _pick_random_fresh(pool)
+        return _pick_random_fresh(list(CHANNEL_NICHES))
 
     scores: dict[str, int] = {n: 0 for n in CHANNEL_NICHES}
     for niche, profile in NICHE_PROFILES.items():
@@ -459,25 +382,24 @@ def detect_primary_niche(
 
 
 def build_niche_isolation_block(primary_niche: str, topic: str = "") -> str:
-    """Build the strict single-niche isolation + recent-knowledge directive injected into every prompt."""
-    canon = canonicalize_niche(primary_niche) or "Earth"
+    """Build the strict Love & Relationships angle-lock + secret/truth hook directive."""
+    canon = canonicalize_niche(primary_niche) or "Science of Attraction"
     profile = NICHE_PROFILES[canon]
+    angle_label = profile.get("angle_label", canon)
     forbidden_lines = "\n".join(f"  * {rule}" for rule in profile["forbidden"])
-    animal_behavior_note = ""
-    if canon == "Psychology" and _ANIMAL_BEHAVIOR_TOPIC_RE.search(str(topic or "")):
-        animal_behavior_note = (
-            "\n  * EXCEPTION ACTIVE: This topic explicitly studies animal behavior, so animal behavior evidence is allowed — "
-            "still keep Earth/Geology and unrelated Mysteries strictly out."
-        )
     return (
-        "=== NICHE ISOLATION RULE (CRITICAL — ZERO BLENDING) ===\n"
-        f"PRIMARY NICHE (LOCKED): {canon}\n"
+        "=== LOVE & RELATIONSHIPS CHANNEL LOCK (CRITICAL — ZERO OLD-NICHE DRIFT) ===\n"
+        f"SELECTED ANGLE (LOCKED): {canon} — {angle_label}\n"
         f"Allowed scope ONLY: {profile['focus']}.\n"
-        "One video = one randomly selected niche = one central premise. LOCK 100% of the outline, hook, chapters, narration, visuals, and hashtags strictly inside this single niche.\n"
-        "RECENT KNOWLEDGE & PROFESSIONAL TONE: Attach at least one real, newer scientific discovery, modern measurement, contemporary study, or updated field finding (never invent fake citations or dates) and explain it with calm, authoritative, evidence-based clarity.\n"
-        "FORBIDDEN CROSS-NICHE TANGENTS:\n"
-        f"{forbidden_lines}{animal_behavior_note}\n"
-        "NEVER blend, stitch, or cross-reference other channel niches ([Nature | Psychology | Earth | Animals | Mysteries]) into a single video."
+        "CORE HOOK FORMULA (MANDATORY FOR EVERY VIDEO):\n"
+        "  * Pick ONE specific romantic behavior or common painful moment.\n"
+        "  * Explain it using ONE concrete scientific principle (e.g., attachment theory, intermittent reinforcement, dopamine loops, cognitive load, Gottman's Four Horsemen, oxytocin bonding, Zeigarnik effect).\n"
+        "  * Frame it as a 'secret' or hidden 'truth' the viewer didn't know before.\n"
+        "  * BAD (generic, REJECTED): \"Relationships are hard.\"\n"
+        "  * GOOD (sharp, REQUIRED): \"Here is exactly why your brain is addicted to someone who doesn't care about you, and how to break the cycle.\"\n"
+        "FORBIDDEN DRIFT & TANGENTS:\n"
+        f"{forbidden_lines}\n"
+        "NEVER return to retired niches (general non-relationship psychology, Nature, Earth, Geology, Animals, Space, Ancient History, or Mysteries)."
     )
 
 
@@ -491,7 +413,7 @@ def find_cross_niche_drift(
     profile = NICHE_PROFILES.get(niche)
     if not profile or not text:
         return []
-    allow_animal_behavior = niche == "Psychology" and bool(_ANIMAL_BEHAVIOR_TOPIC_RE.search(str(topic or "")))
+    allow_animal_behavior = False
     low = str(text or "").lower()
     hits: list[dict[str, str]] = []
     seen: set[str] = set()
@@ -632,8 +554,8 @@ def normalize_outline_entries(
         normalized.append({
             "id": int(raw.get("id") or len(normalized) + 1),
             "proper_name": proper_name[:90],
-            "country_or_region": country_or_region[:80] or "Unknown Region",
-            "coordinates_or_context": coords[:120] or country_or_region[:120],
+            "country_or_region": country_or_region[:80] or "Relationship Psychology",
+            "coordinates_or_context": coords[:120] or country_or_region[:120] or "Behavioral Science",
             "search_queries": queries,
             "target_words": target_words,
             "chapter_label": chapter_label,
@@ -671,11 +593,11 @@ def validate_outline(
         if re.match(r"^(?:the|a|an|this|that)\s+(?:island|place|city|rock|location)\b", nl):
             errors.append(f"Generic placeholder proper_name rejected: '{name}'.")
         if len(entry.get("search_queries") or []) < 2:
-            errors.append(f"Outline entry '{name}' must have 2-3 concrete geographic search_queries.")
+            errors.append(f"Outline entry '{name}' must have 2-3 concrete visual search_queries.")
         if not str(entry.get("country_or_region") or "").strip():
-            errors.append(f"Outline entry '{name}' is missing country_or_region.")
+            errors.append(f"Outline entry '{name}' is missing country_or_region (scientific framework or relationship context).")
         if not str(entry.get("coordinates_or_context") or "").strip():
-            errors.append(f"Outline entry '{name}' is missing coordinates_or_context.")
+            errors.append(f"Outline entry '{name}' is missing coordinates_or_context (concrete mechanism or behavioral anchor).")
         if primary_niche:
             entry_text = " ".join([
                 name,

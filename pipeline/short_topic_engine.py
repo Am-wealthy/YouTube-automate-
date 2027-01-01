@@ -2,10 +2,11 @@
 """
 Anti-repeat topic engine for YouTube Shorts.
 
-Guarantees every Short covers a genuinely DIFFERENT topic AND randomly rotates
-across the exact 5 channel niches — ONE niche per video, never blended:
-Nature, Psychology, Earth, Animals, Mysteries.
-Every topic is grounded in newer/recent research or updated scientific findings.
+Guarantees every Short covers a genuinely DIFFERENT Love & Relationships topic AND
+rotates across the 3 core angles — ONE angle per video:
+Red Flags, Science of Attraction, Specific Scenarios.
+Every topic pairs one concrete behavior or painful moment with one scientific principle
+framed as a hidden secret or truth.
 
 Persistence:
   - Reads used history from:
@@ -41,68 +42,65 @@ TOPIC_STOPWORDS: frozenset[str] = frozenset({
 })
 
 LEGACY_CATEGORY_TO_NICHE: dict[str, str] = {
-    "wild_animals": "Animals",
-    "deep_ocean": "Animals",
-    "psychology_mind": "Psychology",
-    "human_body": "Psychology",
-    "bizarre_earth": "Earth",
-    "weather_extremes": "Nature",
-    "lost_cities": "Mysteries",
-    "ancient_history": "Mysteries",
-    "nature/geology": "Earth",
-    "history": "Mysteries",
-    "science": "Earth",
+    "red flag": "Red Flags",
+    "red flags": "Red Flags",
+    "red_flags": "Red Flags",
+    "toxic signs": "Red Flags",
+    "warning signs": "Red Flags",
+    "science of attraction": "Science of Attraction",
+    "science_of_attraction": "Science of Attraction",
+    "attraction": "Science of Attraction",
+    "attachment": "Science of Attraction",
+    "dopamine": "Science of Attraction",
+    "love": "Science of Attraction",
+    "relationships": "Science of Attraction",
+    "psychology_mind": "Science of Attraction",
+    "specific scenario": "Specific Scenarios",
+    "specific scenarios": "Specific Scenarios",
+    "specific_scenarios": "Specific Scenarios",
+    "scenario": "Specific Scenarios",
+    "scenarios": "Specific Scenarios",
+    "dating": "Specific Scenarios",
+    "breakup": "Specific Scenarios",
 }
 
 SHORT_TOPIC_CATEGORIES: dict[str, tuple[str, ...]] = {
-    "Nature": (
-        "How Underground Fungal Networks Redistribute Nutrients Across Living Forests",
-        "Why Coral Reefs Recover Faster When Reef Soundscapes Are Restored",
-        "How Deep Ocean Kelp Forests Lock Carbon Beneath Cold Coastal Currents",
-        "Why Bioluminescent Ocean Blooms Surge After Coastal Nutrient Upwelling",
-        "How Atmospheric Rivers Carry More Water Vapor Than Major Rivers",
-        "Why Older Rainforest Trees Anchor Moisture Cycles Far Inland",
+    "Red Flags": (
+        "Why He Touches Your Neck When He Lies",
+        "The 3-Second Pause Before She Says I Love You",
+        "Why Sudden Warmth After Cold Silence Signals Breadcrumbing",
+        "The Subtle Pronoun Shift That Exposes Emotional Distance",
+        "Why Love Bombing Always Triggers Cognitive Dissonance Later",
+        "What Stonewalling Mid-Argument Really Does To Trust",
+        "Why Someone Who Keeps You Secret Uses Partial Truths",
+        "The Hidden Reason Guilt Turns Into Sudden Defensiveness",
     ),
-    "Psychology": (
-        "How Sleep Quietly Replays And Strengthens New Motor Memories Overnight",
-        "Why Brief Screen Breaks Measurably Restore Sustained Attention In Working Adults",
-        "How Working Memory Drops When Phone Notifications Interrupt Focused Tasks",
-        "Why The Zeigarnik Effect Keeps Unfinished Tasks Active In Attention",
-        "How Slow Exhalations Increase Heart Rate Variability And Calm Stress",
-        "Why Memory Recall Shifts Subtle Details Each Time You Retell A Story",
+    "Science of Attraction": (
+        "Why You Miss The Person Who Treated You Worst",
+        "The Dopamine Hit Of A Text Message Vs Real Intimacy",
+        "Why Intermittent Reinforcement Feels Stronger Than Real Love",
+        "The Anxious-Avoidant Trap That Hijacks Your Nervous System",
+        "Why The Zeigarnik Effect Makes Unfinished Breakups Obsessive",
+        "How Oxytocin Bonds You To Someone Before You Trust Them",
+        "Why Scarcity Makes Mixed Signals Feel Like Intense Chemistry",
+        "The Sunken-Cost Fallacy Keeping You Inside A Dead Relationship",
     ),
-    "Earth": (
-        "How Seismic Waves Reveal A Shifting Solid Core Inside Earth",
-        "Why Blood Falls Keeps Oxidizing Crimson Beneath Antarctic Glacier Ice",
-        "How Satellite Radar Detected Hidden Meltwater Lakes Under Greenland Ice",
-        "Why Slow-Slip Earthquakes Release Tectonic Stress Without Violent Shaking",
-        "How Deep Mantle Plumes Leave Chains Of Volcanic Islands Across Oceans",
-        "Why Thawing Arctic Permafrost Reshapes River Channels Each Summer",
-    ),
-    "Animals": (
-        "How Giant Pacific Octopuses Control Skin Patterns With Direct Nerve Wiring",
-        "Why Sperm Whales Coordinate Deep-Sea Dives Using Distinct Acoustic Codas",
-        "How Migrating Songbirds Read Earths Magnetic Field With Quantum Eye Proteins",
-        "Why Axolotls Rebuild Complex Limb Tissue Without Forming Thick Scars",
-        "How Deep-Sea Anglerfish Use Symbiotic Bacteria To Generate Cold Light",
-        "Why Honey Badgers Neutralize Lethal Snake Venom Through Receptor Mutations",
-    ),
-    "Mysteries": (
-        "How Laser LiDAR Revealed Hidden Settlement Grids Beneath Dense Maya Jungle",
-        "Why The Antikythera Mechanism Modeled Lunar Orbits With Precision Gears",
-        "How Modern Ice-Core Dating Narrowed The Mystery Of Derinkuyu Expansion",
-        "Why Scientists Re-Examined The Famous 1977 Wow Radio Signal Data",
-        "How New Imaging Unlocked Faint Astronomical Tables Inside Ancient Scrolls",
-        "Why Subsea Sonar Continues Mapping Unexplained Stone Ridges Near Nan Madol",
+    "Specific Scenarios": (
+        "What It Really Means When They Don't Call Back After A First Date",
+        "How To React When Your Partner Brings Up An Ex In An Argument",
+        "What That 2 AM Text Actually Signals About Their Attachment Style",
+        "Why Saying We Need Space Often Starts Weeks Before You Hear It",
+        "What Being Left On Read Does To Your Brain's Threat System",
+        "Why Breaking No Contact Resets Your Brain's Withdrawal Clock",
+        "What A Deflecting Apology Reveals Right After A Fight",
+        "Why They Suddenly Circle Back Right After You Move On",
     ),
 }
 
 CATEGORY_LABELS: dict[str, str] = {
-    "Nature": "living ecosystems, plants, fungi, oceans, weather cycles, and recent ecological discoveries",
-    "Psychology": "human brain science, memory, attention, perception, sleep, and recent neuroscience/psychology research",
-    "Earth": "geology, tectonic plates, Earth's core, glaciers, volcanoes, and recent satellite/seismic discoveries",
-    "Animals": "animal biology, anatomy, adaptations, sensory systems, and recent wildlife/genomic discoveries",
-    "Mysteries": "documented unexplained phenomena, archaeological enigmas, and recent forensic/LiDAR/imaging evidence",
+    "Red Flags": "The Red Flag Angle (Fear/Validation): one subtle behavior that signals trouble, manipulation, deception, or withdrawal — explained by one behavioral principle",
+    "Science of Attraction": "The Science of Attraction Angle (Authority/Curiosity): one biological or psychological mechanism (dopamine loops, intermittent reinforcement, attachment theory, oxytocin, Zeigarnik effect) behind a confusing romantic feeling",
+    "Specific Scenarios": "The Specific Scenario Angle (Relatability/Empathy): one painfully common dating or breakup moment decoded through one clear psychological principle",
 }
 
 
@@ -227,15 +225,15 @@ def record_short_topic(
 
 
 def pick_next_category(entries: list[dict[str, Any]], rng: random.Random | None = None) -> str:
-    """Randomly pick ONE single niche from [Nature, Psychology, Earth, Animals, Mysteries],
-    avoiding the last 2 used niches so consecutive Shorts never repeat or blend categories."""
+    """Randomly pick ONE Love & Relationships angle from [Red Flags, Science of Attraction, Specific Scenarios],
+    avoiding the last used angle so consecutive Shorts stay varied."""
     all_cats = list(SHORT_TOPIC_CATEGORIES.keys())
     recent_cats: list[str] = []
     for e in reversed(entries):
         canon = _canonical_short_niche(str(e.get("category") or ""))
         if canon and canon not in recent_cats:
             recent_cats.append(canon)
-        if len(recent_cats) >= 2:
+        if len(recent_cats) >= max(1, len(all_cats) - 1):
             break
     eligible = [c for c in all_cats if c not in recent_cats] or all_cats
     chooser = rng or random.SystemRandom()
@@ -243,20 +241,20 @@ def pick_next_category(entries: list[dict[str, Any]], rng: random.Random | None 
 
 
 def _generate_topic_with_ai(category: str, used_topics: list[str]) -> str:
-    """Ask Gemini (or Groq fallback) for ONE fresh, professionally framed topic inside a single niche
-    with a real recent discovery or updated scientific finding attached."""
-    canon = _canonical_short_niche(category) or "Earth"
+    """Ask Gemini (or Groq fallback) for ONE fresh, razor-sharp Love & Relationships topic
+    using the locked angle and the behavior + scientific principle 'secret/truth' formula."""
+    canon = _canonical_short_niche(category) or "Science of Attraction"
     cat_desc = CATEGORY_LABELS.get(canon, canon)
     avoid_list = "\n".join(f"- {t}" for t in used_topics[-60:]) or "- (none yet)"
-    prompt = f"""Invent ONE brand-new, authoritative documentary Short topic locked 100% inside this SINGLE niche:
-NICHE (LOCKED): {canon} — {cat_desc}
+    prompt = f"""Invent ONE brand-new, high-retention Love & Relationships YouTube Short topic locked 100% inside this angle:
+ANGLE (LOCKED): {canon} — {cat_desc}
 
 STRICT RULES:
-- Return ONLY the single topic sentence (8 to 15 words max). No quotes, no numbering, no hashtags, no extra commentary.
-- Lock 100% inside {canon} — NEVER combine or blend it with the other niches (Nature, Psychology, Earth, Animals, Mysteries).
-- Name the exact subject RIGHT in the topic sentence (e.g., if it's about a fish, animal, plant, or place, use its exact name like "Goblin Shark" or "Coelacanth" — NEVER vague teasers like "This Fish" or "A Hidden Creature").
-- Attach a real NEW / RECENT scientific angle (e.g., newer research finding, satellite/LiDAR/sonar mapping, neuroimaging, DNA/isotope study, or updated field evidence) — never invent fake study years or fake claims.
-- Keep the tone professional, concrete, and visually filmable (real documentary footage exists).
+- Return ONLY the single topic title (7 to 14 words max). No quotes, no numbering, no hashtags, no extra commentary.
+- Pick ONE specific subtle behavior or painful dating moment, paired with ONE scientific principle (attachment theory, intermittent reinforcement, dopamine loops, cognitive load, oxytocin, Zeigarnik effect, stonewalling, breadcrumbing) framed as a 'secret' or hidden 'truth' the viewer didn't know before.
+- REJECT weak generic topics like "Relationships are hard" or "Communication matters."
+- Model the sharpness of: "Why He Touches Your Neck When He Lies", "Why You Miss The Person Who Treated You Worst", or "What It Really Means When They Don't Call Back After A First Date".
+- NEVER drift into retired niches (Nature, Earth, Geology, Animals, Space, Ancient History, or Mysteries).
 - Must be 100% DIFFERENT from every topic listed below:
 {avoid_list}"""
 

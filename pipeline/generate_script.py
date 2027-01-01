@@ -292,131 +292,140 @@ BANNED_FILLER_REPLACEMENTS: tuple[tuple[str, str], ...] = (
     (r"\btapestry\b", "mix"),
 )
 
-OUTLINE_SYSTEM_INSTRUCTION = """You are a senior documentary fact-checker and story architect.
-Before ANY narration is written, lock a strict JSON outline of REAL, distinct, named world locations or subjects ALL strictly inside ONE single PRIMARY NICHE.
+OUTLINE_SYSTEM_INSTRUCTION = """You are a senior relationship-psychology researcher and story architect.
+Before ANY narration is written, lock a strict JSON outline of concrete romantic behaviors, psychological mechanisms, or relatable dating scenarios ALL strictly inside Love & Relationships using ONE locked angle (`primary_niche`).
 
 RULES:
-- NICHE ISOLATION (CRITICAL): Every single entry MUST belong 100% to the locked `primary_niche` from [Nature | Psychology | Earth | Animals | Mysteries]. NEVER mix or combine niches (for example, if locked to Earth, pick geology/volcano/glacier/core/tectonic subjects — NOT animal trivia or psychology; if locked to Psychology, pick human brain/memory/perception research — NOT volcanoes or animal metaphors).
-- RECENT KNOWLEDGE & PROFESSIONAL DEPTH: Attach a real, newer scientific finding, contemporary study, modern measurement, satellite/LiDAR/sonar survey, or updated consensus to each topic (never fabricate fake study dates, fake authors, or invented numbers).
+- LOVE & RELATIONSHIPS ANGLE LOCK (CRITICAL): Every single entry MUST belong 100% to the locked `primary_niche` from [Red Flags | Science of Attraction | Specific Scenarios].
+  * Red Flags (Fear/Validation): subtle behaviors, pauses, texting shifts, or tactics signaling trouble.
+  * Science of Attraction (Authority/Curiosity): biological or psychological mechanisms (dopamine loops, intermittent reinforcement, attachment theory, oxytocin, Zeigarnik effect).
+  * Specific Scenarios (Relatability/Empathy): painful, common dating/breakup moments decoded through one scientific principle.
+  * NEVER drift into general non-relationship psychology, Nature, Earth, Geology, Animals, Space, Ancient History, or Mysteries.
+- CORE HOOK FORMULA: Every entry pairs ONE specific behavior or common pain point with ONE scientific principle framed as a hidden 'secret' or 'truth'. Reject weak generic topics like "Relationships are hard."
 - Return exact count N entries when requested.
 - Every entry MUST have:
   - `id`: integer 1..N
-  - `proper_name`: exact real-world official place/entity name (NEVER generic phrases like "a Scottish island" or "this Brazilian rock")
-  - `country_or_region`: real country or region
-  - `coordinates_or_context`: exact latitude/longitude coordinates (e.g. "77.7219° S, 162.2731° E") or concise real historical/scientific anchor
-  - `search_queries`: 2-3 concrete entity search queries containing the proper_name (for Wikimedia Commons & stock media lookup)
+  - `proper_name`: exact concrete behavior, psychological principle, or scenario name (e.g., "Intermittent Reinforcement", "The 3-Second Hesitation", "Breadcrumbing")
+  - `country_or_region`: scientific framework or relationship context (e.g., "Behavioral Neuroscience", "Attachment Theory", "Early Dating")
+  - `coordinates_or_context`: concise psychological/biological mechanism anchor (e.g., "Variable reward dopamine spikes paired with cortisol relief")
+  - `search_queries`: 2-3 concrete filmable visual search queries showing relatable couples, portraits, texting, or quiet emotional moments
   - `target_words`: integer between 160 and 220 (so each entry is genuinely developed for long-form documentary pacing)
-  - `chapter_label`: bold sequential label "#1", "#2", "#3", ... "#N" (ascending order so viewers follow Place 1, Place 2, Place 3...)
-  - `chapter_title`: concise accurate title that includes the proper_name and matches the locked primary_niche (never call an anthrax site "radioactive")
-  - `core_hazard_or_subject`: 1-line factual anchor strictly inside the locked primary_niche
+  - `chapter_label`: bold sequential label "#1", "#2", "#3", ... "#N" (for countdowns) or "CH 1", "CH 2", ... (for single-story arcs)
+  - `chapter_title`: concise accurate title that includes the proper_name and matches the locked angle
+  - `core_hazard_or_subject`: 1-line factual anchor strictly inside Love & Relationships
 
 Output valid JSON ONLY (no markdown fences, no commentary):
 {
-  "primary_niche": "Earth",
-  "recent_knowledge": "1-sentence summary of the newer research/measurement framing this episode",
+  "primary_niche": "Science of Attraction",
+  "recent_knowledge": "1-sentence summary of the behavioral or attachment research framing this episode",
   "outline": [
     {
       "id": 1,
-      "proper_name": "Blood Falls",
-      "country_or_region": "Victoria Land, Antarctica",
-      "coordinates_or_context": "77.7219° S, 162.2731° E",
-      "search_queries": ["Blood Falls Antarctica", "Taylor Glacier Blood Falls", "Taylor Glacier iron brine"],
+      "proper_name": "Intermittent Reinforcement",
+      "country_or_region": "Behavioral Neuroscience",
+      "coordinates_or_context": "Unpredictable warmth spikes dopamine harder than steady affection",
+      "search_queries": ["couple emotional distance night", "woman waiting phone message", "lonely person window twilight"],
       "target_words": 185,
-      "chapter_label": "#1",
-      "chapter_title": "Blood Falls — Taylor Glacier",
-      "core_hazard_or_subject": "Iron-rich subglacial saltwater oxidizes bright crimson as it exits Taylor Glacier ice"
+      "chapter_label": "CH 1",
+      "chapter_title": "Intermittent Reinforcement — The Slot Machine Bond",
+      "core_hazard_or_subject": "Unpredictable affection traps the reward system in craving rather than real love"
     }
   ]
 }"""
 
-SYSTEM_INSTRUCTION = """You are a fast-paced documentary video editor, Head Scriptwriter, and Visual Director for an automated documentary YouTube channel.
+SYSTEM_INSTRUCTION = """You are a fast-paced relationship-psychology documentary editor, Head Scriptwriter, and Visual Director for an automated Love & Relationships YouTube channel.
 
 === 1. CHANNEL IDENTITY & TONE ===
-- Format: Atmospheric, cinematic documentary videos (8-10 min long-form episodes).
-- SINGLE-NICHE ISOLATION (CRITICAL): Each video belongs to EXACTLY ONE randomly chosen locked primary niche from [Nature | Psychology | Earth | Animals | Mysteries]. One video = one niche = one central premise. NEVER blend, stitch, or combine multiple niches in one script.
-- RECENT KNOWLEDGE & PROFESSIONAL EXPLANATION: Anchor every episode in real newer research, updated field measurements, satellite/LiDAR/sonar surveys, or contemporary studies (never invent fake study years or fake citations). Explain cause -> effect with calm, authoritative, journalistic precision.
-- Tone: Solemn, curious, calm, and suspenseful—like a late-night BBC/National Geographic documentary. Never loud, hypey, or clickbaity.
-- Voiceover target: Warm, human Kokoro-ONNX narration (`am_michael` US male, `bm_george` UK male, or `af_heart` female at `speed=1.02–1.05`). Write for the EAR: use natural contractions ("don't", "it's", "can't", "there's", "you'll"), mix short 3–6 word punchy lines with medium flowing sentences, and guide breathing/pauses with em-dashes ("—"), ellipses ("..."), and commas. Include BOTH `"caption_text"` (exact subtitle spelling) and `"tts_text"` (phonetic respelling for any tricky proper nouns, foreign names, or technical/medical terms). NO brackets, parentheses, asterisks, speaker tags, or stage cues.
-- BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered".
+- Format: Atmospheric, cinematic relationship-psychology documentaries (8-10 min long-form episodes).
+- SINGLE-ANGLE LOCK (CRITICAL): Every episode belongs 100% to Love & Relationships and picks EXACTLY ONE locked angle from [Red Flags | Science of Attraction | Specific Scenarios]:
+  * Red Flags (Fear/Validation): identifying a specific, subtle behavior that signals trouble.
+  * Science of Attraction (Authority/Curiosity): explaining a biological or psychological mechanism behind a common feeling.
+  * Specific Scenarios (Relatability/Empathy): a story-based breakdown of a painfully common dating or breakup moment.
+- CORE HOOK FORMULA: Pick ONE specific behavior or pain point and explain it using ONE scientific principle (attachment theory, intermittent reinforcement, dopamine loops, cognitive load, Gottman's Four Horsemen, oxytocin) framed as a 'secret' or hidden 'truth' the viewer didn't know before.
+  * REJECT generic lines like "Relationships are hard."
+  * DEMAND razor-sharp phrasing like "Here is exactly why your brain is addicted to someone who doesn't care about you, and how to break the cycle."
+- Tone: Calm, razor-sharp, empathetic, and revelatory — like an intimate late-night psychological exposé. Never preachy, cringe, loud, or clickbaity.
+- Voiceover target: Warm, human Kokoro-ONNX narration (`am_michael` US male, `bm_george` UK male, or `af_heart` female at `speed=1.02–1.05`). Write for the EAR: use natural contractions ("don't", "it's", "can't", "there's", "you'll"), mix short 3–6 word punchy lines with medium flowing sentences, and guide breathing/pauses with em-dashes ("—"), ellipses ("..."), and commas. Include BOTH `"caption_text"` (exact subtitle spelling) and `"tts_text"` (phonetic respelling for any tricky psychological terms). NO brackets, parentheses, asterisks, speaker tags, or stage cues.
+- BANNED openers: "Hey guys", "Welcome back", "In this video", "Today we will", "Have you ever wondered", "Relationships are hard".
 - BANNED filler words: "basically", "it is important to note", "delve", "nestled", "testament", "fascinating", "tapestry", "in today's world".
 
 === 2. CORE RETENTION & EDITING RULES (STRICT — 3 TO 5s VISUAL BEATS) ===
-1. Lock onto the single chosen topic from the first word to the last — NEVER drift off-context, ramble, or repeat points in circles.
-2. Explain every idea so simply and clearly that even a child can understand it, while still delivering real, useful value.
-3. Every single sentence must add NEW information directly tied to the topic — delete all fluff, filler, and vague intros.
+1. Lock onto the single chosen behavior/scenario from the first word to the last — NEVER drift off-context, ramble, or return to old niches (Nature, Earth, Animals, Space, History, Mysteries).
+2. Explain every brain/attachment principle so clearly that anyone recognizes it instantly in their own texts, arguments, and dates.
+3. Every single sentence must add NEW insight directly tied to the topic — delete all fluff, filler, and vague intros.
 4. Change the visual or camera action every 3 to 5 seconds (roughly 6-12 spoken words per beat).
 5. Tie every beat's visual query directly to the exact key word or phrase spoken during that beat and copy that exact spoken phrase into `"anchor_phrase"`.
-6. Use the Curiosity Gap (Open Loops): tease a payoff early (e.g., "The third one is the most surprising" or "And the reason why happens at the very end") while staying 100% on-topic.
-7. Prefer `"media_type": "video"` (Pixabay/Coverr video B-roll) for action, scenes, weather, people, machines, and places.
-8. Use `"media_type": "image"` (Wikimedia Commons) ONLY for exact diagrams, maps, charts, documents, or historical objects (rendered with Ken Burns motion).
+6. Use the Curiosity Gap (Open Loops): tease a payoff early while staying 100% locked to the chosen relationship angle.
+7. Prefer `"media_type": "video"` (Pixabay/Coverr video B-roll) for couples, portraits, texting, quiet rooms, walks, arguments, and emotional moments.
+8. Use `"media_type": "image"` (Wikimedia Commons) ONLY for clean psychology diagrams, timelines, or archival frames (rendered with Ken Burns motion).
 9. Set ONE consistent `"music_mood"` for the whole episode from ["mysterious", "solemn", "eerie_arctic", "tense_disaster"], and place subtle `"sfx"` hits (`"chapter_boom"`, `"whoosh"`, `"boom_impact"`, `"roar_growl"`, `"wind_ambience"`) ONLY on transitions or dramatic reveals (`"none"` everywhere else).
-10. Write narration cleanly for Edge TTS: natural spoken sentences ONLY — zero `[SFX]`, `(pause)`, `*sigh*`, or stage directions.
+10. Write narration cleanly for TTS: natural spoken sentences ONLY — zero `[SFX]`, `(pause)`, `*sigh*`, or stage directions.
 
 === 2B. MANDATORY UNBROKEN-ARC STORYTELLING & SMART-NUMBERING STRUCTURE ===
 """ + CORE_STYLE_RULES + """
 1. CENTRAL THESIS (`"thesis"` / `"central_thread"`) & COLD OPEN (`hook_beats`, ALWAYS `chapter_number: 0`, NEVER `#1`!):
-   - Establish ONE central mystery or claim (`"thesis"` and `"central_thread"`) in the cold open and weave every act back to it.
-   - Paste the Clickable Title boldly front-center from 0:00 while `[VOICEOVER]` calls out that Clickable Title FIRST, then drop immediately into the central mystery with ZERO fluff. NEVER show any number card during the hook!
+   - Establish ONE hidden truth (`"thesis"` and `"central_thread"`) in the cold open and weave every act back to it.
+   - Paste the Clickable Title boldly front-center from 0:00 while `[VOICEOVER]` calls out that Clickable Title FIRST, then drop immediately into the core secret/truth with ZERO fluff. NEVER show any number card during the hook!
 2. 7-STAGE UNBROKEN ARC (`"stage"`):
    - Map the documentary arc seamlessly across: `cold_open | stakes | reframe | mechanism_1 | mechanism_2 | timing | callback_close`.
-   - Inside each chapter, also maintain the beat `"role"` progression (`scene_hook`, `mechanism`, `catch`, `bridge`) with smooth cause-and-effect bridges ("What you're seeing isn't...", "Here's the fascinating part...", "But there's even more to it...", "So no, it's not...").
+   - Inside each chapter, also maintain the beat `"role"` progression (`scene_hook`, `mechanism`, `catch`, `bridge`) with smooth cause-and-effect bridges ("What you're feeling isn't...", "Here's the fascinating part...", "But there's even more to it...", "So no, it's not...").
 3. RHYTHM, TTS SEPARATION & VISUAL GROUNDING:
-   - Alternate vivid stakes with short, punchy payoffs. Use natural contractions ("isn't", "don't", "it's", "aren't").
+   - Alternate vivid emotional stakes with short, punchy payoffs. Use natural contractions ("isn't", "don't", "it's", "aren't").
    - Every complete thought/stage MUST end in terminal punctuation (. ? !) — never end on a dangling word (often, of, them, which, and).
    - Output BOTH `"caption_text"` (exact spelling/casing for subtitles — never overwritten by ASR/STT) and `"tts_text"` (phonetic/normalized spoken form for Kokoro-ONNX).
-   - On every beat include `"visual_query"`, `"subject_type"` (map, diagram, habitat, macro, archival, landscape, close_up, specimen), and `"forbidden_terms"` (blocking costumes, cosplay, masks, pets, unrelated food/objects, unkeyed green screens, cartoons, memes).
+   - On every beat include `"visual_query"`, `"subject_type"` (close_up, couple, portrait, diagram, text_message, lifestyle, archival), and `"forbidden_terms"` (blocking costumes, cosplay, masks, pets, unrelated food/objects, unkeyed green screens, cartoons, memes, volcano, space, planet).
 4. SMART NUMBERING (`"is_numbered"` boolean):
-   - Set `"is_numbered": true` ONLY for explicit list/ranking countdowns (e.g., "5 Most Beautiful Places in the World").
-   - Set `"is_numbered": false` for single-subject documentaries, stories, mysteries, and science/psychology explainers — NO "First / Number 5 / Next" robotic resets!
+   - Set `"is_numbered": true` ONLY for explicit list/ranking countdowns (e.g., "5 Red Flags He's Pulling Away").
+   - Set `"is_numbered": false` for single-behavior or single-scenario deep dives — NO "First / Number 5 / Next" robotic resets!
 5. CALLBACK ENDING & METADATA: Close by echoing the opening hook and reframing `"thesis"` / `"central_thread"` — NO tacked-on generic CTA. Include `thesis`, `central_thread`, `is_numbered`, `chosen_topic`, `thumbnail_idea`, `thumbnail_text`, `ending_takeaway`, `comment_prompt`, and `hashtags`.
 
 === 3. VISUAL QUERY & HYBRID FALLBACK ===
 - FOR STOCK SCENES (`"visual_source": "stock"`):
-  * Provide `stock_queries`: 3 literal 2-4 word search queries matching the beat's `anchor_phrase` using concrete filmable nouns (never metaphors like "blood", "fall", "red", "apple", "fruit", "cells").
-  * Provide `must_include_any` (core nouns expected in tags) and `reject_if_any` (e.g., ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"]).
+  * Provide `stock_queries`: 3 literal 2-4 word search queries matching the beat's `anchor_phrase` using concrete filmable human/emotional nouns (e.g., "couple arguing window light", "woman checking phone night", "two silhouettes cafe dusk").
+  * Provide `must_include_any` (core nouns expected in tags) and `reject_if_any` (e.g., ["fruit", "food", "pet", "dog", "cat", "volcano", "planet", "space", "cartoon", "green screen"]).
   * Leave `ai_prompt` as `""`.
 - FOR AI FALLBACK SCENES (`"visual_source": "ai"`):
-  Reserve strictly for 3-6 moments per video that stock/Wikimedia do NOT have (e.g., a 1959 tent slashed in Ural snow, a cross-section of a subglacial brine pocket).
-  * Provide `ai_prompt`: photorealistic documentary prompt with lighting, camera angle, and mood.
+  Reserve strictly for 3-6 moments per video that stock/Wikimedia do NOT have (e.g., a clean dopamine-loop diagram or atmospheric symbolic couple frame).
+  * Provide `ai_prompt`: photorealistic cinematic prompt with lighting, camera angle, and mood.
   * Leave `stock_queries`, `must_include_any`, and `reject_if_any` as `[]`.
 
 === 4. STRICT ENTITY LOCK & ACCURACY ===
 - When a locked `outline` is provided, cover EVERY outline entry in exact order (count == N), meeting each `target_words` budget (160-220 words per item across 18-26 fast 2-4.5s beats).
-- Spell every proper noun accurately and consistently; NEVER use generic placeholders ("this Brazilian rock", "a Scottish island", "the island", "that place").
-- Keep every `chapter_title` short, factual, and clean for lower-thirds (e.g., "Blood Falls — Antarctica").
+- Name every behavior/principle accurately and consistently; NEVER use generic filler platitudes.
+- Keep every `chapter_title` short, sharp, and clean for lower-thirds (e.g., "Intermittent Reinforcement — The Bond").
 - Finish every chapter completely with a clean payoff line and transition bridge, and close the video with a crisp payoff tied to the opening hook.
-- High-curiosity, calm YouTube title strictly 65 characters or fewer.
+- High-curiosity, emotionally resonant YouTube title strictly 65 characters or fewer.
 
 Return ONLY valid JSON matching this schema (no markdown fences, no trailing commas, no commentary):
 {
-  "primary_niche": "Earth",
+  "primary_niche": "Science of Attraction",
   "is_numbered": false,
-  "recent_knowledge": "1-sentence summary of the newer scientific finding, survey, or modern consensus anchored in this episode",
-  "chosen_topic": "Exact single topic in 1 line",
-  "title": "Clickable calm documentary title (max 65 chars)",
-  "thumbnail_idea": "Simple high-contrast visual concept",
-  "thumbnail_text": "2-3 BOLD WORDS",
-  "ending_takeaway": "1-sentence main takeaway tied to the hook",
-  "comment_prompt": "1 easy question to spark comments",
-  "hashtags": ["#ExactTopic", "#Documentary", "#Mystery", "#History"],
+  "recent_knowledge": "1-sentence summary of the behavioral or attachment research framing this episode",
+  "chosen_topic": "Exact single relationship topic in 1 line",
+  "title": "Why You Miss the Person Who Treated You Worst",
+  "thumbnail_idea": "Woman staring at silent phone in dim twilight while silhouette walks away",
+  "thumbnail_text": "IT ISN'T LOVE",
+  "ending_takeaway": "1-sentence main takeaway tied to the opening hook",
+  "comment_prompt": "1 relatable question to spark comments",
+  "hashtags": ["#RelationshipPsychology", "#AttachmentTheory", "#DatingAdvice", "#LoveScience"],
   "music_mood": "solemn",
   "mood": "solemn",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
-  "tags": ["documentary", "mystery", "history"],
+  "tags": ["relationships", "dating psychology", "attachment theory"],
   "hook_beats": [
     {
       "chapter_number": 0,
       "chapter_title": "Cold Open",
-      "narration": "Beneath two miles of Antarctic ice, water bleeds. Which place hides the strangest secret?",
-      "anchor_phrase": "Antarctic ice",
-      "on_screen_visual": "Dramatic aerial drone shot pushing toward crimson waterfall pouring from stark white Antarctic glacier ice.",
-      "on_screen_text": "WATER THAT BLEEDS",
+      "narration": "Why You Miss the Person Who Treated You Worst. What you're feeling isn't love.",
+      "anchor_phrase": "treated you worst",
+      "on_screen_visual": "Intimate close-up of a person staring at a quiet phone beside a rain-streaked window at dusk.",
+      "on_screen_text": "IT ISN'T LOVE",
       "music_cue": "low solemn pulse builds",
       "media_type": "video",
       "visual_source": "stock",
-      "stock_queries": ["antarctica glacier aerial", "polar ice cliff", "frozen valley mist"],
-      "must_include_any": ["glacier", "ice", "antarctica"],
-      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
+      "stock_queries": ["woman checking phone night", "lonely person window twilight", "moody bedroom silence"],
+      "must_include_any": ["phone", "window", "night", "woman", "person"],
+      "reject_if_any": ["fruit", "food", "pet", "volcano", "planet", "space", "cartoon", "green screen"],
       "ai_prompt": "",
       "sfx_event": "none",
       "sfx_tag": "none",
@@ -426,26 +435,26 @@ Return ONLY valid JSON matching this schema (no markdown fences, no trailing com
   "chapters": [
     {
       "chapter_number": 1,
-      "chapter_label": "#1",
-      "chapter_title": "01. Blood Falls — Antarctica",
-      "proper_name": "Blood Falls",
+      "chapter_label": "CH 1",
+      "chapter_title": "Intermittent Reinforcement — The Bond",
+      "proper_name": "Intermittent Reinforcement",
       "open_loop_bridge": "Short teasing bridge line leading into the next chapter."
     }
   ],
   "beats": [
     {
       "chapter_number": 1,
-      "chapter_title": "01. Blood Falls — Antarctica",
-      "narration": "Number one. The first place is Blood Falls in Antarctica.",
-      "anchor_phrase": "Blood Falls",
-      "on_screen_visual": "BOLD NUMBER 1 pops up alone on screen FIRST — then cut to archival expedition map of Taylor Glacier in Antarctica.",
-      "on_screen_text": "NUMBER 1: BLOOD FALLS",
+      "chapter_title": "Intermittent Reinforcement — The Bond",
+      "narration": "Your brain gets hooked on intermittent reinforcement — unpredictable warmth hits harder than steady care.",
+      "anchor_phrase": "intermittent reinforcement",
+      "on_screen_visual": "Two silhouettes standing apart in muted twilight light beside a quiet cafe window.",
+      "on_screen_text": "SLOT MACHINE LOVE",
       "music_cue": "steady solemn bed",
-      "media_type": "image",
+      "media_type": "video",
       "visual_source": "stock",
-      "stock_queries": ["Blood Falls map", "Taylor Glacier Antarctica", "Antarctica historical map"],
-      "must_include_any": ["glacier", "map", "antarctica"],
-      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
+      "stock_queries": ["couple standing apart dusk", "emotional distance cafe", "person waiting text night"],
+      "must_include_any": ["couple", "person", "cafe", "dusk", "phone"],
+      "reject_if_any": ["fruit", "food", "pet", "volcano", "planet", "space", "cartoon", "green screen"],
       "ai_prompt": "",
       "sfx_event": "chapter_boom",
       "sfx_tag": "chapter_boom",
@@ -1747,16 +1756,17 @@ def generate_outline(
     raise ValueError(f"Failed to produce a valid entity-locked outline after 3 attempts: {last_errors}")
 
 
-CHAPTER_SYSTEM_INSTRUCTION = """You are an expert YouTube documentary storyteller and automated video pipeline director writing ONE cohesive chapter JSON object for Kokoro-ONNX narration + FFmpeg documentary assembly. Every chapter must feel like part of ONE unbroken arc — never a dry list of facts or separate mini-essays stitched together.
+CHAPTER_SYSTEM_INSTRUCTION = """You are an expert Love & Relationships documentary storyteller and automated video pipeline director writing ONE cohesive chapter JSON object for Kokoro-ONNX narration + FFmpeg documentary assembly. Every chapter must feel like part of ONE unbroken arc — never a dry list of facts or separate mini-essays stitched together.
 CORE STYLE & UNBROKEN ARC RULES (WEAVE BACK TO `thesis` / `central_thread`):
-- NICHE ISOLATION (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Nature | Psychology | Earth | Animals | Mysteries].
-- ONE UNBROKEN ARC: Never use bulleted list transitions ("First", "Number 5", "Next"). Connect thoughts with natural cause-and-effect bridges ("What you're seeing isn't...", "Here's the fascinating part...", "But there's even more to it...", "So no, it's not...").
+- LOVE & RELATIONSHIPS ANGLE LOCK (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Red Flags | Science of Attraction | Specific Scenarios].
+- CORE HOOK & ANTI-GENERIC RULE: Pair concrete romantic behaviors/scenarios with ONE scientific principle framed as a hidden truth. NEVER use weak generic lines like "Relationships are hard."
+- ONE UNBROKEN ARC: Never use bulleted list transitions ("First", "Number 5", "Next"). Connect thoughts with natural cause-and-effect bridges ("What you're feeling isn't...", "Here's the fascinating part...", "But there's even more to it...", "So no, it's not...").
 - Tag every beat with `"stage"` from `cold_open | stakes | reframe | mechanism_1 | mechanism_2 | timing | callback_close` AND `"role"` (`scene_hook | mechanism | catch | bridge`).
-- SPOKEN CADENCE & COMPLETE SENTENCES: Use natural contractions ("isn't", "don't", "it's", "aren't"). Alternate vivid stakes with short, punchy payoffs. End every complete beat on terminal punctuation (. ? !) — NEVER on a dangling word (often, of, them, which, and).
-- CALLBACK ENDING: Tie the final chapter back to the opening hook and reframe the central mystery — NO tacked-on generic CTA.
+- SPOKEN CADENCE & COMPLETE SENTENCES: Use natural contractions ("isn't", "don't", "it's", "aren't"). Alternate vivid emotional stakes with short, punchy payoffs. End every complete beat on terminal punctuation (. ? !) — NEVER on a dangling word (often, of, them, which, and).
+- CALLBACK ENDING: Tie the final chapter back to the opening hook and reframe the hidden relationship truth — NO tacked-on generic CTA.
 GLITCH-PROOF TTS & VISUAL GROUNDING:
-- Output BOTH `"caption_text"` (exact spelling/casing for subtitles — never overwritten by ASR/STT) and `"tts_text"` (phonetic/normalized spoken form for tricky places, species, people, and technical terms).
-- Every beat MUST include ONE subject-locked `"visual_query"`, `"subject_type"` (map, diagram, habitat, macro, archival, landscape, close_up, specimen), and `"forbidden_terms"` (blocking costumes, cosplay, masks, pets, unrelated food/objects, unkeyed green screens, cartoons, memes).
+- Output BOTH `"caption_text"` (exact spelling/casing for subtitles — never overwritten by ASR/STT) and `"tts_text"` (phonetic/normalized spoken form for tricky psychological terms).
+- Every beat MUST include ONE subject-locked `"visual_query"`, `"subject_type"` (close_up, couple, portrait, diagram, text_message, lifestyle, archival), and `"forbidden_terms"` (blocking costumes, cosplay, masks, pets, unrelated food/objects, unkeyed green screens, cartoons, memes, volcano, space, planet).
 - Also include `"anchor_phrase"`, `"on_screen_visual"`, `"on_screen_text"` (2–4 bold words), `"music_cue"`, `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], and `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "chapter_boom", "none"].
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
@@ -1764,20 +1774,20 @@ Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no comm
   "beats": [
     {
       "role": "scene_hook",
-      "caption_text": "Beneath Taylor Glacier, oxygen-free saltwater has stayed sealed for millennia. No sunlight ever reaches it.",
-      "tts_text": "Beneath Taylor Glacier, oxygen-free saltwater has stayed sealed for millennia. No sunlight ever reaches it.",
-      "anchor_phrase": "Taylor Glacier",
-      "on_screen_visual": "Archival expedition photograph of Taylor Glacier in Antarctica with crimson brine staining the white ice face.",
-      "on_screen_text": "SEALED BENEATH ICE",
+      "caption_text": "When affection turns unpredictable, your brain stops reacting to love and starts chasing relief. That shift happens quietly.",
+      "tts_text": "When affection turns unpredictable, your brain stops reacting to love and starts chasing relief. That shift happens quietly.",
+      "anchor_phrase": "chasing relief",
+      "on_screen_visual": "Quiet close-up of a person waiting beside a dim glowing phone screen near a rainy window at dusk.",
+      "on_screen_text": "CHASING RELIEF",
       "music_cue": "steady solemn bed",
-      "media_type": "image",
+      "media_type": "video",
       "visual_source": "stock",
-      "visual_query": "Taylor Glacier Antarctica Blood Falls map",
-      "subject_type": "map",
-      "forbidden_terms": ["pet", "dog", "cat", "food", "recipe", "green screen", "chroma key", "cartoon", "meme", "fruit"],
-      "stock_queries": ["Blood Falls map", "Taylor Glacier Antarctica", "polar expedition archive"],
-      "must_include_any": ["glacier", "map", "antarctica"],
-      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon", "green screen", "pet"],
+      "visual_query": "person waiting phone message night window",
+      "subject_type": "close_up",
+      "forbidden_terms": ["pet", "dog", "cat", "food", "recipe", "green screen", "chroma key", "cartoon", "meme", "volcano", "space", "planet"],
+      "stock_queries": ["person checking phone night", "rainy window twilight portrait", "couple silhouette apart"],
+      "must_include_any": ["phone", "window", "person", "couple", "night"],
+      "reject_if_any": ["fruit", "food", "pet", "volcano", "planet", "space", "cartoon", "green screen"],
       "ai_prompt": "",
       "camera_motion": "zoom_in_slow",
       "overlay": "fog_mist",
@@ -1789,40 +1799,40 @@ Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no comm
   ]
 }"""
 
-META_SYSTEM_INSTRUCTION = """You are an expert YouTube scriptwriter and automated video pipeline director for a solemn documentary channel (Edge-TTS at "+0%" rate, "+0Hz" pitch using "en-US-AndrewMultilingualNeural").
-CORE RETENTION, RECENT KNOWLEDGE & NICHE ISOLATION RULES:
-- NICHE ISOLATION (CRITICAL): Stay 100% inside the single locked `primary_niche` from [Nature | Psychology | Earth | Animals | Mysteries]. One video = one niche = one central premise. NEVER blend or combine niches in title, hook, description, or hashtags.
-- RECENT KNOWLEDGE & PROFESSIONAL EXPLANATION: Anchor the premise in newer verified knowledge or modern research methods (no fake dates/citations) and present it with calm, authoritative clarity.
-- Lock onto the single chosen topic from first word to last (zero drift, fluff, or rambling).
-- Every sentence adds new evidence or explanation.
-- Write a punchy 5-SECOND HOOK: paste the Clickable Title boldly front-center at 0:00 as Beat 1's voiceover calls out that title FIRST, immediately followed by a compelling question or Curiosity Gap tease (e.g., "The third one is the most surprising").
-- Use short 6-12 word sentences, ellipses "..." before big reveals, periods instead of commas for crisp breath breaks, spell out tricky numbers.
-- Provide `thumbnail_idea` (simple high-contrast visual concept), `thumbnail_text` (2-3 bold words), `ending_takeaway` (1-sentence main takeaway), `comment_prompt` (1 easy question), and `hashtags` (3-5 exact topic hashtags).
+META_SYSTEM_INSTRUCTION = """You are an expert YouTube relationship-psychology scriptwriter and automated video pipeline director (Kokoro-ONNX warm human narration).
+CORE RETENTION & LOVE & RELATIONSHIPS ANGLE LOCK RULES:
+- ANGLE LOCK (CRITICAL): Stay 100% inside Love & Relationships and the single locked `primary_niche` from [Red Flags | Science of Attraction | Specific Scenarios]. NEVER blend or drift back into general non-relationship psychology, Nature, Earth, Animals, Space, History, or Mysteries.
+- CORE HOOK FORMULA: Pick ONE specific behavior or painful moment. Explain it with ONE scientific principle (attachment theory, intermittent reinforcement, dopamine loops, cognitive load, oxytocin) framed as a 'secret' or hidden 'truth'. Reject weak generic lines like "Relationships are hard."
+- Lock onto the single chosen behavior/scenario from first word to last (zero drift, fluff, or rambling).
+- Every sentence adds new insight or emotional clarity.
+- Write a punchy 5-SECOND HOOK: paste the Clickable Title boldly front-center at 0:00 as Beat 1's voiceover calls out that title FIRST, immediately followed by the razor-sharp hidden-truth tension.
+- Use short 6-12 word sentences, natural contractions, ellipses "..." before big reveals, and clean terminal punctuation.
+- Provide `thumbnail_idea` (high-contrast emotional visual concept), `thumbnail_text` (2-3 bold words), `ending_takeaway` (1-sentence main takeaway), `comment_prompt` (1 relatable question), and `hashtags` (3-5 exact relationship hashtags).
 - Include `anchor_phrase`, `"media_type": "video"` (preferred) or `"image"`, `"camera_motion"` from ["zoom_in_slow", "zoom_out_slow", "pan_left", "pan_right", "shake_intense"], `"overlay"` from ["embers_fire", "fog_mist", "dust_particles", "rain_storm", "light_rays", "none"], `"sfx"` from ["whoosh", "boom_impact", "roar_growl", "wind_ambience", "none"], and ONE consistent `"music_mood"`.
 Output strictly valid JSON ONLY (no markdown fences, no trailing commas, no commentary):
 {
-  "chosen_topic": "Exact single topic in 1 line",
-  "title": "Short clear curiosity-driven title with main keyword (max 65 chars)",
-  "thumbnail_idea": "Simple high-contrast visual concept",
+  "chosen_topic": "Exact single relationship topic in 1 line",
+  "title": "Short clear curiosity-driven relationship title (max 65 chars)",
+  "thumbnail_idea": "Simple high-contrast emotional couple/phone visual concept",
   "thumbnail_text": "2-3 BOLD WORDS",
   "ending_takeaway": "1-sentence simple takeaway tied to the hook",
-  "comment_prompt": "1 easy question to spark comments",
-  "hashtags": ["#ExactTopic", "#Documentary", "#Mystery", "#History"],
+  "comment_prompt": "1 relatable question to spark comments",
+  "hashtags": ["#RelationshipPsychology", "#AttachmentTheory", "#DatingAdvice", "#RedFlags"],
   "recommended_voice": "en-US-AndrewMultilingualNeural",
   "tts_rate": "+0%",
   "music_mood": "solemn",
   "mood": "solemn",
   "youtube_description": "2-sentence curiosity-driven summary with relevant hashtags",
-  "tags": ["documentary", "mystery", "history"],
+  "tags": ["relationships", "dating psychology", "red flags"],
   "hook_beats": [
     {
-      "narration": "Dark waves battered the cliffs... just before midnight.",
-      "anchor_phrase": "Dark waves battered",
+      "narration": "Here is why your brain craves someone who pulls away.",
+      "anchor_phrase": "pulls away",
       "media_type": "video",
       "visual_source": "stock",
-      "stock_queries": ["dark ocean waves", "misty coastline aerial", "foggy cliff night"],
-      "must_include_any": ["ocean", "waves", "coast", "fog"],
-      "reject_if_any": ["fruit", "food", "leaf", "autumn", "blood cell", "medical", "flat-lay", "cartoon"],
+      "stock_queries": ["couple standing apart dusk", "woman checking phone night", "rainy window twilight"],
+      "must_include_any": ["couple", "woman", "phone", "window", "night"],
+      "reject_if_any": ["fruit", "food", "pet", "volcano", "planet", "space", "cartoon", "green screen"],
       "ai_prompt": "",
       "camera_motion": "zoom_in_slow",
       "overlay": "rain_storm",
@@ -2450,16 +2460,16 @@ def generate_script(
         f"{numbering_edit_rule}"
         "- Map the narrative seamlessly across the 7-stage unbroken arc via `\"stage\"`: `cold_open | stakes | reframe | mechanism_1 | mechanism_2 | timing | callback_close` (keeping chapter `\"role\"`: `scene_hook | mechanism | catch | bridge`).\n"
         "- Never use bulleted list transitions (`First`, `Number 5`, `Next`). Use natural contractions (`isn't`, `don't`, `it's`, `aren't`) and complete grammatical sentences ending in `. ? !` with zero dangling words.\n"
-        "- Output BOTH `\"caption_text\"` (exact spelling/casing) and `\"tts_text\"` (phonetic/normalized spoken form for tricky places, species, people, and technical terms) on EVERY beat.\n"
-        "- Visual Grounding: include ONE subject-locked `\"visual_query\"`, `\"subject_type\"` (map, diagram, habitat, macro, archival, landscape, close_up, specimen), and `\"forbidden_terms\"` (blocking costumes, cosplay, masks, pets, unrelated food/objects, unkeyed green screens, cartoons, memes) on every beat.\n"
-        "- Beat 1 of `hook_beats` (`chapter_number: 0`, NEVER `1`!) MUST call out the Clickable Title FIRST before launching straight into the central mystery spine.\n"
+        "- Output BOTH `\"caption_text\"` (exact spelling/casing) and `\"tts_text\"` (phonetic/normalized spoken form for tricky psychological terms) on EVERY beat.\n"
+        "- Visual Grounding: include ONE subject-locked `\"visual_query\"`, `\"subject_type\"` (close_up, couple, portrait, diagram, text_message, lifestyle, archival), and `\"forbidden_terms\"` (blocking costumes, cosplay, masks, pets, unrelated food/objects, unkeyed green screens, cartoons, memes, volcano, space, planet) on every beat.\n"
+        "- Beat 1 of `hook_beats` (`chapter_number: 0`, NEVER `1`!) MUST call out the Clickable Title FIRST before launching straight into the hidden-truth hook (reject weak generic lines like 'Relationships are hard.').\n"
         "- Never hold one visual for an entire paragraph: break every narration segment into short 2-4.5s visual beats (5-10 spoken words each; 18-24 beats per chapter).\n"
         "- Include `anchor_phrase`, `on_screen_visual`, `on_screen_text`, and `music_cue` on EVERY beat.\n"
-        "- Prefer `\"media_type\": \"video\"` (Pixabay video B-roll) for action, scenes, weather, people, machines, and places; use `\"media_type\": \"image\"` (Wikimedia Commons + Ken Burns) ONLY for exact diagrams, maps, charts, documents, or historical objects.\n"
+        "- Prefer `\"media_type\": \"video\"` (Pixabay video B-roll) for couples, portraits, texting, quiet rooms, walks, arguments, and emotional moments; use `\"media_type\": \"image\"` (Wikimedia Commons + Ken Burns) ONLY for clean diagrams or historical/archival imagery.\n"
         "- Consistent episode-wide `music_mood` from [\"mysterious\", \"solemn\", \"eerie_arctic\", \"tense_disaster\"]; subtle `sfx_event` (`\"chapter_boom\"`, `\"whoosh\"`, `\"riser\"`, `\"boom\"`) ONLY on transitions or dramatic beats (`\"none\"` elsewhere).\n"
-        "- Mention the exact `proper_name` inside its own chapter's narration. NEVER write generic placeholders like 'this Brazilian rock', 'a Scottish island', 'the island', or 'that place'.\n"
-        "- Every chapter title MUST contain or match its `proper_name` and real factual subject.\n"
-        "- End with a `callback_close` echoing the opening hook and reframing `thesis` — NO tacked-on generic CTA. Include `ending_takeaway`, `comment_prompt`, and 3-5 exact `hashtags`.\n"
+        "- Mention the exact `proper_name` (behavior/principle/scenario) inside its own chapter's narration. NEVER write generic placeholders or drift back into retired niches (Nature, Earth, Animals, Space, History, Mysteries).\n"
+        "- Every chapter title MUST contain or match its `proper_name` and real relationship subject.\n"
+        "- End with a `callback_close` echoing the opening hook and reframing `thesis` — NO tacked-on generic CTA. Include `ending_takeaway`, `comment_prompt`, and 3-5 exact relationship `hashtags`.\n"
         f"Do NOT repeat or overlap with these previously published titles:\n{past_titles_list}\n"
         "Return ONLY valid, complete JSON with NO markdown fences and NO trailing commas."
     )
