@@ -32,35 +32,35 @@
     "cyan_ice"
   ],
   "short_theme": [
-    "coral_kinetic",
     "crimson_dossier",
     "emerald_wild",
     "amber_pulse",
     "violet_cosmos",
-    "cyan_atlas"
+    "cyan_atlas",
+    "coral_kinetic"
   ],
   "short_voice": [
-    "en-GB-RyanNeural",
     "en-US-AndrewMultilingualNeural",
     "en-US-AndrewNeural",
     "en-US-BrianNeural",
     "en-US-ChristopherNeural",
-    "en-GB-RyanNeural"
+    "en-GB-RyanNeural",
+    "en-US-AndrewMultilingualNeural"
   ],
   "short_angle": [
-    "paradox_hook",
     "myth_vs_fact",
     "in_the_moment",
     "countdown_twist",
     "hidden_scale",
-    "mystery_first"
+    "mystery_first",
+    "paradox_hook"
   ],
   "short_thumb": [
-    "cyan_ice",
     "violet_pulse",
     "emerald_amber",
     "gold_obsidian",
     "orange_bold",
-    "crimson_gold"
+    "crimson_gold",
+    "cyan_ice"
   ]
 }
