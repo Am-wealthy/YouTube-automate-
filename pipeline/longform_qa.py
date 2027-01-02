@@ -92,16 +92,15 @@ OFF_TOPIC_MEDICAL_TERMS: frozenset[str] = frozenset({
     "paracetamol",
 })
 
-# Generic irrelevant corporate/lifestyle stock terms rejected for real-world entity beats
+# Generic irrelevant corporate/lifestyle stock terms rejected for documentary beats
+# (NOTE: "smartphone" and "wedding" are ALLOWED because Love & Relationships videos rely on texting & marriage/couple imagery!)
 OFF_TOPIC_GENERIC_TERMS: frozenset[str] = frozenset({
-    "smartphone",
     "laptop",
     "cryptocurrency",
     "bitcoin",
     "stock market",
     "office worker",
     "business meeting",
-    "wedding",
     "fashion model",
     "makeup",
     "cosmetics",
@@ -115,6 +114,39 @@ OFF_TOPIC_GENERIC_TERMS: frozenset[str] = frozenset({
     "credit card",
     "ecommerce",
 })
+
+OFF_TOPIC_NON_RELATIONSHIP_TERMS: frozenset[str] = frozenset({
+    "asteroid",
+    "planet",
+    "galaxy",
+    "nebula",
+    "rocket",
+    "spaceship",
+    "astronaut",
+    "volcano",
+    "lava",
+    "glacier",
+    "octopus",
+    "shark",
+    "dinosaur",
+    "fossil",
+    "recipe",
+    "cooking",
+    "puppy",
+    "kitten",
+    "server room",
+    "spreadsheet",
+})
+
+RELATIONSHIP_MEDIA_TERMS: tuple[str, ...] = (
+    "couple", "love", "romance", "romantic", "lovers", "dating", "date", "partner",
+    "boyfriend", "girlfriend", "husband", "wife", "marriage", "wedding", "ring",
+    "holding hands", "hold hands", "embrace", "hug", "hugging", "kiss", "kissing",
+    "argue", "arguing", "argument", "fight", "fighting", "heartbreak", "breakup",
+    "crying", "tears", "sad", "lonely", "alone", "phone", "smartphone", "text",
+    "texting", "message", "cafe", "coffee", "conversation", "talking", "comfort",
+    "together", "apart", "distance", "smile", "smiling", "affection", "trust",
+)
 
 _STOPWORDS: frozenset[str] = frozenset({
     "the", "and", "for", "with", "that", "this", "from", "into", "over", "under",
@@ -796,6 +828,9 @@ def build_topic_blocklist(context_text: str) -> set[str]:
     has_medical_intent = any(m in low for m in _MEDICAL_INTENT_MARKERS)
     if not has_medical_intent:
         blocked.update(OFF_TOPIC_MEDICAL_TERMS)
+    for term in OFF_TOPIC_NON_RELATIONSHIP_TERMS:
+        if term not in low:
+            blocked.add(term)
     return blocked
 
 
@@ -916,6 +951,13 @@ def evaluate_media_candidate(
         if tok not in matched:
             score += 1.0
             matched.append(tok)
+
+    # Boost authentic love & relationship clips/images so they consistently beat generic filler
+    rel_hits = sum(1 for term in RELATIONSHIP_MEDIA_TERMS if term in cand_norm)
+    if rel_hits:
+        score += min(3.5, 1.4 * rel_hits)
+        if "relationship_media" not in matched:
+            matched.append("relationship_media")
 
     # Slight trust boost for Wikimedia verified file names matching entity tokens
     if source == "wikimedia" and score >= 3.5:

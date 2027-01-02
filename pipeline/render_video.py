@@ -1344,6 +1344,28 @@ DIAGRAM_ARCHIVE_TERMS: tuple[str, ...] = (
 )
 
 
+RELATIONSHIP_MEDIA_TERMS: tuple[str, ...] = (
+    "couple", "love", "romance", "romantic", "lovers", "dating", "date", "partner",
+    "boyfriend", "girlfriend", "husband", "wife", "marriage", "wedding", "ring",
+    "holding hands", "hold hands", "embrace", "hug", "hugging", "kiss", "kissing",
+    "argue", "arguing", "argument", "fight", "fighting", "heartbreak", "breakup",
+    "crying", "tears", "sad", "lonely", "alone", "phone", "smartphone", "text",
+    "texting", "message", "cafe", "coffee", "conversation", "talking", "comfort",
+    "together", "apart", "distance", "smile", "smiling", "affection", "trust",
+)
+
+RELATIONSHIP_FALLBACK_QUERIES: tuple[str, ...] = (
+    "couple talking night",
+    "couple holding hands sunset",
+    "woman checking phone bed night",
+    "couple arguing living room",
+    "couple sitting apart cafe",
+    "romantic couple walking park",
+    "sad woman rainy window",
+    "couple hugging comfort",
+)
+
+
 def _score_candidate_bonus(
     source: str,
     media_kind: str,
@@ -1359,6 +1381,12 @@ def _score_candidate_bonus(
     anchor_low = re.sub(r"\s+", " ", str(anchor_phrase or "").strip().lower())
     if anchor_low and len(anchor_low) >= 3 and anchor_low in cand_low:
         bonus += 2.0
+    if not is_nasa_topic and not is_diagram_or_archive:
+        rel_hits = sum(1 for term in RELATIONSHIP_MEDIA_TERMS if term in cand_low)
+        if rel_hits:
+            bonus += min(3.5, 1.5 * rel_hits)
+        else:
+            bonus -= 1.5
     if not is_diagram_or_archive and media_kind == "video":
         bonus += 3.0
     elif preferred_media_type == "image" and media_kind == "photo":
@@ -1630,15 +1658,16 @@ def _gather_all_source_candidates(
         if cov_hits and cov_accepted == 0:
             log(f"  [coverr] Returned {len(cov_hits)} hit(s) for '{query[:48]}', but 0 passed relevance filter.")
 
-    # 2) NASA Image & Video Library (no key, public domain) — prefer videos unless diagram/archive
-    nasa_kinds = ("photo",) if is_diagram_or_archive else ("video", "photo")
-    for nk in nasa_kinds:
-        candidates.extend(
-            _collect_nasa_candidates(
-                query, nk, cache, assets_dir, used_keys,
-                proper_name, country_or_region, narration, must_include_any, reject_if_any,
+    # 2) NASA Image & Video Library — ONLY for explicit space/astronomy topics (NEVER pollute relationship videos!)
+    if is_nasa_topic:
+        nasa_kinds = ("photo",) if is_diagram_or_archive else ("video", "photo")
+        for nk in nasa_kinds:
+            candidates.extend(
+                _collect_nasa_candidates(
+                    query, nk, cache, assets_dir, used_keys,
+                    proper_name, country_or_region, narration, must_include_any, reject_if_any,
+                )
             )
-        )
 
     # 3) Pixabay (ALWAYS query videos first unless diagram/archive; also collect photos as backup)
     if pixabay_key and not _pixabay_circuit_open:
@@ -1849,20 +1878,28 @@ def fetch_scene_media(
       - Final safety net: clean labeled map/coordinate card (`source: "map_card"`).
     """
     effective_coverr_key = (coverr_key or os.getenv("COVERR_API_KEY", "")).strip()
+    topic_probe = f"{exact_query} {anchor_phrase} {proper_name} {narration}".lower()
+    is_nasa_topic = any(kw in topic_probe for kw in NASA_TOPIC_TERMS)
+    is_diagram_or_archive = any(kw in f"{exact_query} {anchor_phrase}".lower() for kw in DIAGRAM_ARCHIVE_TERMS)
+
     queries: list[str] = []
     candidate_qs: list[str] = []
     clean_anchor = re.sub(r"\s+", " ", str(anchor_phrase or "").strip())
     if isinstance(stock_queries, list):
         candidate_qs.extend(str(x).strip() for x in stock_queries if str(x).strip())
-    if clean_anchor and len(clean_anchor.split()) <= 5:
+    candidate_qs.extend([exact_query.strip(), broad_query.strip()])
+    if clean_anchor and len(clean_anchor.split()) <= 5 and any(t in clean_anchor.lower() for t in RELATIONSHIP_MEDIA_TERMS):
         candidate_qs.append(clean_anchor)
-    if proper_name:
+    # Only inject proper_name directly into stock search when it names a concrete filmable subject (NOT abstract psychology jargon like "Zeigarnik Effect" or "Intermittent Reinforcement").
+    if proper_name and (is_nasa_topic or is_diagram_or_archive or any(t in proper_name.lower() for t in RELATIONSHIP_MEDIA_TERMS)):
         if country_or_region:
             candidate_qs.append(f"{proper_name} {country_or_region}".strip())
         candidate_qs.append(proper_name.strip())
     if isinstance(search_queries, list):
         candidate_qs.extend(str(x).strip() for x in search_queries if str(x).strip())
-    candidate_qs.extend([exact_query.strip(), broad_query.strip()])
+    if not is_nasa_topic and not is_diagram_or_archive:
+        rel_fb = RELATIONSHIP_FALLBACK_QUERIES[(max(1, int(beat_number)) - 1) % len(RELATIONSHIP_FALLBACK_QUERIES)]
+        candidate_qs.append(rel_fb)
     for q in candidate_qs:
         if q and q.lower() not in {x.lower() for x in queries}:
             queries.append(q)
@@ -1872,10 +1909,6 @@ def fetch_scene_media(
     pref_mt = str(preferred_media_type or "").strip().lower()
     if pref_mt not in ("video", "image"):
         pref_mt = "image" if mode == "photo_motion" else "video"
-
-    topic_probe = f"{exact_query} {anchor_phrase} {proper_name} {narration}".lower()
-    is_nasa_topic = any(kw in topic_probe for kw in NASA_TOPIC_TERMS)
-    is_diagram_or_archive = any(kw in f"{exact_query} {anchor_phrase}".lower() for kw in DIAGRAM_ARCHIVE_TERMS)
 
     force_ai = str(visual_source or "stock").strip().lower() == "ai"
     if not force_ai:
@@ -2734,11 +2767,11 @@ def write_ass_file(cues: list[tuple[float, float, str]], out_ass: Path, width: i
     """Write cinema-grade documentary ASS subtitles with bold legible sizing, balanced wrapping, and crisp outlines."""
     fonts = _detect_doc_fonts()
     cap_font = fonts["caption"]
-    font_size = max(48, int(round(height * 0.062)))   # ~67px @ 1080p — clearly legible on mobile & desktop
-    margin_v = max(58, int(round(height * 0.068)))    # ~73px @ 1080p — clean clearance above bottom hairline
-    margin_lr = max(90, int(round(width * 0.08)))
-    outline_w = round(max(3.0, height * 0.0036), 2)
-    shadow_d = round(max(2.2, height * 0.0026), 2)
+    font_size = max(62, int(round(height * 0.088)))   # ~95px @ 1080p, ~63px @ 720p — big, bold, ultra-legible
+    margin_v = max(64, int(round(height * 0.075)))    # ~81px @ 1080p — clean clearance above bottom edge
+    margin_lr = max(72, int(round(width * 0.06)))
+    outline_w = round(max(4.0, height * 0.0046), 2)
+    shadow_d = round(max(2.8, height * 0.0032), 2)
     header = (
         "[Script Info]\n"
         "ScriptType: v4.00+\n"
@@ -2763,8 +2796,8 @@ def write_ass_file(cues: list[tuple[float, float, str]], out_ass: Path, width: i
         raw = str(text or "").strip()
         if not raw:
             continue
-        if "\n" not in raw and len(raw) > 38:
-            raw = _wrap_balanced_caption(raw, max_chars_per_line=36)
+        if "\n" not in raw and len(raw) > 28:
+            raw = _wrap_balanced_caption(raw, max_chars_per_line=28)
         clean = raw.replace("{", "(").replace("}", ")").replace("\n", "\\N")
         rows.append(
             f"Dialogue: 0,{format_ass_time(st)},{format_ass_time(end_t)},DocCaption,,0,0,0,,"
@@ -4440,9 +4473,9 @@ def build_subtitle_filter(sub_path: Path | None) -> str:
         return f"ass='{escaped}'"
     return (
         f"subtitles='{escaped}':"
-        "force_style='FontName=DejaVu Sans,FontSize=22,Bold=1,"
+        "force_style='FontName=DejaVu Sans,FontSize=32,Bold=1,"
         "PrimaryColour=&H00F4F7FA,OutlineColour=&HD004060C,BackColour=&H99000000,"
-        "BorderStyle=1,Outline=2,Shadow=1,Alignment=2,MarginV=34'"
+        "BorderStyle=1,Outline=3,Shadow=1.5,Alignment=2,MarginV=40'"
     )
 
 
@@ -4821,7 +4854,7 @@ def flatten_script_scenes(script: dict[str, Any]) -> tuple[list[dict[str, Any]],
         for sc in ch.get("scenes") or []:
             if not isinstance(sc, dict):
                 continue
-            kw = str(sc.get("exact_query") or sc.get("visual_keyword") or "scenic landscape").strip()
+            kw = str(sc.get("exact_query") or sc.get("visual_keyword") or "couple talking romantic").strip()
             flat.append(
                 {
                     "scene_number": len(flat) + 1,
@@ -4830,7 +4863,7 @@ def flatten_script_scenes(script: dict[str, Any]) -> tuple[list[dict[str, Any]],
                     "chapter_title": str(sc.get("chapter_title") or ch_title),
                     "narration": str(sc.get("narration") or "").strip(),
                     "exact_query": kw,
-                    "broad_query": str(sc.get("broad_query") or " ".join(kw.split()[:3]) or "scenic landscape").strip(),
+                    "broad_query": str(sc.get("broad_query") or " ".join(kw.split()[:3]) or "couple emotional moment").strip(),
                     "camera_motion": str(sc.get("camera_motion") or ALLOWED_MOTIONS[len(flat) % len(ALLOWED_MOTIONS)]),
                 }
             )
@@ -5280,7 +5313,12 @@ def main() -> int:
                 fts = str(ft).strip()
                 if fts and fts.lower() not in {r.lower() for r in base_reject}:
                     base_reject.append(fts)
-            for u_block in ("costume", "cosplay", "mask", "unkeyed", "green screen", "chroma key", "pet", "dog", "cat", "puppy", "kitten", "meme", "cartoon"):
+            for u_block in (
+                "costume", "cosplay", "mask", "unkeyed", "green screen", "chroma key",
+                "pet", "dog", "cat", "puppy", "kitten", "meme", "cartoon",
+                "volcano", "lava", "asteroid", "planet", "galaxy", "rocket",
+                "shark", "dinosaur", "recipe", "cooking", "bitcoin", "spreadsheet",
+            ):
                 if u_block not in {r.lower() for r in base_reject}:
                     base_reject.append(u_block)
             reject_if_any = base_reject or None
