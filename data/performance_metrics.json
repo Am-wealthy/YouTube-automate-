@@ -1,0 +1,21 @@
+{
+  "updatedAt": "2027-01-02T11:29:30+00:00",
+  "source": "api_unavailable: <HttpError 403 when requesting https://youtubeanalytics.googleapis.com/v2/reports?ids=channel%3D%3DMINE&startDate=2026-12-05&endDate=2027-01-02&metrics=views%2CaverageViewDuration%2CaverageViewPercentage%2Clikes%2Ccommen",
+  "windowDays": 28,
+  "videoCount": 0,
+  "thresholds": {
+    "lowCtrPct": 4.5,
+    "lowRetentionLongPct": 40.0,
+    "lowRetentionShortPct": 75.0
+  },
+  "bestAngles": [],
+  "topPerformers": [],
+  "needsAttention": {
+    "lowCtrCount": 0,
+    "lowRetentionCount": 0,
+    "lowCtrVideos": [],
+    "lowRetentionVideos": []
+  },
+  "remakeSuggestions": [],
+  "videos": []
+}

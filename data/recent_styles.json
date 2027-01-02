@@ -1,35 +1,35 @@
 {
   "long_theme": [
-    "classic_cinema",
     "deep_cosmos",
     "nordic_slate",
     "vivid_natgeo",
     "warm_archive",
-    "classic_cinema"
+    "classic_cinema",
+    "deep_cosmos"
   ],
   "long_voice": [
-    "en-US-ChristopherNeural",
     "en-US-AndrewNeural",
     "en-US-AndrewMultilingualNeural",
     "en-US-BrianNeural",
     "en-GB-RyanNeural",
-    "en-US-ChristopherNeural"
+    "en-US-ChristopherNeural",
+    "en-US-AndrewNeural"
   ],
   "long_angle": [
-    "signal_anomaly",
     "deep_time",
     "expedition_arc",
     "forensic_mystery",
     "red_flag_lens",
-    "specific_scenario"
+    "specific_scenario",
+    "attraction_science"
   ],
   "long_thumb": [
-    "violet_pulse",
     "gold_obsidian",
     "crimson_gold",
     "cyan_ice",
     "emerald_amber",
-    "orange_bold"
+    "orange_bold",
+    "violet_pulse"
   ],
   "short_theme": [
     "coral_kinetic",
