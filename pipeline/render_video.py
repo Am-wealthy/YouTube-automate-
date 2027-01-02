@@ -69,8 +69,12 @@ from media_fetcher import (  # noqa: E402
     tag_stock_asset,
 )
 from thumbnail_builder import (  # noqa: E402
+    build_end_screen_plan,
     build_engaging_long_description,
+    build_pinned_comment,
+    build_seo_tags,
     generate_cosmic_thumbnail,
+    normalize_youtube_chapters,
     upload_thumbnail_safe,
 )
 from style_variants import pick_long_style  # noqa: E402
@@ -4941,6 +4945,12 @@ def upload_to_youtube_private(
     privacy_status: str = "private",
     notify_subscribers: bool = False,
     thumbnail_path: Path | None = None,
+    angle: str = "",
+    hashtags: list[str] | None = None,
+    topic: str = "",
+    captions_path: Path | None = None,
+    pinned_comment: str = "",
+    playlist_name: str = "",
 ) -> dict[str, Any]:
     from youtube_uploader import upload_video_to_youtube
 
@@ -4955,6 +4965,12 @@ def upload_to_youtube_private(
         publish_hour=os.getenv("PUBLISH_HOUR", ""),
         notify_subscribers=bool(notify_subscribers),
         thumbnail_path=thumbnail_path,
+        angle=angle,
+        hashtags=hashtags,
+        topic=topic,
+        captions_path=captions_path,
+        pinned_comment=pinned_comment,
+        playlist_name=playlist_name,
     )
 
 
@@ -5658,6 +5674,11 @@ def main() -> int:
         )
 
         final_duration_sec = probe_duration(final_video)
+        chapter_timestamps = normalize_youtube_chapters(
+            chapter_timestamps,
+            total_duration_sec=final_duration_sec,
+            min_gap_sec=10.0,
+        )
         credits_path = ensure_confined(out_dir / "credits.txt", out_dir)
         manifest_path = ensure_confined(out_dir / "media_manifest.json", out_dir)
         write_credits_file(credits_path, title, hook, music_credit, chapter_timestamps, asset_credits)
@@ -5716,19 +5737,75 @@ def main() -> int:
         log(f"Warning: thumbnail generation failed ({exc}).")
         thumbnail_path = None
 
+    # Build SEO tags, pinned comment, playlist name, end-screen plan & description
+    long_angle = str(script.get("primary_niche") or script.get("niche") or script.get("angle") or "")
+    long_hashtags = list(script.get("hashtags") or [])
+    long_topic = str(script.get("topic") or title)
+    long_tags = build_seo_tags(
+        title=title,
+        topic=long_topic,
+        hashtags=long_hashtags,
+        raw_tags=list(script.get("tags") or []),
+        video_type="long",
+        angle=long_angle,
+    )
+    (out_dir / "tags.json").write_text(json.dumps(long_tags, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    pinned_comment = build_pinned_comment(
+        title=title,
+        comment_prompt=str(script.get("comment_prompt") or ""),
+        angle=long_angle,
+        video_type="long",
+    )
+    (out_dir / "pinned_comment.txt").write_text(pinned_comment + "\n", encoding="utf-8")
+
+    from youtube_uploader import resolve_category_id, resolve_playlist_name, resolve_video_language
+
+    resolved_playlist = resolve_playlist_name(video_type="long", angle=long_angle)
+    resolved_language = resolve_video_language()
+    resolved_category = resolve_category_id(args.category_id, angle=long_angle)
+
+    end_screen_plan = build_end_screen_plan(
+        title=title,
+        total_duration_sec=final_duration_sec,
+        chapter_timestamps=chapter_timestamps,
+        playlist_name=resolved_playlist,
+    )
+    (out_dir / "end_screen_plan.json").write_text(json.dumps(end_screen_plan, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
     # Build varied, curiosity-driven YouTube description with chapters, CTA & attributions
     full_description = build_engaging_long_description(
         title=title,
         hook=str(script.get("youtube_description") or hook).strip(),
         chapter_timestamps=chapter_timestamps,
         asset_credits=asset_credits,
-        tags=list(script.get("tags") or []),
+        tags=long_tags,
         desc_seed=style_bundle["descVariantIndex"],
         ending_takeaway=str(script.get("ending_takeaway") or ""),
-        comment_prompt=str(script.get("comment_prompt") or ""),
-        hashtags=list(script.get("hashtags") or []),
+        comment_prompt=pinned_comment,
+        hashtags=long_hashtags,
     )
     (out_dir / "description.txt").write_text(full_description + "\n", encoding="utf-8")
+
+    seo_meta = {
+        "title": title,
+        "videoType": "long",
+        "angle": long_angle,
+        "categoryId": resolved_category,
+        "language": resolved_language,
+        "playlistName": resolved_playlist,
+        "tags": long_tags,
+        "tagsCount": len(long_tags),
+        "chaptersCount": len(chapter_timestamps),
+        "pinnedComment": pinned_comment,
+        "endScreenWindow": f"{end_screen_plan['endScreen']['startTimestamp']} - {end_screen_plan['endScreen']['endTimestamp']}",
+        "infoCardCount": len(end_screen_plan.get("infoCards") or []),
+    }
+    (out_dir / "seo_metadata.json").write_text(json.dumps(seo_meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    upload_srt_path = ensure_confined(out_dir / "captions.srt", out_dir)
+    if not upload_srt_path.is_file():
+        upload_srt_path = sub_to_burn if str(sub_to_burn).lower().endswith(".srt") else upload_srt_path
 
     result_payload: dict[str, Any] = {
         "mode": "render",
@@ -5740,7 +5817,16 @@ def main() -> int:
         "contactSheetPath": str(contact_sheet_path) if sheet_result else None,
         "qaReportPath": str(qa_path),
         "qaPassed": bool(qa_report["passed"]),
-        "captionsPath": str(sub_to_burn),
+        "captionsPath": str(upload_srt_path if upload_srt_path.is_file() else sub_to_burn),
+        "tagsPath": str(out_dir / "tags.json"),
+        "tagsCount": len(long_tags),
+        "playlistName": resolved_playlist,
+        "categoryId": resolved_category,
+        "language": resolved_language,
+        "chaptersCount": len(chapter_timestamps),
+        "pinnedComment": pinned_comment,
+        "endScreenPlanPath": str(out_dir / "end_screen_plan.json"),
+        "endScreenWindow": seo_meta["endScreenWindow"],
         "resolution": f"{width}x{height}",
         "durationSec": round(final_duration_sec, 2),
         "sceneCount": len(rendered_files),
@@ -5758,16 +5844,26 @@ def main() -> int:
         return 1
 
     if args.upload:
-        log(f"Pre-upload QA passed! Uploading video.mp4 to YouTube Data API v3 (privacy='{args.privacy_status}')...")
+        log(
+            f"Pre-upload QA passed! Uploading video.mp4 to YouTube Data API v3 "
+            f"(privacy='{args.privacy_status}', cat={resolved_category}, lang={resolved_language}, "
+            f"tags={len(long_tags)}, playlist='{resolved_playlist}')..."
+        )
         upload_res = upload_to_youtube_private(
             video_path=final_video,
             title=title,
             description=full_description,
-            tags=list(script.get("tags") or []),
-            category_id=args.category_id,
+            tags=long_tags,
+            category_id=resolved_category,
             privacy_status=args.privacy_status,
             notify_subscribers=bool(args.notify_subscribers),
             thumbnail_path=thumbnail_path,
+            angle=long_angle,
+            hashtags=long_hashtags,
+            topic=long_topic,
+            captions_path=upload_srt_path if upload_srt_path.is_file() else None,
+            pinned_comment=pinned_comment,
+            playlist_name=resolved_playlist,
         )
         result_payload["upload"] = upload_res
         result_payload["thumbnailUploaded"] = bool(upload_res.get("thumbnailUploaded"))

@@ -1017,6 +1017,23 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
         );
       })}
 
+      {/* Seamless loop-out settle (last 10 frames) so Shorts replay smoothly back into frame 0 */}
+      {durationInFrames > 24 && frame >= durationInFrames - 10 ? (
+        <AbsoluteFill
+          style={{
+            pointerEvents: 'none',
+            backgroundColor: style.bgColor,
+            opacity: interpolate(
+              frame,
+              [durationInFrames - 10, durationInFrames - 1],
+              [0, 0.38],
+              {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'},
+            ),
+            zIndex: 40,
+          }}
+        />
+      ) : null}
+
       {/* Master Audio Mix */}
       {resolvedVoice ? <Audio src={resolvedVoice} volume={VOICE_VOLUME} /> : null}
       {resolvedMusic ? (
@@ -1028,7 +1045,7 @@ export const BlokwiseShort: React.FC<BlokwiseShortManifest> = ({
             const fadeGain = interpolate(
               f,
               [fadeStartFrame, Math.max(fadeStartFrame + 1, durationInFrames - 1)],
-              [1, 0],
+              [1, 0.25],
               {extrapolateLeft: 'clamp', extrapolateRight: 'clamp'},
             );
             // Gently duck under active spoken beats (-25 dB) and swell slightly in inter-beat pauses (-22.5 dB)

@@ -118,16 +118,27 @@ jobs:
           VIDEO_TYPE: long
           PUBLISH_HOUR: ${{ github.event.schedule == '0 4 * * *' && '06' || github.event.schedule == '0 12 * * *' && '14' || '' }}
           YOUTUBE_PRIVACY_STATUS: ${{ github.event_name == 'schedule' && 'private' || '' }}
+          YOUTUBE_LANGUAGE: "en"
           BGM_VOLUME: "0.063"
           XFADE_DURATION: "0.45"
         run: python3 -u main.py
+
+      - name: Refresh YouTube Studio analytics & remake hints (non-fatal)
+        if: always()
+        env:
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+        run: |
+          python3 -u pipeline/youtube_analytics.py || echo "Analytics refresh skipped (optional yt-analytics.readonly scope or data/studio_export.csv)."
 
       - name: Commit and push updated history.json and dashboard_state.json
         if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for f in history.json dashboard_state.json data/published_titles.json data/recent_niches.json data/used_music.json data/recent_styles.json; do
+          for f in history.json dashboard_state.json data/published_titles.json data/recent_niches.json data/used_music.json data/recent_styles.json data/performance_metrics.json; do
             if [ -f "$f" ]; then
               git add "$f"
             fi
@@ -165,11 +176,24 @@ jobs:
               print(f"- **Title:** {data.get('title', 'N/A')}")
               print(f"- **QA Passed:** {data.get('qaPassed', False)}")
               print(f"- **Thumbnail generated:** {thumb_path.is_file()} ({thumb_path.stat().st_size if thumb_path.is_file() else 0} bytes)")
+              print(f"- **Category / Language:** `{data.get('categoryId', '27')}` / `{data.get('language', 'en')}`")
+              print(f"- **Chapters:** {data.get('chaptersCount', 0)}")
+              print(f"- **Tags Count:** {data.get('tagsCount', 0)}")
+              print(f"- **Playlist:** `{data.get('playlistName', 'Love & Relationships Deep Dives')}`")
+              if data.get("endScreenWindow"):
+                  print(f"- **End Screen Window (Studio):** `{data['endScreenWindow']}`")
+              if data.get("pinnedComment"):
+                  print(f"- **Pinned Comment (1-click pin in Studio):** {data['pinnedComment']}")
               upload = data.get("upload") or {}
               if upload.get("watchUrl"):
                   print(f"- **YouTube URL:** {upload['watchUrl']} (`{upload.get('privacyStatus', '')}`)")
                   if upload.get("publishAt"):
                       print(f"- **Scheduled Publish (WAT):** `{upload['publishAt']}`")
+                  if upload.get("tags"):
+                      print(f"- **Uploaded Tags ({len(upload['tags'])}):** {', '.join(upload['tags'])}")
+                  pl = upload.get("playlist") or {}
+                  print(f"- **Playlist Insert:** {'Added' if pl.get('added') else 'Needs Studio/scope'}")
+                  print(f"- **Captions SRT Upload:** {'Uploaded' if upload.get('captionsUploaded') else 'Saved (upload/scope pending)'}")
                   if upload.get("thumbnailUploaded"):
                       print("- **Custom YouTube Thumbnail:** Uploaded successfully")
                   else:
@@ -197,6 +221,11 @@ jobs:
             output/qa_report.json
             output/chapters.json
             output/outline.json
+            output/captions.srt
+            output/tags.json
+            output/pinned_comment.txt
+            output/end_screen_plan.json
+            output/seo_metadata.json
             output/**/video.mp4
             output/**/thumbnail.jpg
             output/**/beats.json
@@ -209,5 +238,9 @@ jobs:
             output/**/description.txt
             output/**/credits.txt
             output/**/captions.srt
+            output/**/tags.json
+            output/**/pinned_comment.txt
+            output/**/end_screen_plan.json
+            output/**/seo_metadata.json
             output/**/result.json
           retention-days: 14

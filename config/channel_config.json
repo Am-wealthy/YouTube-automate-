@@ -8,5 +8,29 @@
   "xfadeDurationSec": 0.45,
   "privacyStatus": "private",
   "categoryId": "27",
-  "updatedAt": "2027-01-01T08:30:00.000Z"
+  "language": "en",
+  "categoryMap": {
+    "Red Flags": "27",
+    "Science of Attraction": "27",
+    "Specific Scenarios": "22"
+  },
+  "playlistMap": {
+    "long": {
+      "Red Flags": "Red Flags & Warning Signs",
+      "Science of Attraction": "Science of Attraction",
+      "Specific Scenarios": "Dating Scenarios Decoded",
+      "default": "Love & Relationships Deep Dives"
+    },
+    "short": {
+      "Red Flags": "Red Flags Shorts",
+      "Science of Attraction": "Attraction Truths Shorts",
+      "Specific Scenarios": "Dating Scenarios Shorts",
+      "default": "Love & Relationships Shorts"
+    }
+  },
+  "uploadScheduleWat": {
+    "short": [7, 12, 15],
+    "long": [6, 14]
+  },
+  "updatedAt": "2027-01-02T00:06:00.000Z"
 }

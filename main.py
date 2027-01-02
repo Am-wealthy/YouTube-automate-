@@ -274,6 +274,11 @@ def main() -> int:
             "qa_report.json",
             "chapters.json",
             "outline.json",
+            "captions.srt",
+            "tags.json",
+            "pinned_comment.txt",
+            "end_screen_plan.json",
+            "seo_metadata.json",
         ):
             src_art = out_dir / artifact_name
             if src_art.is_file():

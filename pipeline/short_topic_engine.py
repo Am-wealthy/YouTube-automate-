@@ -246,9 +246,22 @@ def _generate_topic_with_ai(category: str, used_topics: list[str]) -> str:
     canon = _canonical_short_niche(category) or "Science of Attraction"
     cat_desc = CATEGORY_LABELS.get(canon, canon)
     avoid_list = "\n".join(f"- {t}" for t in used_topics[-60:]) or "- (none yet)"
+    winner_block = ""
+    try:
+        from youtube_analytics import load_winning_theme_hints
+
+        hints = load_winning_theme_hints(limit=3)
+        if hints:
+            winner_lines = "\n".join(f"- {h}" for h in hints)
+            winner_block = (
+                "\nPROVEN HIGH-RETENTION DIRECTIONS TO ITERATE ON (fresh angle only — NEVER repeat old titles):\n"
+                f"{winner_lines}\n"
+            )
+    except Exception:
+        winner_block = ""
     prompt = f"""Invent ONE brand-new, high-retention Love & Relationships YouTube Short topic locked 100% inside this angle:
 ANGLE (LOCKED): {canon} — {cat_desc}
-
+{winner_block}
 STRICT RULES:
 - Return ONLY the single topic title (7 to 14 words max). No quotes, no numbering, no hashtags, no extra commentary.
 - Ground the topic strictly in a REAL-LIFE everyday situation, habit, conversation, text, or behavior people actually experience around them.

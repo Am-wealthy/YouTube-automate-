@@ -70,8 +70,8 @@ def _pick_cosmic_queries(title: str, count: int = 4) -> list[str]:
     return [COSMIC_EARTH_QUERIES[(start + i * 3) % total] for i in range(min(count, total))]
 
 
-def _extract_hook_words(title: str, max_words: int = 4) -> str:
-    """Turn a video title into a punchy 2-4 word uppercase thumbnail hook without dangling words."""
+def _extract_hook_words(title: str, max_words: int = 3) -> str:
+    """Turn a video title into a punchy 2-3 word uppercase thumbnail hook without dangling words."""
     clean = re.sub(r"#\w+", "", str(title or "")).strip()
     clean = re.sub(r"[:|—–\-]+", " ", clean)
     clean = re.sub(r"[^\w\s'!?]", "", clean)
@@ -84,7 +84,7 @@ def _extract_hook_words(title: str, max_words: int = 4) -> str:
     out_words: list[str] = []
     for w in picked:
         cand = " ".join([*out_words, w]).upper()
-        if out_words and len(cand) > 26:
+        if out_words and len(cand) > 22:
             break
         out_words.append(w.upper())
     return " ".join(out_words).strip() or "LOVE TRUTH"
@@ -423,9 +423,9 @@ def _compose_with_pillow(
     centering = (0.35, 0.45) if layout == "right_scrim" else ((0.65, 0.45) if layout == "left_scrim" else (0.5, 0.42))
     canvas = ImageOps.fit(base, (width, height), method=Image.Resampling.LANCZOS, centering=centering)
 
-    canvas = ImageEnhance.Contrast(canvas).enhance(1.24)
-    canvas = ImageEnhance.Color(canvas).enhance(1.26)
-    canvas = ImageEnhance.Sharpness(canvas).enhance(1.18)
+    canvas = ImageEnhance.Contrast(canvas).enhance(1.30)
+    canvas = ImageEnhance.Color(canvas).enhance(1.28)
+    canvas = ImageEnhance.Sharpness(canvas).enhance(1.22)
 
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     od = ImageDraw.Draw(overlay)
@@ -681,7 +681,7 @@ def generate_cosmic_thumbnail(
     if not sv:
         from style_variants import THUMB_VARIANTS
         sv = dict(THUMB_VARIANTS[seed_i % len(THUMB_VARIANTS)])
-    hook_text = _extract_hook_words(title, max_words=4)
+    hook_text = _extract_hook_words(title, max_words=3)
     raw_bytes = fetch_dramatic_space_background(title, width=width, height=height) if allow_network else None
     ok = _compose_with_pillow(raw_bytes, out_path, hook_text, width, height, resolved_kicker, style_variant=sv)
     if not ok:
@@ -765,9 +765,10 @@ def build_engaging_long_description(
         cta_line,
     ]
 
-    if chapter_timestamps:
+    normalized_chapters = normalize_youtube_chapters(chapter_timestamps or [])
+    if len(normalized_chapters) >= 3:
         lines.extend(["", "CHAPTERS:"])
-        lines.extend(f"{c['timestamp']} {c['chapter_title']}" for c in chapter_timestamps)
+        lines.extend(f"{c['timestamp']} {c['chapter_title']}" for c in normalized_chapters)
 
     if asset_credits:
         lines.extend(["", "Media Credits:"])
@@ -862,3 +863,293 @@ def build_engaging_short_description(
         " ".join(tags[:5]),
     ])
     return "\n".join(lines).strip()[:5000]
+
+
+# ---------------------------------------------------------------------------
+# YouTube SEO Tags, Pinned Comment, Chapters & End-Screen Helpers
+# ---------------------------------------------------------------------------
+
+_RETIRED_TAG_TERMS = frozenset({
+    "space", "earth", "science", "engineering", "mystery", "volcano", "volcanoes",
+    "asteroid", "nebula", "cosmos", "planet", "planets", "geology", "paleontology",
+    "dinosaur", "dinosaurs", "deep sea", "ocean", "marine biology", "ancient history",
+    "wildlife", "animal", "animals",
+})
+
+_RELATIONSHIP_CORE_TAGS: dict[str, tuple[str, ...]] = {
+    "short": (
+        "shorts",
+        "love and relationships",
+        "relationship advice",
+        "dating advice",
+        "relationship truth",
+        "red flags",
+        "dating tips",
+        "modern dating",
+        "relationship signs",
+        "human attraction",
+        "healthy relationships",
+        "emotional intelligence",
+    ),
+    "long": (
+        "love and relationships",
+        "relationship advice",
+        "dating advice",
+        "relationship psychology",
+        "red flags in relationships",
+        "signs of attraction",
+        "dating mistakes",
+        "relationship truth",
+        "attachment styles",
+        "modern dating",
+        "emotional intelligence",
+        "healthy relationships",
+    ),
+}
+
+_ANGLE_SPECIFIC_TAGS: dict[str, tuple[str, ...]] = {
+    "red flags": (
+        "red flags",
+        "toxic relationship signs",
+        "dating red flags",
+        "warning signs in love",
+        "signs he is lying",
+        "signs she is losing interest",
+    ),
+    "science of attraction": (
+        "attraction",
+        "why you miss your ex",
+        "why people pull away",
+        "psychology of love",
+        "mixed signals",
+        "chasing unavailable people",
+    ),
+    "specific scenarios": (
+        "dating scenarios",
+        "texting advice",
+        "first date advice",
+        "why they didn't text back",
+        "argument advice",
+        "relationship situations",
+    ),
+}
+
+
+def _clean_tag_token(raw: str) -> str:
+    s = str(raw or "").strip().lstrip("#")
+    s = re.sub(r"[<>\"`\[\]{}|\\]+", "", s)
+    s = re.sub(r"\s+", " ", s).strip(" ,.;:!?-")
+    # Split CamelCase hashtags into natural searchable phrases (e.g. RedFlags -> red flags, RelationshipTruth -> relationship truth)
+    if " " not in s and len(s) >= 6 and any(c.isupper() for c in s[1:]):
+        s = re.sub(r"(?<!^)(?=[A-Z])", " ", s)
+    return s.lower()[:100].strip()
+
+
+def _tag_budget_cost(existing: list[str], candidate: str) -> int:
+    """Conservative YouTube tags total-length calculation (spaces add implicit quote overhead)."""
+    cand_cost = len(candidate) + (2 if " " in candidate else 0)
+    sep = 1 if existing else 0
+    return sep + cand_cost
+
+
+def build_seo_tags(
+    title: str,
+    topic: str = "",
+    hashtags: list[str] | None = None,
+    raw_tags: list[str] | None = None,
+    video_type: str = "long",
+    angle: str = "",
+    max_tags: int = 25,
+    max_total_chars: int = 480,
+) -> list[str]:
+    """
+    Build clean, deduplicated YouTube Studio `snippet.tags` strictly inside YouTube's
+    500-char limit and Love & Relationships niche (blocks all retired niche tags).
+    """
+    vtype = "short" if str(video_type or "").strip().lower() == "short" else "long"
+    angle_key = str(angle or "").strip().lower()
+
+    candidates: list[str] = []
+    # 1. Explicit tags from script / CLI
+    for t in (raw_tags or []):
+        candidates.append(str(t))
+    # 2. Topic hashtags (without '#')
+    for ht in (hashtags or []):
+        candidates.append(str(ht))
+    # 3. Clean title & topic keyphrase + meaningful bigrams
+    clean_title = re.sub(r"#\w+", "", str(title or "")).strip()
+    clean_topic = re.sub(r"#\w+", "", str(topic or "")).strip()
+    for src in (clean_topic, clean_title):
+        if not src:
+            continue
+        short_phrase = re.sub(r"[^\w\s']", " ", src).strip()
+        short_phrase = re.sub(r"\s+", " ", short_phrase)
+        if 2 <= len(short_phrase.split()) <= 6 and len(short_phrase) <= 60:
+            candidates.append(short_phrase)
+        meaningful = [
+            re.sub(r"[^a-zA-Z0-9']", "", w).lower()
+            for w in short_phrase.split()
+            if len(w) >= 4 and w.lower() not in STOP_WORDS
+        ]
+        # Prefer 2-word search phrases from the title before single words
+        for i in range(len(meaningful) - 1):
+            candidates.append(f"{meaningful[i]} {meaningful[i + 1]}")
+        for w in meaningful[:6]:
+            candidates.append(w)
+    # 4. Angle-specific Love & Relationships tags
+    for key, vals in _ANGLE_SPECIFIC_TAGS.items():
+        if key in angle_key:
+            candidates.extend(vals)
+    # 5. Core channel tags
+    candidates.extend(_RELATIONSHIP_CORE_TAGS[vtype])
+
+    out: list[str] = []
+    seen: set[str] = set()
+    used_chars = 0
+    for raw_c in candidates:
+        tag = _clean_tag_token(raw_c)
+        if not tag or len(tag) < 2:
+            continue
+        if tag in seen or tag in _RETIRED_TAG_TERMS:
+            continue
+        if any(bad == tag or f" {bad} " in f" {tag} " for bad in ("volcano", "volcanoes", "asteroid", "nebula", "dinosaur", "paleontology")):
+            continue
+        cost = _tag_budget_cost(out, tag)
+        if used_chars + cost > max_total_chars:
+            continue
+        out.append(tag)
+        seen.add(tag)
+        used_chars += cost
+        if len(out) >= max_tags:
+            break
+    return out
+
+
+def build_pinned_comment(
+    title: str,
+    comment_prompt: str = "",
+    angle: str = "",
+    video_type: str = "long",
+) -> str:
+    """Return a sharp, relatable question/prompt ready for the pinned top comment."""
+    custom = str(comment_prompt or "").strip()
+    if len(custom) >= 12 and "?" in custom:
+        return custom[:350]
+    clean_title = re.sub(r"#\w+", "", str(title or "")).strip(" ?!.-—–")
+    low_angle = str(angle or "").lower()
+    if custom and len(custom) >= 12:
+        if not custom.endswith((".", "!", "?")):
+            custom = custom + "?"
+        return custom[:350]
+    if "red flag" in low_angle:
+        return f"Be honest — have you ever spotted this red flag in '{clean_title}' early, or did you brush it off at first? Drop your story below." if clean_title else "Which subtle red flag did you ignore the longest? Share it below."
+    if "scenario" in low_angle:
+        return f"If this happened to you tomorrow — '{clean_title}' — how would you respond? Let's talk about it below." if clean_title else "What's the moment that made you finally walk away? Tell us below."
+    if str(video_type or "").lower() == "short":
+        return "Have you experienced this exact moment in real life? Be honest in the comments."
+    return f"Which part of '{clean_title}' hit closest to home for you? Share your experience below — I read every comment." if clean_title else "Which relationship truth hit closest to home for you? Share it below."
+
+
+def _fmt_mm_ss(sec: float) -> str:
+    total = max(0, int(round(sec)))
+    hrs, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs > 0:
+        return f"{hrs}:{mins:02d}:{secs:02d}"
+    return f"{mins:02d}:{secs:02d}"
+
+
+def normalize_youtube_chapters(
+    chapter_timestamps: list[dict[str, Any]],
+    total_duration_sec: float = 0.0,
+    min_gap_sec: float = 10.0,
+) -> list[dict[str, Any]]:
+    """
+    Ensure chapters satisfy YouTube's official rules:
+      - Start at 00:00 (0.0s)
+      - Strictly ascending, >= 10 seconds apart
+      - Formatted cleanly as MM:SS or H:MM:SS
+    """
+    if not chapter_timestamps:
+        return []
+    ordered = sorted(
+        [dict(c) for c in chapter_timestamps if isinstance(c, dict)],
+        key=lambda x: float(x.get("start_sec") or 0.0),
+    )
+    out: list[dict[str, Any]] = []
+    for idx, ch in enumerate(ordered):
+        start_s = 0.0 if idx == 0 else max(0.0, float(ch.get("start_sec") or 0.0))
+        if total_duration_sec > 0 and start_s >= total_duration_sec - 2.0:
+            continue
+        if out and (start_s - float(out[-1]["start_sec"])) < min_gap_sec:
+            continue
+        clean_title = re.sub(r"\s+", " ", str(ch.get("chapter_title") or ch.get("proper_name") or f"Part {idx + 1}")).strip()
+        if not clean_title:
+            clean_title = "Intro" if idx == 0 else f"Part {idx + 1}"
+        ch["start_sec"] = round(start_s, 2)
+        ch["timestamp"] = _fmt_mm_ss(start_s)
+        ch["chapter_title"] = clean_title[:90]
+        out.append(ch)
+    if out and float(out[0]["start_sec"]) != 0.0:
+        out[0]["start_sec"] = 0.0
+        out[0]["timestamp"] = "00:00"
+    return out
+
+
+def build_end_screen_plan(
+    title: str,
+    total_duration_sec: float,
+    chapter_timestamps: list[dict[str, Any]] | None = None,
+    playlist_name: str = "Love & Relationships Deep Dives",
+) -> dict[str, Any]:
+    """
+    Generate exact YouTube Studio end-screen & info-card placement cues.
+    (YouTube Data API v3 does not expose endpoints to attach end screens/cards programmatically.)
+    """
+    dur = max(25.0, float(total_duration_sec or 0.0))
+    end_len = min(20.0, max(10.0, dur * 0.06))
+    end_start = max(0.0, round(dur - end_len, 1))
+    end_finish = round(dur, 1)
+
+    norm_ch = normalize_youtube_chapters(chapter_timestamps or [], total_duration_sec=dur)
+    cards: list[dict[str, Any]] = []
+    if len(norm_ch) >= 3:
+        # Place up to 3 info cards at natural chapter transitions away from first 30s and final 25s
+        candidates = [c for c in norm_ch[1:] if 30.0 <= float(c["start_sec"]) <= max(35.0, end_start - 15.0)]
+        step = max(1, len(candidates) // 3)
+        for ch in candidates[::step][:3]:
+            t = round(float(ch["start_sec"]), 1)
+            cards.append({
+                "timestamp": _fmt_mm_ss(t),
+                "startSec": t,
+                "type": "playlist" if len(cards) == 1 else "video",
+                "target": playlist_name if len(cards) == 1 else "Best for viewer / related top performer",
+                "teaserText": f"Watch next: {str(ch.get('chapter_title') or 'Related truth')[:40]}",
+            })
+    if not cards and dur >= 75.0:
+        mid = round(dur * 0.45, 1)
+        cards.append({
+            "timestamp": _fmt_mm_ss(mid),
+            "startSec": mid,
+            "type": "playlist",
+            "target": playlist_name,
+            "teaserText": "More relationship truths in this playlist",
+        })
+
+    return {
+        "title": str(title or ""),
+        "durationSec": round(dur, 2),
+        "studioNote": "YouTube Data API v3 cannot create end screens or info cards directly; apply these cues in YouTube Studio -> Editor.",
+        "endScreen": {
+            "startSec": end_start,
+            "endSec": end_finish,
+            "startTimestamp": _fmt_mm_ss(end_start),
+            "endTimestamp": _fmt_mm_ss(end_finish),
+            "elements": [
+                {"type": "video", "choice": "Best for viewer", "position": "top-left"},
+                {"type": "playlist", "choice": playlist_name, "position": "top-right"},
+                {"type": "subscribe", "choice": "Channel avatar", "position": "bottom-center-right"},
+            ],
+        },
+        "infoCards": cards,
+    }

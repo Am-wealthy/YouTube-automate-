@@ -606,6 +606,9 @@ def normalize_plan(
     if not thesis:
         thesis = ending_takeaway or beats[0]["narration"][:180]
 
+    raw_tags_in = raw_data.get("tags") or []
+    plan_tags = [str(t).strip() for t in raw_tags_in if str(t).strip()][:20] if isinstance(raw_tags_in, list) else []
+
     return {
         "primaryNiche": locked_niche,
         "recentKnowledge": clean_spoken_text(raw_data.get("recent_knowledge") or raw_data.get("recentKnowledge") or "")[:240],
@@ -622,6 +625,7 @@ def normalize_plan(
         "commentPrompt": clean_spoken_text(raw_data.get("comment_prompt") or raw_data.get("commentPrompt") or "")[:160],
         "loopBridge": "",
         "hashtags": hashtags,
+        "tags": plan_tags,
         "beats": beats,
     }
 
@@ -715,9 +719,9 @@ It must flow naturally from start to finish with zero filler, zero jargon glitch
 4. CLEAN FILMABLE VISUAL DIRECTION & DOMAIN LOCK:
    - Declare top-level "domain" (e.g. "{prompt_domain}"), "required_entity" (exact concrete filmable relationship subject, e.g. "Couple Distance" or "Couple Texting"), and "forbidden_domains" (e.g. {json.dumps(prompt_forbidden)}).
    - Every beat MUST include ONE concrete, filmable love/relationship "visual_query" (different scene on every beat: couple holding hands, texting at night, arguing softly at kitchen table, sitting apart at cafe, smiling walk, rainy window), "subject_type" (close_up, couple, portrait, text_message, lifestyle), and "forbidden_terms" (blocking costumes, pets, food, unkeyed green screens, cartoons, memes, volcano, space, planet, office code).
-5. MEMORABLE CLOSING REMARK SENTENCE (NO TACKED-ON CTA):
-   - "callback_close" echoes the opening hook AND ends with ONE sharp, unforgettable remark sentence that makes the whole Short feel punchy, honest, and worth replaying — NEVER a tacked-on generic question or CTA.
-   - Return ONLY valid JSON (no markdown fences, no commentary). Include "hashtags" (3–5 specific relationship hashtags), "ending_takeaway", and "thumbnail_idea".
+5. MEMORABLE CLOSING REMARK & SEAMLESS LOOP (NO TACKED-ON CTA):
+   - "callback_close" echoes the opening hook's situation AND ends with ONE sharp, unforgettable remark sentence that naturally circles back to the very first line so the Short replays seamlessly — NEVER a tacked-on generic question or CTA.
+   - Return ONLY valid JSON (no markdown fences, no commentary). Include "hashtags" (3–5 specific relationship hashtags), "tags" (8–12 specific search keywords for YouTube Tags), "ending_takeaway", "comment_prompt" (one relatable question for the pinned comment), and "thumbnail_idea".
 
 EXACT JSON SCHEMA:
 {{
@@ -1728,12 +1732,67 @@ def validate_and_repair_manifest(out_dir: Path) -> dict[str, Any]:
     return manifest
 
 
+def _fmt_srt_time(seconds: float) -> str:
+    ms_total = max(0, int(round(seconds * 1000.0)))
+    hrs, rem = divmod(ms_total, 3_600_000)
+    mins, rem = divmod(rem, 60_000)
+    secs, ms = divmod(rem, 1000)
+    return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
+
+
+def write_short_srt(beats: list[dict[str, Any]], out_srt: Path, words_per_cue: int = 5) -> Path:
+    """Export an accurate frame-locked SRT transcript from Short beats & word timings."""
+    cues: list[tuple[float, float, str]] = []
+    cursor_sec = 0.0
+    for b in beats:
+        dur_frames = b.get("durationFrames")
+        if isinstance(dur_frames, (int, float)) and dur_frames > 0:
+            beat_dur = float(dur_frames) / 30.0
+        else:
+            beat_dur = max(1.0, float(b.get("durationSec") or 4.5))
+        raw_words = [
+            w for w in (b.get("words") or [])
+            if isinstance(w, dict) and str(w.get("text") or "").strip()
+        ]
+        if raw_words:
+            for i in range(0, len(raw_words), words_per_cue):
+                grp = raw_words[i : i + words_per_cue]
+                st = cursor_sec + max(0.0, float(grp[0].get("startSec") or 0.0))
+                en = cursor_sec + max(st - cursor_sec + 0.25, float(grp[-1].get("endSec") or beat_dur))
+                en = min(cursor_sec + beat_dur, en)
+                txt = " ".join(str(w["text"]).strip() for w in grp).strip()
+                if txt and en > st:
+                    cues.append((st, en, txt))
+        else:
+            text = str(b.get("caption_text") or b.get("narration") or "").strip()
+            if text:
+                cues.append((cursor_sec, cursor_sec + beat_dur, text))
+        cursor_sec += beat_dur
+
+    lines: list[str] = []
+    for idx, (st, en, txt) in enumerate(cues, start=1):
+        lines.append(str(idx))
+        lines.append(f"{_fmt_srt_time(st)} --> {_fmt_srt_time(en)}")
+        lines.append(txt)
+        lines.append("")
+    out_srt.parent.mkdir(parents=True, exist_ok=True)
+    out_srt.write_text("\n".join(lines), encoding="utf-8")
+    return out_srt
+
+
 def upload_short_to_youtube(
     video_path: Path,
     title: str,
     privacy: str = "private",
     description: str = "",
     thumbnail_path: Path | None = None,
+    tags: list[str] | None = None,
+    angle: str = "",
+    hashtags: list[str] | None = None,
+    topic: str = "",
+    captions_path: Path | None = None,
+    pinned_comment: str = "",
+    playlist_name: str = "",
 ) -> dict[str, Any]:
     from youtube_uploader import upload_video_to_youtube
 
@@ -1742,10 +1801,17 @@ def upload_short_to_youtube(
         video_path=video_path,
         title=title,
         description=final_desc,
+        tags=tags,
         video_type="short",
         privacy_status=privacy,
         publish_hour=os.getenv("PUBLISH_HOUR", ""),
         thumbnail_path=thumbnail_path,
+        angle=angle,
+        hashtags=hashtags,
+        topic=topic,
+        captions_path=captions_path,
+        pinned_comment=pinned_comment,
+        playlist_name=playlist_name,
     )
 
 
@@ -1829,7 +1895,60 @@ def main() -> int:
                 ending_takeaway=str(manifest.get("endingTakeaway") or ""),
             )
         )
-        res = upload_short_to_youtube(mp4, title=title, privacy=args.privacy, description=desc, thumbnail_path=thumb_path)
+        from thumbnail_builder import build_pinned_comment, build_seo_tags
+
+        short_angle = str(manifest.get("primaryNiche") or manifest.get("domain") or "")
+        short_topic = str(manifest.get("chosenTopic") or title)
+        short_hashtags = list(manifest.get("hashtags") or [])
+        tags_path = out_dir / "tags.json"
+        raw_tags: list[str] = []
+        if tags_path.is_file():
+            try:
+                loaded_tags = json.loads(tags_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_tags, list):
+                    raw_tags = [str(x) for x in loaded_tags]
+            except Exception:
+                pass
+        short_tags = build_seo_tags(
+            title=title,
+            topic=short_topic,
+            hashtags=short_hashtags,
+            raw_tags=raw_tags,
+            video_type="short",
+            angle=short_angle,
+        )
+        tags_path.write_text(json.dumps(short_tags, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+        srt_path = out_dir / "captions.srt"
+        if not srt_path.is_file() and manifest.get("beats"):
+            write_short_srt(list(manifest.get("beats") or []), srt_path)
+
+        pinned_path = out_dir / "pinned_comment.txt"
+        pinned_comment = (
+            pinned_path.read_text(encoding="utf-8").strip()
+            if pinned_path.is_file()
+            else build_pinned_comment(
+                title=title,
+                comment_prompt=str(manifest.get("commentPrompt") or ""),
+                angle=short_angle,
+                video_type="short",
+            )
+        )
+        pinned_path.write_text(pinned_comment + "\n", encoding="utf-8")
+
+        res = upload_short_to_youtube(
+            mp4,
+            title=title,
+            privacy=args.privacy,
+            description=desc,
+            thumbnail_path=thumb_path,
+            tags=short_tags,
+            angle=short_angle,
+            hashtags=short_hashtags,
+            topic=short_topic,
+            captions_path=srt_path if srt_path.is_file() else None,
+            pinned_comment=pinned_comment,
+        )
         log(f"Uploaded Short -> {res}")
         summary_path = os.getenv("GITHUB_STEP_SUMMARY", "").strip()
         if summary_path:
@@ -1839,7 +1958,13 @@ def main() -> int:
                 fh.write(f"- **URL:** {res.get('watchUrl') or 'N/A'}\n")
                 fh.write(f"- **Privacy Status:** `{res.get('privacyStatus')}`\n")
                 fh.write(f"- **Scheduled Publish (WAT):** `{res.get('publishAt') or 'manual'}`\n")
+                fh.write(f"- **Category ID / Language:** `{res.get('categoryId')}` / `{res.get('language')}`\n")
+                fh.write(f"- **Tags ({res.get('tagsCount', len(short_tags))}):** {', '.join(res.get('tags') or short_tags)}\n")
+                pl = res.get("playlist") or {}
+                fh.write(f"- **Playlist:** `{pl.get('playlistName') or 'Love & Relationships Shorts'}` ({'Added' if pl.get('added') else 'Needs Studio/scope'})\n")
+                fh.write(f"- **Captions SRT:** {'Uploaded' if res.get('captionsUploaded') else 'Saved (upload/scope pending)'}\n")
                 fh.write(f"- **Custom Thumbnail:** {'Uploaded' if res.get('thumbnailUploaded') else 'Skipped/Restricted'}\n")
+                fh.write(f"- **Pinned Comment (1-click pin in Studio):** {pinned_comment}\n")
         return 0
 
     if args.validate_only:
@@ -2032,7 +2157,58 @@ def main() -> int:
         log(f"Warning: Short thumbnail generation skipped ({exc}).")
 
     validate_and_repair_manifest(out_dir)
-    log(f"Wrote {manifest_path}, {short_script_json_path}, {short_script_path}, {flow_prompts_path}, and {desc_path}.")
+
+    # Export accurate SRT transcript, SEO tags, pinned comment & metadata bundle
+    from thumbnail_builder import build_pinned_comment, build_seo_tags
+
+    repaired_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    short_srt_path = out_dir / "captions.srt"
+    write_short_srt(list(repaired_manifest.get("beats") or []), short_srt_path)
+
+    short_angle = str(repaired_manifest.get("primaryNiche") or repaired_manifest.get("domain") or "")
+    short_tags = build_seo_tags(
+        title=repaired_manifest["title"],
+        topic=str(repaired_manifest.get("chosenTopic") or ""),
+        hashtags=list(repaired_manifest.get("hashtags") or []),
+        raw_tags=list(plan.get("tags") or []),
+        video_type="short",
+        angle=short_angle,
+    )
+    tags_json_path = out_dir / "tags.json"
+    tags_json_path.write_text(json.dumps(short_tags, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    pinned_comment = build_pinned_comment(
+        title=repaired_manifest["title"],
+        comment_prompt=str(repaired_manifest.get("commentPrompt") or ""),
+        angle=short_angle,
+        video_type="short",
+    )
+    pinned_path = out_dir / "pinned_comment.txt"
+    pinned_path.write_text(pinned_comment + "\n", encoding="utf-8")
+
+    seo_meta_path = out_dir / "seo_metadata.json"
+    seo_meta_path.write_text(
+        json.dumps(
+            {
+                "title": repaired_manifest["title"],
+                "videoType": "short",
+                "angle": short_angle,
+                "language": os.getenv("YOUTUBE_LANGUAGE", "en") or "en",
+                "tags": short_tags,
+                "tagsCount": len(short_tags),
+                "pinnedComment": pinned_comment,
+                "captionsFile": short_srt_path.name,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    log(
+        f"Wrote {manifest_path}, {short_script_json_path}, {short_script_path}, "
+        f"{flow_prompts_path}, {desc_path}, {short_srt_path}, {tags_json_path}, and {pinned_path}."
+    )
     return 0
 
 
